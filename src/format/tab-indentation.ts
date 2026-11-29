@@ -58,7 +58,11 @@ export function structuralTabLines(tree: Root, body: string): number[] {
       const lines = linesIn(first + 1, last);
       if (lines.length > 0) {
         const prefix = node.type === 'blockquote' ? undefined : contentColumn(node, body, columnOf(first, start(node)));
-        for (const line of lines) chains.set(line, [...chains.get(line) ?? [], prefix]);
+        for (const line of lines) {
+          const chain = chains.get(line);
+          if (chain === undefined) chains.set(line, [prefix]);
+          else chain.push(prefix);
+        }
       }
     }
     if (node.type === 'code' && isIndented(node, body)) for (const line of linesIn(first, last)) indentedCode.add(line);

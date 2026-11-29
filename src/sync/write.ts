@@ -474,7 +474,10 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         const target = resolveRelative(from, destination.url)?.path;
         return target !== undefined && targets.has(target) ? [target] : [];
       });
-      if (found.length > 0) relinks.set(path, new Set([...(relinks.get(path) ?? []), ...found]));
+      if (found.length === 0) return;
+      const paths = relinks.get(path) ?? new Set<string>();
+      for (const target of found) paths.add(target);
+      relinks.set(path, paths);
     };
     const covered = new Set<string>();
     for (const change of [...merge.unchanged, ...merge.changes]) {

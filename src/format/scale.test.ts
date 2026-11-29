@@ -20,6 +20,7 @@ const modules = {
   fix: new URL('./fix.ts', import.meta.url),
   lint: new URL('./lint.ts', import.meta.url),
   markdown: new URL('./markdown.ts', import.meta.url),
+  sections: new URL('./sections.ts', import.meta.url),
 };
 
 type Timing = { parseMs: number; ms: number; length: number };
@@ -175,6 +176,39 @@ describe('nested quotes', () => {
     const text = `${prefix}~~~\n${prefix}${runs}${tail}\n${prefix}~~~\n`;
     assert.ok(text.length > CONTENT_LIMIT - 1_000);
     assert.equal(fixText(text), `${prefix}\`\`\`\`\`\`\n${prefix}${runs}${tail}\n${prefix}\`\`\`\`\`\``);
+  });
+});
+
+describe('section lines', () => {
+  // Each `>>>` line was added to its container's group by copying the
+  // group, and the edits that write them were each applied to the whole text.
+  it('in one quote up to the content limit are linted in a bounded multiple of a parse', { timeout: 160_000 }, () => {
+    const timing = timed(`fill('>>>\\n')`, `lint.lintText('a.md', text)`);
+    assert.ok(timing.ms < 20 * timing.parseMs + 10_000, report(timing));
+  });
+
+  // Each closing `>>>` line searched all the open `+++` sections, and each
+  // `+++` line was checked against every `>>>` title.
+  it('closing among many open `+++` sections up to the content limit are written in a bounded multiple of a parse', { timeout: 160_000 }, () => {
+    const timing = timed(`(() => {
+      const head = '+++ t\\n\\n'.repeat(Math.floor(rules.CONTENT_LIMIT / 2 / '+++ t\\n\\n'.length));
+      const unit = '>>> a\\n\\n>>>\\n\\n';
+      return head + unit.repeat(Math.floor((rules.CONTENT_LIMIT - 20 - head.length) / unit.length));
+    })()`, `sections.sectionOpenersAsLinear(text)`);
+    assert.ok(timing.ms < 6 * timing.parseMs + 2_000, report(timing));
+  });
+
+  it('opening many sections up to the content limit are linted and written as Linear writes them', { timeout: 160_000 }, () => {
+    const result = runScaleScript<{ count: number; rules: string[]; written: boolean }>(modules, `
+      const count = Math.floor((rules.CONTENT_LIMIT - 20) / '>>> x\\n\\n'.length);
+      const text = '>>> x\\n\\n'.repeat(count);
+      const fixed = fix.fixText(text);
+      const written = fixed === '+++ x\\n\\n'.repeat(count) + '+++\\n\\n'.repeat(count - 1) + '+++';
+      console.log(JSON.stringify({ count, rules: lint.lintText('a.md', text).map(({ rule }) => rule), written }));
+    `, 150_000);
+    assert.ok(result.count > 35_000, 'many section lines');
+    assert.deepEqual(result.rules, []);
+    assert.ok(result.written);
   });
 });
 
