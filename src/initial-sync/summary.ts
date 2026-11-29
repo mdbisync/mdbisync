@@ -1,4 +1,4 @@
-import { cell, placeLabel } from '../run/summary.ts';
+import { cell, nameCell, placeLabel } from '../run/summary.ts';
 // The initial sync's job summary and its machine-readable form: paths,
 // places and rule names only, never document content.
 
@@ -65,9 +65,9 @@ export function renderDryRun(plan: InitialSyncPlan): string {
     `- leave out ${count(plan.leftOut.length, 'file')}, which stay in git only until they are fixed.`,
     '',
   ];
-  pushTable(lines, 'Create', ['Path', 'In Linear'], plan.create.map((entry) => [entry.path, placeLabel(entry.place)]), true);
-  pushTable(lines, 'Overwrite', ['Path', 'In Linear', 'Document'], plan.overwrite.map((entry) => [entry.path, placeLabel(entry.place), entry.documentId]), true);
-  pushTable(lines, 'Move to trash', ['Path', 'In Linear', 'Document'], plan.trash.map((entry) => [entry.path, placeLabel(entry.place), entry.documentId]), true);
+  pushTable(lines, 'Create', ['Path', 'In Linear'], plan.create.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place))]), true);
+  pushTable(lines, 'Overwrite', ['Path', 'In Linear', 'Document'], plan.overwrite.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
+  pushTable(lines, 'Move to trash', ['Path', 'In Linear', 'Document'], plan.trash.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
   pushTable(lines, 'Left out', LEFT_OUT_HEAD, leftOutRows(plan.leftOut), true);
   return lines.join('\n') + renderCapacity(plan.capacity ?? []);
 }
@@ -98,13 +98,13 @@ export function renderConfirmed(plan: InitialSyncPlan, result: ConfirmedResult):
     const why = result.stopped.kind === 'test-threshold' ? `the test threshold of ${result.stopped.documents} documents` : describeStop(result.stopped);
     lines.push(`Stopped: ${why}. Not written yet: ${count(result.notAttempted.length, 'item')}.`, '');
   }
-  pushTable(lines, 'Failed', ['Path', 'Operation', 'Error'], result.failed.map((entry) => [entry.path, entry.operation, entry.error]), false);
-  pushTable(lines, 'Moved to trash', ['Path'], result.trashed.map((path) => [path]), false);
+  pushTable(lines, 'Failed', ['Path', 'Operation', 'Error'], result.failed.map((entry) => [nameCell(entry.path), cell(entry.operation), cell(entry.error)]), false);
+  pushTable(lines, 'Moved to trash', ['Path'], result.trashed.map((path) => [nameCell(path)]), false);
   pushTable(
     lines,
     'Left out',
     ['Path', 'Rules', 'Lines', 'Collides with, or the files'],
-    [...leftOutRows(plan.leftOut), ...result.leftOutAtWrite.map((entry) => [entry.path, entry.rule, '', (entry.files ?? []).join(', ')])],
+    [...leftOutRows(plan.leftOut), ...result.leftOutAtWrite.map((entry) => [nameCell(entry.path), cell(entry.rule), '', (entry.files ?? []).map(nameCell).join(', ')])],
     false,
   );
   if (result.record !== null && result.record.reformatted.length > 0) {
@@ -151,10 +151,10 @@ export function renderReverseDryRun(plan: ReversePlan): string {
     `- leave out ${count(plan.leftOut.length, 'file or document', 'files or documents')}.`,
     '',
   ];
-  pushTable(lines, 'Overwrite', ['Path', 'Document'], plan.overwrite.map((entry) => [entry.path, entry.documentId]), true);
-  pushTable(lines, 'Create', ['Path', 'From Linear', 'Document'], plan.create.map((entry) => [entry.path, placeLabel(entry.place), entry.documentId]), true);
-  pushTable(lines, 'Remove', ['Path'], plan.remove.map((path) => [path]), true);
-  pushTable(lines, 'Kept', ['Path', 'Why'], plan.kept.map((entry) => [entry.path, 'holds the annotation of its folder']), false);
+  pushTable(lines, 'Overwrite', ['Path', 'Document'], plan.overwrite.map((entry) => [nameCell(entry.path), nameCell(entry.documentId)]), true);
+  pushTable(lines, 'Create', ['Path', 'From Linear', 'Document'], plan.create.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
+  pushTable(lines, 'Remove', ['Path'], plan.remove.map((path) => [nameCell(path)]), true);
+  pushTable(lines, 'Kept', ['Path', 'Why'], plan.kept.map((entry) => [nameCell(entry.path), 'holds the annotation of its folder']), false);
   pushTable(lines, 'Left out', LEFT_OUT_HEAD, leftOutRows(plan.leftOut), true);
   return lines.join('\n');
 }
@@ -187,8 +187,8 @@ export function renderReverseConfirmed(plan: ReversePlan, result: ReverseResult)
     const why = result.stopped.kind === 'test-threshold' ? `the test threshold of ${result.stopped.documents} documents` : describeStop(result.stopped);
     lines.push(`Stopped: ${why}. Not taken yet: ${count(result.notAttempted.length, 'document')}.`, '');
   }
-  pushTable(lines, 'Remove', ['Path'], plan.remove.map((path) => [path]), false);
-  pushTable(lines, 'Left out', LEFT_OUT_HEAD, [...leftOutRows(plan.leftOut), ...result.leftOutAtRecord.map((entry) => [entry.path, entry.rule, '', ''])], false);
+  pushTable(lines, 'Remove', ['Path'], plan.remove.map((path) => [nameCell(path)]), false);
+  pushTable(lines, 'Left out', LEFT_OUT_HEAD, [...leftOutRows(plan.leftOut), ...result.leftOutAtRecord.map((entry) => [nameCell(entry.path), cell(entry.rule), '', ''])], false);
   return lines.join('\n');
 }
 
@@ -196,9 +196,9 @@ const LEFT_OUT_HEAD = ['Path', 'Rules', 'Lines', 'Collides with, or the files'];
 
 function leftOutRows(entries: readonly LeftOutEntry[]): string[][] {
   return entries.map((entry) => {
-    const named = (entry.collidesWith ?? entry.files ?? []).join(', ');
+    const named = (entry.collidesWith ?? entry.files ?? []).map(nameCell).join(', ');
     const others = entry.collidesWithMore === undefined ? named : `${named}, and ${entry.collidesWithMore} more`;
-    return [entry.path, entry.rules.join(', '), entry.lines.join(', '), others];
+    return [nameCell(entry.path), cell(entry.rules.join(', ')), entry.lines.join(', '), others];
   });
 }
 
@@ -211,7 +211,7 @@ function pushTable(lines: string[], title: string, head: string[], rows: string[
     return;
   }
   lines.push(`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`);
-  for (const row of rows) lines.push(`| ${row.map(cell).join(' | ')} |`);
+  for (const row of rows) lines.push(`| ${row.join(' | ')} |`);
   lines.push('');
 }
 

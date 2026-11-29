@@ -642,7 +642,7 @@ describe('sync: rate limits and transport faults', () => {
     assert.equal(run.report.writtenCount, 2);
     assert.deepEqual(run.report.sync?.failed.map((entry) => entry.path), [pathOf(1)]);
     assert.match(run.report.sync?.failed[0]?.error ?? '', /INPUT_ERROR/);
-    assert.ok(run.summary.includes(`| ${pathOf(1)} | UpdateDocument |`), 'the summary names the rejected document');
+    assert.ok(run.summary.includes(`| \`${pathOf(1)}\` | UpdateDocument |`), 'the summary names the rejected document');
     assert.ok((await recorded(pathOf(1))).includes('First text.'));
     assert.equal(run.report.writtenDocuments, 2);
     assert.equal(run.report.rejectedDocumentNamed, true);

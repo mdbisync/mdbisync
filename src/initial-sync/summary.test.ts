@@ -63,6 +63,17 @@ describe('initial-sync summaries show paths that hold markup as their own text',
   const plan = planOfTitles();
   const paths = MARKUP_TEXTS.map((title) => `eng/${title}.md`).sort();
 
+  it('keeps URL-like Linear names inert in dry-run and confirmed tables', () => {
+    const title = 'Agenda www.example.test https://example.test/notes';
+    const path = `eng/${title}.md`;
+    const plan: InitialSyncPlan = {
+      create: [], overwrite: [], leftOut: [], trash: [{ path, title, place: ENG, documentId: 'doc-1' }],
+    };
+    for (const summary of [renderDryRun(plan), renderConfirmed(plan, confirmedResult([path], []))]) {
+      assert.ok(tableRows(summary, { allowLinks: false }).some((row) => row[0] === path));
+    }
+  });
+
   it('dry run: one row per trashed document, with its path and id as written', () => {
     const rows = tableRows(renderDryRun(plan)).filter((row) => row.length === 3 && row[1] === 'team "ENG"');
     assert.deepEqual(rows.map((row) => row[0]).sort(), paths);

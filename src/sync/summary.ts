@@ -1,4 +1,4 @@
-import { cell } from '../run/summary.ts';
+import { cell, nameCell } from '../run/summary.ts';
 // The sync run's job summary: paths, rule names and reasons only, never
 // document content.
 
@@ -61,18 +61,18 @@ export function renderSync(result: CycleResult): string {
   const table = (title: string, head: string[], rows: string[][]) => {
     if (rows.length === 0) return;
     lines.push(`#### ${title} (${rows.length})`, '', `| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`);
-    for (const row of rows) lines.push(`| ${row.map(cell).join(' | ')} |`);
+    for (const row of rows) lines.push(`| ${row.join(' | ')} |`);
     lines.push('');
   };
-  table('Failed', ['Path', 'Operation', 'Error'], write.failed.map((entry) => [entry.path, entry.operation, entry.error]));
-  table('Skipped', ['Path', 'Why'], write.skipped.map((entry) => [entry.path, SKIP_REASON_TEXTS[entry.reason]]));
-  table('Conflict markers', ['Path'], write.conflicts.map((path) => [path]));
-  table('Decided by the conflict rules', ['Rule', 'What happened'], write.decided.map((entry) => [entry.summary.code, entry.summary.text]));
-  table('Renamed or moved', ['From', 'To'], write.relocated.map((entry) => [entry.from, entry.to]));
-  table('Moved to trash', ['Path'], write.trashed.map((path) => [path]));
-  table('Left out', ['Path', 'Rules'], [...write.leftOut.map((entry) => [entry.path, entry.rules.join(', ')]), ...write.leftOutAtWrite.map((entry) => [entry.path, entry.rule])]);
+  table('Failed', ['Path', 'Operation', 'Error'], write.failed.map((entry) => [nameCell(entry.path), cell(entry.operation), cell(entry.error)]));
+  table('Skipped', ['Path', 'Why'], write.skipped.map((entry) => [nameCell(entry.path), SKIP_REASON_TEXTS[entry.reason]]));
+  table('Conflict markers', ['Path'], write.conflicts.map((path) => [nameCell(path)]));
+  table('Decided by the conflict rules', ['Rule', 'What happened'], write.decided.map((entry) => [entry.summary.code, nameCell(entry.summary.text)]));
+  table('Renamed or moved', ['From', 'To'], write.relocated.map((entry) => [nameCell(entry.from), nameCell(entry.to)]));
+  table('Moved to trash', ['Path'], write.trashed.map((path) => [nameCell(path)]));
+  table('Left out', ['Path', 'Rules'], [...write.leftOut.map((entry) => [nameCell(entry.path), cell(entry.rules.join(', '))]), ...write.leftOutAtWrite.map((entry) => [nameCell(entry.path), cell(entry.rule)])]);
   lines.push(...renderFormatProblems(result));
-  table('CI fixes not written', ['Path', 'Hooks on the fixing commit', 'Rules'], write.leftOut.filter((entry) => entry.hooks?.length).map((entry) => [entry.path, entry.hooks!.join(', '), entry.rules.join(', ')]));
+  table('CI fixes not written', ['Path', 'Hooks on the fixing commit', 'Rules'], write.leftOut.filter((entry) => entry.hooks?.length).map((entry) => [nameCell(entry.path), cell(entry.hooks!.join(', ')), cell(entry.rules.join(', '))]));
   return lines.join('\n') + renderCapacity(write.capacity ?? []);
 }
 

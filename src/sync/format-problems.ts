@@ -12,7 +12,7 @@ import { type LintRule } from '../format/rules.ts';
 import { type RepositoryMapping, loadMapping } from '../mapping/mapping.ts';
 import { type GitHubRepository, PullRequestError, closePullRequest, ensurePullRequest, findOpenPullRequest, lastClosedPullRequest } from '../pull-request/index.ts';
 import { type RunContext } from '../run/preflight.ts';
-import { cell } from '../run/summary.ts';
+import { cell, nameCell } from '../run/summary.ts';
 import { message } from '../messages.ts';
 import { type CommitIdentity, GitError, type Oid, type StateConfig, branchRef, commitTree, formatProblemsBranch, isAncestor, pushAtomic, readBlobs } from '../state/index.ts';
 
@@ -103,12 +103,12 @@ export function formatProblemsBody(files: readonly FormatProblemFile[]): string 
   };
   if (fixed.length > 0) {
     lines.push(`### Fixed by \`mdbisync fix\` (${fixed.length})`, '', 'Review the changes before merging.', '', '| File |', '| --- |');
-    rows(fixed.map((file) => `| ${cell(file.path)} |`), (left) => `And ${left} more files: see the changes of this pull request.`);
+    rows(fixed.map((file) => `| ${nameCell(file.path)} |`), (left) => `And ${left} more files: see the changes of this pull request.`);
   }
   if (findings.length > 0) {
     lines.push(`### Left for you to fix (${findings.length})`, '', '`mdbisync fix` cannot write these in a form Linear keeps. Fix them on the tracked branch.', '');
     lines.push('| File | Line | Rule | Holds the file back | What to do |', '| --- | --- | --- | --- | --- |');
-    rows(findings.map((finding) => `| ${cell(finding.path)} | ${finding.line} | ${cell(finding.rule)} | ${finding.holdsBack ? 'yes' : 'no'} | ${cell(finding.message)} |`), (left) => `And ${left} more: run \`mdbisync lint\` on the files to see them all.`);
+    rows(findings.map((finding) => `| ${nameCell(finding.path)} | ${finding.line} | ${cell(finding.rule)} | ${finding.holdsBack ? 'yes' : 'no'} | ${cell(finding.message)} |`), (left) => `And ${left} more: run \`mdbisync lint\` on the files to see them all.`);
   }
   return lines.join('\n');
 }

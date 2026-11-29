@@ -2,7 +2,7 @@
 import { type LinearDocument } from '../linear/index.ts';
 import { type Place } from '../mapping/index.ts';
 import { annotatedPlaces, placeId } from '../initial-sync/plan.ts';
-import { cell, placeLabel } from './summary.ts';
+import { nameCell, placeLabel } from './summary.ts';
 import { type RunContext } from './preflight.ts';
 import { message } from '../messages.ts';
 import { pendingProject } from '../setup/linear.ts';
@@ -93,6 +93,6 @@ export function renderCapacity(capacity: readonly ContainerCapacity[]): string {
     'Counts include trashed and archived documents returned by Linear with `includeArchived: true`. Moving a document to trash does not free capacity.', '',
     '| Container | Live | Trashed | Archived | Planned additions | Total | Cap | Status |',
     '| --- | --- | --- | --- | --- | --- | --- | --- |',
-    ...reported.map((c) => `| ${cell(placeLabel(c.place))} | ${c.live} | ${c.trashed} | ${c.archived} | ${c.planned} | ${c.total} | ${c.cap} | ${c.status} |`), '',
+    ...reported.map((c) => `| ${nameCell(placeLabel(c.place))} | ${c.live} | ${c.trashed} | ${c.archived} | ${c.planned} | ${c.total} | ${c.cap} | ${c.status} |`), '',
   ].join('\n');
 }

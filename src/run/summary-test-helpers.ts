@@ -32,24 +32,25 @@ interface Node {
  * or address that GitHub-flavored Markdown links by itself shows its own
  * target as its text, so it can name nothing else and is allowed.
  */
-function plainText(node: Node): string {
-  if (node.type === 'text') return node.value ?? '';
+function plainText(node: Node, allowLinks: boolean): string {
+  if (node.type === 'text' || node.type === 'inlineCode') return node.value ?? '';
   if (node.type === 'link') {
-    const text = (node.children ?? []).map(plainText).join('');
+    assert.ok(allowLinks, `unexpected link in a cell: ${node.url}`);
+    const text = (node.children ?? []).map((child) => plainText(child, allowLinks)).join('');
     assert.ok([text, `http://${text}`, `mailto:${text}`].includes(node.url ?? ''), `a link that does not show its target: ${text} -> ${node.url}`);
     return text;
   }
   assert.equal(node.type, 'tableCell', `markup in a cell: ${node.type}`);
-  return (node.children ?? []).map(plainText).join('');
+  return (node.children ?? []).map((child) => plainText(child, allowLinks)).join('');
 }
 
 /** Every table row of the summary, head rows included, as the cells' literal texts. */
-export function tableRows(markdown: string): string[][] {
+export function tableRows(markdown: string, { allowLinks = true } = {}): string[][] {
   const rows: Node[][] = [];
   const walk = (node: Node) => {
     if (node.type === 'tableRow') rows.push(node.children ?? []);
     else for (const child of node.children ?? []) walk(child);
   };
   walk(fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }) as Node);
-  return rows.map((row) => row.map(plainText));
+  return rows.map((row) => row.map((cell) => plainText(cell, allowLinks)));
 }

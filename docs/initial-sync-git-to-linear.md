@@ -106,7 +106,8 @@ setup check fails, code 2 when an input is missing or wrong, code 5 when
 Linear's rate limit stops it while it reads). Its job summary, headed **Initial sync from git to
 Linear: dry run**, starts with the setup check
 ([usage.md](usage.md#setup-check)), counts what a confirmed run would do,
-and lists it by path, never with document content:
+and lists it by path, never with document content. Paths, Linear names and
+document IDs appear as inline code.
 
 | Table | What it means |
 | --- | --- |

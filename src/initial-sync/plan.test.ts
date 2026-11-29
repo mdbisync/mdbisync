@@ -177,8 +177,8 @@ describe('planInitialSync', () => {
     for (const text of [summary, JSON.stringify(report)]) assert.ok(!text.includes(CANARY), 'content leaked');
     assert.match(summary, /^- create 5 documents;$/m);
     assert.match(summary, /^- move 3 documents without a file to Linear's trash/m);
-    assert.ok(summary.includes(`| eng/backend/notes.md | team "ENG" | ${backendNotesLater.id} |`), 'the duplicate is named by its id');
-    assert.match(summary, /^\| eng\/notes\/sources\.md \| footnote \| 3, 5 \|  \|$/m);
+    assert.ok(summary.includes(`| \`eng/backend/notes.md\` | \`team "ENG"\` | \`${backendNotesLater.id}\` |`), 'the duplicate is named by its id');
+    assert.match(summary, /^\| `eng\/notes\/sources\.md` \| footnote \| 3, 5 \|  \|$/m);
   });
 });
 
@@ -215,7 +215,7 @@ describe('planInitialSync: a table too large to pad', () => {
 describe('renderDryRun', () => {
   it('escapes pipes in paths so a row stays one row', () => {
     const summary = renderDryRun({ create: [{ path: 'a|b.md', title: 'a|b', place: ENG }], overwrite: [], trash: [], leftOut: [] });
-    assert.match(summary, /^\| a\\\|b\.md \| team "ENG" \|$/m);
+    assert.match(summary, /^\| `a\\\|b\.md` \| `team "ENG"` \|$/m);
     assert.match(summary, /### Overwrite \(0\)\n\nNone\./);
   });
 
@@ -225,7 +225,7 @@ describe('renderDryRun', () => {
     const plan = planInitialSync({ mapping, texts, places: [{ place: ENG, documents: [] }] });
     const entry = plan.leftOut.find((left) => left.path === 'eng/guIde.md');
     assert.deepEqual(entry, { path: 'eng/guIde.md', rules: ['duplicate-title'], lines: [], collidesWith: ['eng/GUIDE.md', 'eng/Guide.md', 'eng/guide.md'], collidesWithMore: 2 });
-    assert.match(renderDryRun(plan), /^\| eng\/guIde\.md \| duplicate-title \|  \| eng\/GUIDE\.md, eng\/Guide\.md, eng\/guide\.md, and 2 more \|$/m);
+    assert.match(renderDryRun(plan), /^\| `eng\/guIde\.md` \| duplicate-title \|  \| `eng\/GUIDE\.md`, `eng\/Guide\.md`, `eng\/guide\.md`, and 2 more \|$/m);
     const reported = toPlanReport(plan, 'git-to-linear', false).leftOutFiles.find((left) => left.path === 'eng/guIde.md');
     assert.equal(reported?.collidesWithMore, 2);
   });

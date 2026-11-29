@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { tableRows } from '../run/summary-test-helpers.ts';
 import { pullRequestHarness, CANARY } from './pull-request-test-helpers.ts';
 import { formatProblems, formatProblemsBody } from './format-problems.ts';
 
@@ -19,6 +20,21 @@ describe('sync: the format problems pull request', () => {
   const h = pullRequestHarness();
   const { sync, show, rev, documentOf, editRef, mergeOnRemote } = h;
   const formatPullRequests = () => h.world.github.pullRequests.filter((pr) => pr.head === BRANCH);
+
+  it('shows a URL-like file name without a link in the sync summary and the opened pull request', async () => {
+    const path = 'combined/Guide www.example.test.md';
+    await editRef('refs/heads/main', path, FOOTNOTE);
+
+    const run = await sync();
+    assert.equal(run.result.exitCode, 0, run.result.stderr);
+    const [pr] = formatPullRequests();
+    assert.ok(pr);
+    const leftOut = run.summary.indexOf('#### Left out');
+    assert.ok(leftOut >= 0);
+    for (const markdown of [run.summary.slice(leftOut), pr.body]) {
+      assert.ok(tableRows(markdown, { allowLinks: false }).some((row) => row[0] === path));
+    }
+  });
 
   it('a direct push of a file fix can write and one it cannot opens one pull request with the rewrite and the finding; the sync never merges it', async () => {
     const before = { plan: (await documentOf(PLAN)).content, guide: (await documentOf(GUIDE)).content };
@@ -40,8 +56,8 @@ describe('sync: the format problems pull request', () => {
     assert.deepEqual((await h.fixture.remote.text(['rev-list', '--parents', '-n', '1', head])).split(' ').slice(1), [tracked]);
     assert.match(await show(`${head}:${PLAN}`), /^ {2}\+ $/m);
     assert.equal(await show(`${head}:${GUIDE}`), FOOTNOTE);
-    assert.match(pr.body, /\| eng\/notes\/plan\.md \|/);
-    assert.match(pr.body, /\| combined\/guide\.md \| 3 \| footnote \| yes \|/);
+    assert.match(pr.body, /\| `eng\/notes\/plan\.md` \|/);
+    assert.match(pr.body, /\| `combined\/guide\.md` \| 3 \| footnote \| yes \|/);
     assert.doesNotMatch(pr.body, new RegExp(CANARY));
     assert.deepEqual(run.report.formatProblems?.files.map((file) => [file.path, file.fixed]), [[GUIDE, false], [PLAN, true]]);
     assert.deepEqual(run.report.formatProblems?.pullRequest, { number: pr.number, url: run.report.formatProblems?.pullRequest?.url, opened: true, updated: false });
@@ -102,7 +118,7 @@ describe('sync: the format problems pull request', () => {
     assert.equal((await h.fixture.remote.run(['merge-base', '--is-ancestor', first, next], { okCodes: [0, 1] })).code, 0);
     assert.match(await show(`${next}:${PLAN}`), /^ {2}\+ $/m);
     assert.equal(await show(`${next}:${GUIDE}`), FOOTNOTE);
-    assert.match(formatPullRequests()[0]?.body ?? '', /combined\/guide\.md \| 3 \| footnote/);
+    assert.match(formatPullRequests()[0]?.body ?? '', /`combined\/guide\.md` \| 3 \| footnote/);
   });
 });
 
@@ -145,6 +161,18 @@ describe('files left out for their Markdown', () => {
 });
 
 describe('the format problems pull request\'s description', () => {
+  it('keeps URL-like names inert in both tables', () => {
+    const title = 'Agenda www.example.test https://example.test/notes';
+    const path = `notes/${title}.md`;
+    const body = formatProblemsBody([{ path, fixed: true, findings: [
+      { line: 4, rule: 'footnote', message: 'Footnotes are dropped.', holdsBack: true },
+    ] }]);
+    assert.deepEqual(tableRows(body, { allowLinks: false }).filter((row) => row[0] === path), [
+      [path],
+      [path, '4', 'footnote', 'yes', 'Footnotes are dropped.'],
+    ]);
+  });
+
   it('stays within GitHub\'s limit and says how many findings it leaves out', () => {
     const findings = Array.from({ length: 2000 }, (_, i) => ({ line: i + 1, rule: 'footnote' as const, message: 'x'.repeat(200), holdsBack: true }));
     const body = formatProblemsBody([{ path: 'notes/long.md', fixed: false, findings }]);
@@ -158,8 +186,8 @@ describe('the format problems pull request\'s description', () => {
       { path: 'notes/c.md', fixed: false, findings: [{ line: 4, rule: 'footnote', message: 'Footnotes are dropped.', holdsBack: true }] },
     ]);
     assert.match(body, /^### Fixed by `mdbisync fix` \(1\)$/m);
-    assert.match(body, /^\| notes\/a\\\|b\.md \|$/m);
-    assert.match(body, /^\| notes\/c\.md \| 4 \| footnote \| yes \| Footnotes are dropped\. \|$/m);
+    assert.match(body, /^\| `notes\/a\\\|b\.md` \|$/m);
+    assert.match(body, /^\| `notes\/c\.md` \| 4 \| footnote \| yes \| Footnotes are dropped\. \|$/m);
     assert.match(body, /never merges it/);
   });
 });

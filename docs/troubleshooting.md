@@ -330,7 +330,8 @@ both versions until the conflict is resolved.
 
 When a file and its document change on both sides in ways that cannot both
 apply, a rule decides, and the summary's **Decided by the conflict rules**
-table says which:
+table says which. Its explanation appears as inline code to keep file names
+in the explanation from becoming links.
 
 | Code | What happened |
 | --- | --- |

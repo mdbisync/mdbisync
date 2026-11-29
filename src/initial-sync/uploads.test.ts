@@ -352,8 +352,8 @@ describe('uploads of linked files in an initial sync', () => {
     assert.deepEqual(report.oversizeFiles, ['eng/media/huge.png']);
     assert.equal(document(world, 'big'), undefined);
     assert.equal(document(world, 'lost'), undefined);
-    assert.match(summary, /\| eng\/notes\/big\.md \| upload-too-large \|  \| eng\/media\/huge\.png \|/);
-    assert.match(summary, /\| eng\/notes\/lost\.md \| upload-unreadable \|/);
+    assert.match(summary, /\| `eng\/notes\/big\.md` \| upload-too-large \|  \| `eng\/media\/huge\.png` \|/);
+    assert.match(summary, /\| `eng\/notes\/lost\.md` \| upload-unreadable \|/);
     assert.equal(await countLocalLfsObjects(new Git(cwd)), 2, 'only the diagram and the report are downloaded');
   });
 

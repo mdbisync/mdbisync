@@ -258,8 +258,8 @@ describe('initial sync from Linear to the tracked branch', () => {
     assert.equal(report.linearToGit, null);
 
     assert.match(summary, /dry run/);
-    assert.match(summary, /^\| eng\/backend\/notes\.md \|$/m);
-    assert.match(summary, /^\| eng\/ops\/runbook\.md \| team "ENG" \| doc-runbook \|$/m);
+    assert.match(summary, /^\| `eng\/backend\/notes\.md` \|$/m);
+    assert.match(summary, /^\| `eng\/ops\/runbook\.md` \| `team "ENG"` \| `doc-runbook` \|$/m);
     assert.deepEqual(await refs(), before);
     assert.deepEqual(world.writes, []);
     assert.deepEqual(world.github.pullRequests.filter((pr) => pr.head !== 'mdbisync/format-problems'), []);

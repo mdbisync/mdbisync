@@ -8,7 +8,7 @@ import { type PullRequestResult, type SyncRecord, type WriteResult } from '../sy
 import { type FormatProblemsResult } from '../sync/format-problems.ts';
 import { PATH_RULE } from '../sync/paths.ts';
 import { type ExitStatus, runEnding } from './exit.ts';
-import { cell } from './summary.ts';
+import { cell, nameCell } from './summary.ts';
 import { writeReportFile } from './output.ts';
 import { type OperationOutcome, type RunWrites } from './operation.ts';
 import { type PreflightOutcome } from './preflight.ts';
@@ -390,7 +390,7 @@ function faultFacts(outcome: OperationOutcome, stop: WriteStop | undefined, fail
     writesAfterLimit: outcome.writesAfterStop ?? 0,
     failedWriteRecorded: failed.some((entry) => recorded.has(entry.path)),
     endpointLimitHeadersPresent: endpointHeaders.length > 0 && endpointHeaders.every((name) => outcome.summary.includes(`| ${cell(name)} |`)),
-    rejectedDocumentNamed: rejected.length > 0 && rejected.every((entry) => outcome.summary.includes(cell(entry.path))),
+    rejectedDocumentNamed: rejected.length > 0 && rejected.every((entry) => outcome.summary.includes(`| ${nameCell(entry.path)} |`)),
   };
 }
 

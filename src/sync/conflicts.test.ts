@@ -415,7 +415,7 @@ describe('sync: conflicts through the cycle (L3)', () => {
     await commitGit({ [DOC]: null });
     const [first] = await settle();
     assert.deepEqual(first?.report.sync?.decided.map((entry) => [entry.path, entry.summary.code]), [[DOC, 'edit-wins-delete']]);
-    assert.match(first?.summary ?? '', /edit-wins-delete/);
+    assert.ok(first?.summary.includes(`| edit-wins-delete | \`${DOC}: deleted in git but changed in Linear; the document is kept and its file comes back through the sync pull request\` |`));
     await assertBothSides(DOC, edited);
     assert.ok(!document.trashed);
   });

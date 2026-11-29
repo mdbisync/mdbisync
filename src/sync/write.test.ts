@@ -205,7 +205,7 @@ describe('sync: the tracked branch to Linear', () => {
     // A left-out file stays in git until it is fixed; the run itself succeeds.
     assert.equal(result.exitCode, 0, result.stderr);
     assert.deepEqual(report.sync?.leftOutAtWrite, [{ path, rule: 'content-too-long' }]);
-    assert.match(summary, /\| eng\/notes\/plan\.md \| content-too-long \|/);
+    assert.match(summary, /\| `eng\/notes\/plan\.md` \| content-too-long \|/);
     assert.ok(!writes.includes('UpdateDocument'));
     assert.equal(document.content, original);
   });
@@ -609,7 +609,7 @@ describe('sync: the tracked branch to Linear', () => {
     assert.deepEqual(writes, ['UpdateDocument', 'POST /pulls']);
     assert.match((await documentOf('combined/guide.md')).content ?? '', /again/);
     assert.deepEqual(report.sync?.leftOut.find((entry) => entry.path === 'eng/notes/review.md')?.rules, ['plus-line-in-item', 'tab-indentation']);
-    assert.match(summary, /^\| eng\/notes\/review\.md \| plus-line-in-item, tab-indentation \|$/m);
+    assert.match(summary, /^\| `eng\/notes\/review\.md` \| plus-line-in-item, tab-indentation \|$/m);
     assert.equal(review.content, content);
 
     // What `fix` writes syncs.
@@ -643,7 +643,7 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal(quiet.report.writtenDocuments, 0);
     assert.deepEqual(quiet.report.sync?.leftOut, [{ path: 'eng/notes/review.md', rules: ['footnote'] }]);
     assert.deepEqual(quiet.report.leftOutRules, ['footnote']);
-    assert.match(quiet.summary, /^\| eng\/notes\/review\.md \| footnote \|$/m);
+    assert.match(quiet.summary, /^\| `eng\/notes\/review\.md` \| footnote \|$/m);
     assert.equal(document.content, content);
 
     // Fixed again: the same document gets the text.
@@ -1090,7 +1090,7 @@ describe('sync: the tracked branch to Linear', () => {
         assert.equal(first.report.complete, leftOut);
         assert.deepEqual(first.report.sync?.leftOutAtWrite, [{ path, rule: 'upload-unreadable', files: ['eng/media/new.png'] }]);
         assert.deepEqual(first.report.sync?.updated, ['eng/notes/review.md']);
-        assert.ok(first.summary.includes(`| ${path} | upload-unreadable |`));
+        assert.ok(first.summary.includes(`| \`${path}\` | upload-unreadable |`));
         if (create) assert.equal((await ids())[path], undefined);
         else assert.equal((await documentOf(path)).content, before);
         const reserved = create ? JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json'))[path] : undefined;
@@ -1128,7 +1128,7 @@ describe('sync: the tracked branch to Linear', () => {
     assert.deepEqual(first.report.sync?.leftOutAtWrite, [{ path, rule: 'upload-too-large', files: ['eng/media/scan.png'] }]);
     assert.deepEqual(first.report.sync?.created, []);
     assert.equal(first.writes.filter(isUpload).length, 0, 'nothing over the limit is uploaded');
-    assert.match(first.summary, /\| eng\/notes\/scan\.md \| upload-too-large \|/);
+    assert.match(first.summary, /\| `eng\/notes\/scan\.md` \| upload-too-large \|/);
     assert.equal(live().some((document) => document.title === 'scan'), false);
     // The record merges the tracked branch, with the left-out file as git has it, and keeps the id the document gets.
     assert.equal(await rev('refs/mdbisync/linear^2'), await rev('refs/heads/main'));

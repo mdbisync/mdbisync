@@ -160,8 +160,8 @@ describe('initial sync dry run', () => {
     assert.ok(!summary.includes(CANARY), 'the job summary holds content');
     assert.match(summary, /## Setup check/);
     assert.match(summary, /## Initial sync from git to Linear: dry run\n\nNothing was written\./);
-    assert.match(summary, /^\| eng\/doc-retired\.md \| team "ENG" \| doc-retired \|$/m);
-    assert.match(summary, /^\| combined\/Guide\.md \| duplicate-title \|  \| combined\/guide\.md \|$/m);
+    assert.match(summary, /^\| `eng\/doc-retired\.md` \| `team "ENG"` \| `doc-retired` \|$/m);
+    assert.match(summary, /^\| `combined\/Guide\.md` \| duplicate-title \|  \| `combined\/guide\.md` \|$/m);
 
     // Mint, one setup read, one list of the three places together, revoke; nothing else.
     const graphql = world.requests.filter((request) => request === `POST ${LINEAR_API}/graphql`);
@@ -328,9 +328,9 @@ describe('initial sync dry run: documents the uploads would leave out', () => {
 
     assert.ok(!summary.includes(CANARY), 'the job summary holds content');
     assert.match(summary, /- leave out 3 files, which stay in git only until they are fixed\./);
-    assert.match(summary, /^\| eng\/big\.md \| upload-too-large \|  \| eng\/files\/scan\.bin \|$/m);
-    assert.match(summary, /^\| eng\/video\.md \| upload-too-large \|  \| eng\/raw\/recording\.mp4 \|$/m);
-    assert.match(summary, /^\| eng\/packed\.md \| upload-unreadable \|  \| eng\/raw\/second\.zip, eng\/raw\/archive\.zip \|$/m);
+    assert.match(summary, /^\| `eng\/big\.md` \| upload-too-large \|  \| `eng\/files\/scan\.bin` \|$/m);
+    assert.match(summary, /^\| `eng\/video\.md` \| upload-too-large \|  \| `eng\/raw\/recording\.mp4` \|$/m);
+    assert.match(summary, /^\| `eng\/packed\.md` \| upload-unreadable \|  \| `eng\/raw\/second\.zip`, `eng\/raw\/archive\.zip` \|$/m);
   });
 
   it('lists the same documents, rules and files that the confirmed run leaves out at the write', async () => {
@@ -432,7 +432,7 @@ describe('initial sync dry run: documents linking LFS objects missing from the r
       LEFT_OUT.map(({ path, rule, files }) => ({ path, rules: [rule], lines: [], files })),
     );
     assert.ok(!summary.includes(CANARY), 'the job summary holds content');
-    assert.match(summary, /^\| eng\/lost\.md \| upload-unreadable \|  \| eng\/media\/photo\.png \|$/m);
+    assert.match(summary, /^\| `eng\/lost\.md` \| upload-unreadable \|  \| `eng\/media\/photo\.png` \|$/m);
   });
 
   it('lists the same documents, rules and files that the confirmed run leaves out at the write', async () => {

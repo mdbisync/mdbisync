@@ -559,7 +559,7 @@ for (const file of process.argv.slice(2)) {
     assert.equal(dry.status, 0, dry.stdout);
     for (const text of await reportTexts(dry, 'git-dry')) assert.ok(!text.includes('private-canary'), text);
     assert.deepEqual(await trashOf('git-dry'), { planned: ['docs/doc-retired.md', 'docs/held.md'], trashed: undefined });
-    assert.match(await readFile(join(fixture.root, 'git-dry-report', 'summary.md'), 'utf8'), /^\| docs\/held\.md \| project "Field notes" of team "ENG" \| held \|$/m);
+    assert.match(await readFile(join(fixture.root, 'git-dry-report', 'summary.md'), 'utf8'), /^\| `docs\/held\.md` \| `project "Field notes" of team "ENG"` \| `held` \|$/m);
     assert.deepEqual(world.writes, []);
 
     // The staged steps: the stage step has nothing to stage from git, so the apply step has no answer for any title.
@@ -570,7 +570,7 @@ for (const file of process.argv.slice(2)) {
     assert.equal(apply.status, 0, apply.stdout);
     for (const text of await reportTexts(apply, 'git-apply')) assert.ok(!text.includes('private-canary'), text);
     assert.deepEqual(await trashOf('git-apply'), { planned: ['docs/doc-retired.md', 'docs/held.md'], trashed: ['docs/doc-retired.md', 'docs/held.md'] });
-    assert.match(await readFile(join(fixture.root, 'git-apply-report', 'summary.md'), 'utf8'), /### Moved to trash[\s\S]*^\| docs\/held\.md \|$/m);
+    assert.match(await readFile(join(fixture.root, 'git-apply-report', 'summary.md'), 'utf8'), /### Moved to trash[\s\S]*^\| `docs\/held\.md` \|$/m);
     for (const id of ['held', 'doc-retired']) assert.equal(world.linear.documents.find((document) => document.id === id)?.trashed, true, id);
   });
 

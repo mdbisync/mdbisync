@@ -310,8 +310,9 @@ direct push, an edit on the web or a merge with a red check.
 - Its commit holds what `mdbisync fix` writes for the files it can rewrite.
   Review it and merge it; the next run writes the fixed files to Linear.
 - Its description lists, by file, line and rule, each finding `fix` leaves
-  to a person, and whether it holds the file back. Fix those on the
-  tracked branch.
+  to a person, and whether it holds the file back. File names appear as
+  inline code, so URL-like names stay plain text. Fix those findings on
+  the tracked branch.
 - Every run brings it up to date with the tracked branch and closes it when
   no file is left out for its Markdown. Its branch only moves forward. When
   the tracked branch moves, the run builds the branch's files again from the
@@ -673,7 +674,8 @@ the tracked branch: nothing to write." Otherwise it gives one outcome:
 Then it counts the documents written with the file's new text, renamed or
 moved, created, restored (Linear had removed them while git changed them),
 written with conflict markers, moved to Linear's trash, skipped, and the
-files left out. Tables follow, each only when it has rows:
+files left out. Tables follow, each only when it has rows. File paths appear
+as inline code, so URL-like names stay plain text.
 
 | Table | What it lists |
 | --- | --- |

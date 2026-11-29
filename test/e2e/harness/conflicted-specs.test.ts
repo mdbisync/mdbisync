@@ -37,7 +37,7 @@ it('a conflicted setup settles with a new document linking an absent LFS image a
     const outcomes = await runOnFakeServices(t, scenario, documents, {
       lfsUrl: server.url,
       inspect: async (ctx) => {
-        assert.ok(ctx.engine.results.some((run) => run.summary.includes(`| ${path} | upload-unreadable |`)), 'the report names the left-out document and rule');
+        assert.ok(ctx.engine.results.some((run) => run.summary.includes(`| \`${path}\` | upload-unreadable |`)), 'the report names the left-out document and rule');
         assert.equal(ctx.engine.results.at(-1)?.report?.['complete'], true);
         assert.equal(ctx.engine.results.at(-1)?.report?.['changed'], false);
       },

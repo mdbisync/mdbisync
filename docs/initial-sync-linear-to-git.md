@@ -44,7 +44,8 @@ Linear equal to git and moves Linear-only documents to Linear's trash.
 
 Run the initial sync workflow from the Actions tab with `direction:
 linear-to-git` and **confirm** unchecked. It writes nothing to git or Linear.
-Its job summary lists, by path and never with document content:
+Its job summary lists the changes by path and omits document content.
+Paths, Linear names and document IDs appear as inline code.
 
 | Table | What it means |
 | --- | --- |

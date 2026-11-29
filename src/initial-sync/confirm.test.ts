@@ -189,7 +189,7 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.deepEqual(report.initialSync?.overwritten, ['eng/notes/plan.md']);
     assert.equal(world.linear.documents.find((d) => d.id === 'doc-retired')?.trashed, true);
     assert.deepEqual(report.initialSync?.trashed, ['eng/doc-retired.md']);
-    assert.match(summary, /^\| eng\/doc-retired\.md \|$/m);
+    assert.match(summary, /^\| `eng\/doc-retired\.md` \|$/m);
     const archived = world.linear.documents.find((d) => d.id === 'doc-archived');
     assert.equal(archived?.trashed, undefined);
     assert.equal(archived?.content, undefined);
@@ -896,7 +896,7 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.equal(first.result.exitCode, INCOMPLETE_EXIT_CODE);
     assert.equal(first.report.code, 'write-failed');
     assert.deepEqual(first.report.initialSync?.failed.map((entry) => entry.path), ['eng/backend/notes.md']);
-    assert.match(first.summary, /^\| eng\/backend\/notes\.md \| CreateDocument \| LinearGraphQLError/m);
+    assert.match(first.summary, /^\| `eng\/backend\/notes\.md` \| CreateDocument \| LinearGraphQLError/m);
     assert.equal(world.linear.documents.find((d) => d.id === 'doc-retired')?.trashed, undefined);
     assert.equal((await refs())['refs/mdbisync/linear'], undefined);
 
