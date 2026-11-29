@@ -429,6 +429,18 @@ describe('preflight', () => {
       });
     }
 
+    for (const field of ['Document.team', 'DocumentFilter.team', 'DocumentCreateInput.teamId', 'DocumentUpdateInput.teamId'] as const) {
+      it(`stops before writing when Linear removes ${field}`, async () => {
+        const world = fakeWorld();
+        world.linear.missingDocumentField = field;
+        const { result, report } = await run('sync', world);
+        assert.equal(result.exitCode, SETUP_FAILED_EXIT_CODE);
+        assert.equal(report.code, 'linear-document-schema-unsupported');
+        assert.ok(result.stderr.includes(`sync: stopped before any write (linear-document-schema-unsupported): Linear no longer accepts ${field}`), result.stderr);
+        assert.equal(world.minted, world.revoked);
+      });
+    }
+
     it('L5-04 no Linear-format hook: stops before any write and names it', async () => {
       const hookless = PRE_COMMIT.slice(PRE_COMMIT.indexOf('  - repo: local'));
       assert.ok(!hookless.includes('linear-format'));

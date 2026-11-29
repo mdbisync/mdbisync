@@ -43,10 +43,10 @@ export async function runSetupCheck(input: SetupInput): Promise<SetupResult> {
       const client = input.linear.client;
       const zones = input.mapping.zones.values();
       const createProjects = input.createProjects;
-      let resolved = await resolveTargets(client, zones, { createProjects });
+      let resolved = await resolveTargets(client, zones, { createProjects, validateDocumentSchema: true });
       // A project may have appeared between stage and apply. Recheck before planning any creation.
       if (client.transport.reads?.mode === 'replay' && resolved.targets?.pendingProjects?.size) {
-        resolved = await resolveTargets(client, input.mapping.zones.values(), { createProjects, live: true });
+        resolved = await resolveTargets(client, input.mapping.zones.values(), { createProjects, live: true, validateDocumentSchema: true });
       }
       if (resolved.credentials !== undefined) credentials = resolved.credentials;
       targets = resolved;

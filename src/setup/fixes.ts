@@ -14,6 +14,7 @@ export const QUICKSTART_URL = `${PROJECT_URL}/blob/main/${QUICKSTART_PATH}`;
 export const FIX_ANCHORS: Readonly<Record<FailureCode, string>> = {
   'linear-credential-failed': 'linear-oauth-app',
   'linear-teams-not-visible': 'linear-oauth-app',
+  'linear-document-schema-unsupported': 'folder-annotations',
   'github-credential-failed': 'github-app',
   'missing-permission': 'github-app',
   'github-app-not-found': 'github-app',

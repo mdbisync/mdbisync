@@ -70,6 +70,22 @@ export function linearCredentialFailure(detail: string): CheckResult {
   return failed('linear-credentials', 'linear-credential-failed', detail);
 }
 
+// Linear can hide fields from introspection while still accepting them.
+// GraphQL validates the entire document, then runs only the named SetupTargets
+// query. Its skipped selection and the unselected mutation have no side effects.
+const TEAM_DOCUMENT_INPUTS = `mutation ValidateTeamDocumentInputs {
+  documentCreate(input: { title: "", teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+  documentUpdate(id: "", input: { teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+}`;
+const TEAM_DOCUMENT_FILTER = ', filter: { team: { id: { eq: "00000000-0000-4000-8000-000000000000" } } }';
+
+const DOCUMENT_TEAM_ERRORS = [
+  [/^Cannot query field "team" on type "Document"\./, 'Document.team'],
+  [/^Field "team" is not defined by type "DocumentFilter"\./, 'DocumentFilter.team'],
+  [/^Field "teamId" is not defined by type "DocumentCreateInput"\./, 'DocumentCreateInput.teamId'],
+  [/^Field "teamId" is not defined by type "DocumentUpdateInput"\./, 'DocumentUpdateInput.teamId'],
+] as const;
+
 /**
  * Looks up every annotated team (by key or name) and project (by name, in
  * its team): one request, plus one per further 125 team references. A
@@ -84,13 +100,18 @@ export function linearCredentialFailure(detail: string): CheckResult {
 export async function resolveTargets(
   client: LinearClient,
   zones: Iterable<Zone>,
-  { retryDelayMs = TEAMS_RETRY_DELAY_MS, createProjects = false, live = false }: {
+  { retryDelayMs = TEAMS_RETRY_DELAY_MS, createProjects = false, live = false, validateDocumentSchema = false }: {
     retryDelayMs?: number;
     createProjects?: boolean | undefined;
     live?: boolean;
+    validateDocumentSchema?: boolean;
   } = {},
 ): Promise<{ result: CheckResult; credentials?: CheckResult; targets?: ResolvedTargets }> {
   const zoneList = [...zones];
+  const validateTeamZones = validateDocumentSchema && zoneList.some((zone) => zone.project === undefined);
+  const documentCheck = validateDocumentSchema
+    ? `documents(first: 1${validateTeamZones ? TEAM_DOCUMENT_FILTER : ''}) @skip(if: true) { nodes { team { id } } }`
+    : '';
   const teamRefs = new Set<string>();
   const projectRefs = new Map<string, { team: string; project: string }>();
   for (const zone of zoneList) {
@@ -126,7 +147,9 @@ export async function resolveTargets(
           teams(first: $first, filter: { or: [{ key: { in: $refs } }, { name: { in: $refs } }] }) { nodes { id key name } }
           ${withProjects ? `projects(first: 250, filter: { name: { in: $names } }) { nodes { id name teams(first: ${PROJECT_TEAMS_PAGE_SIZE}) { nodes { id } pageInfo { hasNextPage } } } pageInfo { hasNextPage } }` : ''}
           ${first ? 'visible: teams(first: 1) { nodes { id } }' : ''}
-        }`,
+          ${first ? documentCheck : ''}
+        }
+        ${first && validateTeamZones ? TEAM_DOCUMENT_INPUTS : ''}`,
         withProjects ? { refs: batch, first: batch.length * 2, names } : { refs: batch, first: batch.length * 2 },
       );
       teamNodes.push(...data.teams.nodes.filter((team) => !teamNodes.some((known) => known.id === team.id)));
@@ -162,6 +185,12 @@ export async function resolveTargets(
     }
     ({ teamNodes, projectNodes } = found);
   } catch (error) {
+    if (validateDocumentSchema && error instanceof LinearGraphQLError && error.code === 'GRAPHQL_VALIDATION_FAILED') {
+      const field = DOCUMENT_TEAM_ERRORS.find(([pattern]) => pattern.test(error.detail ?? ''))?.[1];
+      if (field !== undefined) {
+        return { result: failed('annotation-targets', 'linear-document-schema-unsupported', message('setup.linear-document-schema', { field })) };
+      }
+    }
     if (!isCredentialError(error)) throw error;
     return {
       result: notChecked('annotation-targets', 'needs working Linear credentials'),

@@ -32,6 +32,7 @@ export const FAILURE_CODES = [
   'invalid-annotation',
   'no-annotations',
   'linear-teams-not-visible',
+  'linear-document-schema-unsupported',
   'annotation-target-not-found',
   'annotation-target-ambiguous',
   'annotation-target-shared',
