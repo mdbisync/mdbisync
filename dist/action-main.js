@@ -29025,7 +29025,7 @@ function notImplementedMessage(command) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION = true ? "1.0.2" : packageJson.version;
+var VERSION = true ? "1.0.3-rc.1" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -54802,6 +54802,68 @@ async function resolveStructural(input) {
   ]);
 }
 
+// src/sync/fix-hooks.ts
+async function nameFixingHooks(git, tracked, files) {
+  if (files.length === 0) return;
+  const config = readHookConfig((await git.showBlob(`${tracked}:${PRE_COMMIT_CONFIG}`)).stdout.toString("utf8").replace(/\n$/, ""));
+  const configured = new Set(config.hooks.map((hook) => hook.id));
+  await mapLimit(files, 4, async (file) => {
+    const trailers = await git.text(["--literal-pathspecs", "log", "-1", "--format=%(trailers:key=Pre-commit-fix,valueonly)", tracked, "--", file.path]);
+    const hooks = [...new Set(trailers.split("\n").map((id) => id.trim()).filter((id) => configured.has(id)))].sort();
+    if (hooks.length > 0) file.hooks = hooks;
+  });
+}
+var HOOK_FIX_SUBJECT = "Apply pre-commit fixes";
+var HOOK_FIX_IDENTITY = { name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com" };
+var HOOK_FIX_HISTORY_LIMIT = 64;
+async function onlyHookFixes(git, base, side, path7, depth2 = 0) {
+  const log = await git.text([
+    "--literal-pathspecs",
+    "log",
+    "--full-history",
+    "-z",
+    `--max-count=${HOOK_FIX_HISTORY_LIMIT + 1}`,
+    "--format=%H %P%x1f%s%x1f%an%x1f%ae%x1f%cn%x1f%ce",
+    side,
+    `^${base}`,
+    "--",
+    path7
+  ]);
+  const records = log.split("\0").filter((record) => record !== "");
+  if (records.length > HOOK_FIX_HISTORY_LIMIT) return false;
+  const bot = (name, email2) => name === HOOK_FIX_IDENTITY.name && email2 === HOOK_FIX_IDENTITY.email;
+  let fixes = 0;
+  for (const record of records) {
+    const fields = record.split("");
+    if (fields.length !== 6) return false;
+    const [commit2, ...parents] = fields[0].split(" ");
+    if (parents.length <= 1) {
+      const [, subject2, authorName, authorEmail, committerName, committerEmail] = fields;
+      if (subject2 !== HOOK_FIX_SUBJECT || !bot(authorName, authorEmail) || !bot(committerName, committerEmail)) return false;
+      fixes += 1;
+    } else if (parents.length > 2 || !await mergeAddsNothing(git, commit2, parents, path7, depth2)) return false;
+  }
+  return fixes > 0;
+}
+var YIELD_DEPTH = 8;
+async function mergeAddsNothing(git, merge, parents, path7, depth2) {
+  const at = async (treeish) => (await git.objectInfo(`${treeish}:${path7}`))?.oid ?? null;
+  const merged = await git.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", parents[0], parents[1]], { okCodes: [0, 1, 128] });
+  if (merged.code === 128) return false;
+  const [tree, ...unmerged] = merged.stdout.toString("utf8").split("\0");
+  if (tree === void 0 || tree === "") return false;
+  const kept = await at(merge);
+  if (!unmerged.includes(path7)) return await at(tree) === kept;
+  if (depth2 >= YIELD_DEPTH) return false;
+  const bases = (await git.text(["merge-base", "--all", parents[0], parents[1]])).split("\n").filter((line2) => line2 !== "");
+  if (bases.length !== 1) return false;
+  for (const [index2, parent] of parents.entries()) {
+    const other = parents[1 - index2];
+    if (await at(parent) === kept && await onlyHookFixes(git, bases[0], other, path7, depth2 + 1)) return true;
+  }
+  return false;
+}
+
 // src/sync/merge.ts
 async function mergeLocally(git, linear, tracked, ids, facts = LINEAR_FACTS, options = {}) {
   let mergeTracked = tracked;
@@ -54951,13 +55013,40 @@ function knownIdLookup(git, idsCommit, ids) {
 }
 async function mergeWithMarkers(git, linearSide, gitSide, ids, knownId, explicitBase, echo = false) {
   const base = explicitBase ?? await mergeBaseOf(git, linearSide, gitSide);
-  const merged = await git.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ...explicitBase === void 0 ? [] : [`--merge-base=${explicitBase}`], linearSide, gitSide], { okCodes: [0, 1] });
-  const [gitTree, ...rest] = merged.stdout.toString("utf8").split("\0");
-  if (gitTree === void 0 || !/^[0-9a-f]{40,64}$/.test(gitTree)) throw new Error(message("sync.no-merge-tree"));
-  const unmerged = [...new Set(rest.filter((path7) => path7 !== ""))].sort(compare3);
+  const merged = await mergeAfterHookFixes(git, linearSide, gitSide, explicitBase, explicitBase === void 0 ? base : void 0);
+  ({ linearSide, gitSide } = merged);
+  const { tree: gitTree, unmerged } = merged;
   const renames = await renamesBetween(git, base, gitSide);
   const resolved = await resolveConflicts(git, { base, linear: linearSide, tracked: gitSide, tree: gitTree, unmerged, renames, ids, knownId, echo });
   return { base, renames, resolved };
+}
+async function mergeAfterHookFixes(git, linearSide, gitSide, explicitBase, naturalBase) {
+  const gitMerge = async () => {
+    const merged = await git.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ...explicitBase === void 0 ? [] : [`--merge-base=${explicitBase}`], linearSide, gitSide], { okCodes: [0, 1] });
+    const [tree, ...rest] = merged.stdout.toString("utf8").split("\0");
+    if (tree === void 0 || !/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(message("sync.no-merge-tree"));
+    return { tree, unmerged: [...new Set(rest.filter((path7) => path7 !== ""))].sort(compare3) };
+  };
+  const first = await gitMerge();
+  if (first.unmerged.length === 0) return { ...first, linearSide, gitSide };
+  const natural = naturalBase ?? await mergeBaseOf(git, linearSide, gitSide);
+  const base = explicitBase ?? natural;
+  const blobAt = async (commit2, path7) => (await git.objectInfo(`${commit2}:${path7}`))?.oid ?? null;
+  const yieldGit = /* @__PURE__ */ new Set();
+  const yieldLinear = /* @__PURE__ */ new Set();
+  for (const path7 of first.unmerged) {
+    if (explicitBase !== void 0 && await blobAt(explicitBase, path7) !== await blobAt(natural, path7)) continue;
+    if (await onlyHookFixes(git, base, gitSide, path7)) yieldGit.add(path7);
+    else if (await onlyHookFixes(git, base, linearSide, path7)) yieldLinear.add(path7);
+  }
+  if (yieldGit.size === 0 && yieldLinear.size === 0) return { ...first, linearSide, gitSide };
+  if (yieldGit.size > 0) gitSide = await treeCommit(git, await takePaths(git, gitSide, linearSide, yieldGit), gitSide);
+  if (yieldLinear.size > 0) linearSide = await treeCommit(git, await takePaths(git, linearSide, gitSide, yieldLinear), linearSide);
+  return { ...await gitMerge(), linearSide, gitSide };
+}
+async function cleanMergeAfterHookFixes(git, linearSide, gitSide) {
+  const merged = await mergeAfterHookFixes(git, linearSide, gitSide);
+  return merged.unmerged.length === 0 ? merged.tree : null;
 }
 function changePath(change) {
   return change.kind === "keep" ? change.to : change.path;
@@ -55656,18 +55745,6 @@ function documentLinks() {
       return linksFromLinear(body2, path7, map4, kept ? entry.asWritten : entry.inLinearForm);
     }
   };
-}
-
-// src/sync/fix-hooks.ts
-async function nameFixingHooks(git, tracked, files) {
-  if (files.length === 0) return;
-  const config = readHookConfig((await git.showBlob(`${tracked}:${PRE_COMMIT_CONFIG}`)).stdout.toString("utf8").replace(/\n$/, ""));
-  const configured = new Set(config.hooks.map((hook) => hook.id));
-  await mapLimit(files, 4, async (file) => {
-    const trailers = await git.text(["--literal-pathspecs", "log", "-1", "--format=%(trailers:key=Pre-commit-fix,valueonly)", tracked, "--", file.path]);
-    const hooks = [...new Set(trailers.split("\n").map((id) => id.trim()).filter((id) => configured.has(id)))].sort();
-    if (hooks.length > 0) file.hooks = hooks;
-  });
 }
 
 // src/sync/marks.ts
@@ -57975,7 +58052,7 @@ async function pullRequestStep(context, options) {
   linear = view.commit;
   const laneLinear = frozen.size === 0 ? linear : await treeCommit(git, await takePaths(git, linear, sync ?? tracked, frozen), linear);
   const trackedTree = await git.revParse(`${tracked}^{tree}`);
-  const wanted = await mergedTree(git, tracked, laneLinear);
+  const wanted = await cleanMergeAfterHookFixes(git, laneLinear, tracked);
   if (wanted === null) return { ...result, needed: true, code: "conflict" };
   result.needed = wanted !== trackedTree;
   const pending2 = sync !== null && !await isAncestor(git, sync, tracked);
