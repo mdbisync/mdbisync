@@ -795,7 +795,12 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     for (const {doc, saved, path, entry} of restores) {
       const now = current.get(doc.id);
       if (samePlace(now, doc) && (now.trashed || now.archivedAt !== null)) {
-        if (now.icon !== saved.icon || now.color !== saved.color) await linear.updateDocument(doc.id, {icon: saved.icon, color: saved.color});
+        if (now.icon !== saved.icon || now.color !== saved.color) {
+          const restored = await linear.updateDocument(doc.id, {icon: saved.icon, color: saved.color});
+          // Later steps read decorations and versions from this map, as after a mark write below.
+          const listed = documents.get(doc.id);
+          if (listed !== undefined) documents.set(doc.id, {...listed, icon: restored.icon, color: restored.color, updatedAt: restored.updatedAt});
+        }
         continue;
       }
       // Not the run's to give back now: its file and entry, with the saved decoration, stay as the run found them, so a
@@ -997,7 +1002,9 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
           if (outcome.updated) {
             const mark = outcome.state === 'clear' ? before.saved : MARKS[outcome.state];
             const listed = documents.get(doc.id);
-            if (mark !== undefined && listed !== undefined) documents.set(doc.id, {...listed, icon: mark.icon, color: mark.color});
+            // The write's own answer carries the version it left, which the hold step compares with Linear's.
+            const version = outcome.updatedDocument === undefined ? {} : {updatedAt: outcome.updatedDocument.updatedAt};
+            if (mark !== undefined && listed !== undefined) documents.set(doc.id, {...listed, icon: mark.icon, color: mark.color, ...version});
           }
         }
       } catch (error) {

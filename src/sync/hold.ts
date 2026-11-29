@@ -4,8 +4,9 @@
 // is set after the push that records the episodes, its comment is edited
 // when a later failure reads differently, and both clear at release.
 //
-// Linear's request budget is the scarce one: the capture supplies document
-// metadata, but saved comments need an ownership read before any mutation.
+// Linear's request budget is the scarce one: the capture lists the documents,
+// saved comments need an ownership read before any mutation, and the
+// documents to change are read again together right before the first one.
 // At most `HOLD_MARK_LIMIT` documents change per run.
 
 import { createHash } from 'node:crypto';
@@ -41,7 +42,7 @@ export interface HoldFailure {
   timedOut?: string[];
 }
 
-export type HoldClient = Pick<LinearClient, 'updateDocument' | 'ensureDocumentComment' | 'updateDocumentComment' | 'resolveComment' | 'documentCommentIds'>;
+export type HoldClient = Pick<LinearClient, 'getDocuments' | 'updateDocument' | 'ensureDocumentComment' | 'updateDocumentComment' | 'resolveComment' | 'documentCommentIds'>;
 
 
 export interface HoldMarksOptions {
@@ -66,6 +67,11 @@ export interface HoldMarksResult {
   cleared: string[];
   /** Documents left for a later run by the limit. */
   deferred: number;
+  /**
+   * Documents moved, trashed, restored or edited in Linear (their icon or color included) since the capture read
+   * them: their mark or comment waits for the next run, whose capture reads them anew.
+   */
+  changed?: string[];
   /** Suspended documents in Linear's trash, archived or outside the configured places: they hold no mark. */
   removed: string[];
   /**
@@ -182,10 +188,11 @@ export function holdComment(checks: readonly CheckFailure[], timedOut: readonly 
 type Work =
   /**
    * `document` is absent for one in Linear's trash, archived or gone: its comment is resolved, its decoration left
-   * alone. `unplaced` is one the capture did not find in a configured place (gone, or outside them): the sync
-   * changes nothing in Linear for it, and only forgets the hold.
+   * alone, and `seen` keeps the capture's copy of one in the trash or archive, to check before the comment changes.
+   * `unplaced` is one the capture did not find in a configured place (gone, or outside them): the sync changes
+   * nothing in Linear for it, and only forgets the hold.
    */
-  | { kind: 'clear'; path: string; entry: IdEntry; document?: LinearDocument; unplaced?: true }
+  | { kind: 'clear'; path: string; entry: IdEntry; document?: LinearDocument; seen?: LinearDocument; unplaced?: true }
   | { kind: 'repaint'; path: string; entry: IdEntry; document: LinearDocument }
   | { kind: 'set'; path: string; entry: IdEntry; document: LinearDocument; body?: string; failure?: string; previous?: HoldNotice }
   | { kind: 'update'; path: string; entry: IdEntry; document: LinearDocument; body: string; failure?: string };
@@ -254,7 +261,7 @@ export async function reconcileHoldMarks(context: RunContext, options: HoldMarks
     if (document === undefined || document.trashed || document.archivedAt !== null) {
       if (episode !== undefined) result.removed.push(path);
       // Released while in the trash: its comment is resolved (or Linear's refusal reported) before the write step may drop the entry.
-      else work.push({ kind: 'clear', path, entry, ...(document === undefined ? { unplaced: true as const } : {}) });
+      else work.push({ kind: 'clear', path, entry, ...(document === undefined ? { unplaced: true as const } : { seen: document }) });
       continue;
     }
     if (episode === undefined) {
@@ -302,8 +309,11 @@ export async function reconcileHoldMarks(context: RunContext, options: HoldMarks
 
   // The saved decoration and the pending comment are durable before any mark replaces them.
   for (const { path, entry } of quiet) ids.set(path, entry);
-  // An earlier episode's comment id stays recorded until that comment is resolved (below).
+  // An earlier episode's comment id stays recorded until that comment is resolved (below). A new hold whose document
+  // turns out changed (below) takes its entry back as it was, so no decoration it saved outlives this run.
+  const before = new Map<Work, IdEntry>();
   for (const item of chosen) if (item.kind === 'set') {
+    before.set(item, item.entry);
     item.entry = withHold(item.entry, newHold(item), item.document);
     if (item.previous === undefined) ids.set(item.path, item.entry);
   }
@@ -317,6 +327,7 @@ export async function reconcileHoldMarks(context: RunContext, options: HoldMarks
     return tipPaths.has(path);
   };
   let current: Work | undefined;
+  let checkedAll = false;
   try {
     const expected = new Map<string, string>();
     const expect = (id: string, documentId: string) => {
@@ -328,6 +339,26 @@ export async function reconcileHoldMarks(context: RunContext, options: HoldMarks
       if (item.kind === 'set' && item.previous !== undefined) expect(item.previous.id, item.entry.id);
     }
     const found = await linear.documentCommentIds(expected);
+    // The capture read these documents before the pull request step, which may wait a long time for checks. They are
+    // read again right before the first change: one moved, trashed, restored or edited since (its icon or color
+    // included) is left as it is for the next run, whose capture reads it anew. The others change from this read.
+    const capturedOf = (item: Work) => item.document ?? (item.kind === 'clear' ? item.seen : undefined);
+    const rereading = chosen.flatMap((item) => capturedOf(item)?.id ?? []);
+    const reread = rereading.length === 0 ? new Map<string, LinearDocument>() : new Map((await linear.getDocuments(rereading)).map((document) => [document.id, document]));
+    checkedAll = true;
+    for (const item of [...chosen]) {
+      const then = capturedOf(item);
+      if (then === undefined) continue;
+      const now = reread.get(then.id);
+      if (now !== undefined && unchangedSince(now, then)) {
+        if (item.document !== undefined) item.document = now;
+        continue;
+      }
+      chosen.splice(chosen.indexOf(item), 1);
+      (result.changed ??= []).push(item.path);
+      const entry = before.get(item);
+      if (entry !== undefined) ids.set(item.path, entry);
+    }
     // The batch is fully authorized before its first mutation. Resolutions
     // reuse those checked results instead of repeating one read per comment.
     const checked = {
@@ -386,6 +417,8 @@ export async function reconcileHoldMarks(context: RunContext, options: HoldMarks
     if (!(error instanceof LinearError)) throw error;
     result.code = error instanceof LinearStoppedError ? 'stopped' : 'write-failed';
     result.failure = writeFailure(error, current?.path, current !== undefined && 'body' in current ? current.body : undefined);
+    // Stopped before the documents were checked: no new hold keeps the decoration the capture saw.
+    if (!checkedAll) for (const [item, entry] of before) ids.set(item.path, entry);
   }
   if (!(await persist())) result.code = 'state-moved';
   return result;
@@ -415,6 +448,9 @@ function refusesComment(error: unknown): error is LinearGraphQLError {
   return error instanceof LinearGraphQLError && error.code !== undefined && !isTransientLinearError(error) && ![401, 403, 429].includes(error.httpStatus) && !NOT_ABOUT_THE_COMMENT.has(error.code);
 }
 
+/** Reads whose Linear message a report never keeps. */
+const UNQUOTED_READS = new Set(['GetDocuments']);
+
 /** The requests that send a comment's text. */
 const COMMENT_WRITES = new Set(['CommentOnDocument', 'UpdateDocumentComment']);
 
@@ -431,7 +467,8 @@ export function writeFailure(error: LinearError, path: string | undefined, sent:
     const detail = error.detail === undefined ? '' : singleLine(error.detail, LINEAR_MESSAGE_LENGTH);
     // Linear may echo a request's input in its message: one that repeats the comment's text is not kept. Only a
     // comment write sent it, and the echo may be JSON-escaped, so both sides are compared without escapes.
-    if (error.detail !== undefined && detail !== '') {
+    // A read of documents sent nothing of the comment's; its message may still echo the request: it is not kept.
+    if (error.detail !== undefined && detail !== '' && !UNQUOTED_READS.has(error.operation)) {
       const echoes = sent !== undefined && COMMENT_WRITES.has(error.operation) && quotesDocument(unescaped(error.detail), documentRuns(unescaped(sent)));
       failure.message = echoes ? MESSAGE_WITHHELD : detail;
     }
@@ -440,6 +477,13 @@ export function writeFailure(error: LinearError, path: string | undefined, sent:
     if (error.requestId !== undefined) failure.request = error.requestId;
   }
   return failure;
+}
+
+/** Whether a document is where, and as, the capture read it: its place, trash and archive, version and decoration. */
+function unchangedSince(now: LinearDocument, then: LinearDocument): boolean {
+  const place = (document: LinearDocument) => (document.projectId !== null ? `project:${document.projectId}` : `team:${document.teamId}`);
+  return place(now) === place(then) && now.trashed === then.trashed && (now.archivedAt === null) === (then.archivedAt === null)
+    && now.updatedAt === then.updatedAt && now.icon === then.icon && now.color === then.color;
 }
 
 /** The pending comment of a new episode, its id chosen before the suspension's push. */

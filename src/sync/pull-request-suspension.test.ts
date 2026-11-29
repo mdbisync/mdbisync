@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { MARKS } from './marks.ts';
 import { HOLD_MARK_LIMIT } from './hold.ts';
 import { INCOMPLETE_EXIT_CODE, SETUP_FAILED_EXIT_CODE } from '../commands.ts';
-import { FAKE_ACTIONS_APP_ID, type FakeCheck, type FakeDocument, fakeFetch, touch } from '../setup/test-helpers.ts';
+import { FAKE_ACTIONS_APP_ID, type FakeCheck, type FakeDocument, LINEAR_API, fakeFetch, touch } from '../setup/test-helpers.ts';
 import { CHECK_NAME } from '../../test/corpus/check-workflow.ts';
 import { describe, it } from 'node:test';
 import { pullRequestHarness, CANARY, MANY, SYNC_BRANCH } from './pull-request-test-helpers.ts';
@@ -216,12 +216,13 @@ describe('sync: pull request suspension', () => {
     }
     await sync();
     checksOn(await rev(SYNC_BRANCH), FAILED);
-    // I9: 2.5 per written document, 5 per run, and 2 per document whose suspended mark or comment changed.
+    // I9: 2.5 per written document, 5 per run, 2 per document whose suspended mark or comment changed, and 1 for the
+    // marks step's read of those documents again.
     const withinBudget = (run: Awaited<ReturnType<typeof sync>>) => {
       const marks = run.report.pullRequest?.holdMarks;
       const changes = (marks?.set.length ?? 0) + (marks?.updated.length ?? 0) + (marks?.cleared.length ?? 0);
       const written = run.writes.filter((write) => write === 'CreateDocument').length + run.writes.filter((write) => write === 'UpdateDocument').length - changes;
-      assert.ok(run.linearRequests <= 2.5 * Math.max(written, 0) + 5 + 2 * changes, `${run.linearRequests} Linear requests for ${changes} mark changes and ${written} written documents`);
+      assert.ok(run.linearRequests <= 2.5 * Math.max(written, 0) + 5 + 2 * changes + (marks === undefined ? 0 : 1), `${run.linearRequests} Linear requests for ${changes} mark changes and ${written} written documents`);
     };
     const first = await sync();
     assert.ok(first.report.pullRequest?.suspended);
@@ -268,7 +269,7 @@ describe('sync: pull request suspension', () => {
       const marks = run.report.pullRequest?.holdMarks;
       const changes = (marks?.set.length ?? 0) + (marks?.updated.length ?? 0) + (marks?.cleared.length ?? 0);
       const written = run.writes.filter((write) => write === 'CreateDocument').length + run.writes.filter((write) => write === 'UpdateDocument').length - changes;
-      assert.ok(run.linearApiRequests <= 2.5 * Math.max(written, 0) + 5 + 2 * changes, `${run.linearApiRequests} Linear requests for ${changes} mark changes and ${written} written documents`);
+      assert.ok(run.linearApiRequests <= 2.5 * Math.max(written, 0) + 5 + 2 * changes + (marks === undefined ? 0 : 1), `${run.linearApiRequests} Linear requests for ${changes} mark changes and ${written} written documents`);
     };
     const released = await releaseHeld();
     assert.equal(released.report.pullRequest?.holdMarks?.cleared.length, HOLD_MARK_LIMIT);
@@ -641,5 +642,169 @@ describe('sync: pull request suspension', () => {
     checksOn(head, [...PASSED, { name: 'pre-commit', status: 'completed', conclusion: 'success' }]);
     const released = await sync();
     assert.ok(released.report.pullRequest?.suspended?.released);
+  });
+
+  describe('a document a person changes while the checks run', () => {
+    const path = 'eng/notes/plan.md';
+    const decoration = (document: FakeDocument) => ({ icon: document.icon ?? null, color: document.color ?? null });
+    /** Makes `change` once, when the pull request step first reads a commit's checks: after the capture, before the marks. */
+    const duringCheckRead = (change: () => void) => {
+      let done = false;
+      h.world.github.reset = (request) => {
+        if (!done && /^GET \/commits\/[0-9a-f]+\/check-runs\?per_page=100/.test(request)) {
+          done = true;
+          change();
+        }
+        return undefined;
+      };
+    };
+
+    it('gets no mark or comment when it moved out of the configured places', async () => {
+      await editInLinear(path, `# Plan\n\nA new step. ${CANARY}\n`);
+      await sync();
+      const document = await documentOf(path);
+      const own = decoration(document);
+      checksOn(await rev(SYNC_BRANCH), FAILED);
+      duringCheckRead(() => {
+        document.projectId = 'project-elsewhere';
+        touch(document);
+      });
+      const failed = await sync();
+      assert.equal(failed.result.exitCode, 0, failed.result.stderr);
+      assert.ok(failed.report.pullRequest?.suspended);
+      assert.deepEqual(failed.report.pullRequest?.holdMarks?.set, []);
+      assert.equal(failed.report.pullRequest?.holdMarks?.deferred, 0);
+      assert.deepEqual(failed.report.pullRequest?.holdMarks?.changed, [path]);
+      assert.match(failed.summary, /Suspended documents changed in Linear during this run, whose mark or comment waits for the next run: `eng\/notes\/plan\.md`\./);
+      assert.equal(failed.report.complete, false);
+      assert.deepEqual(commentsOf(document), []);
+      assert.deepEqual(decoration(document), own);
+      assert.equal('saved' in ((await ids())[path] as object), false);
+      // The next capture finds it outside the places: the sync changes nothing on it.
+      checksOn(await rev(SUSPENDED), FAILED);
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual(commentsOf(document), []);
+      assert.deepEqual(decoration(document), own);
+    });
+
+    it('is marked over its new decoration in the next run, and gets that one back at release', async () => {
+      await editInLinear(path, `# Plan\n\nA new step. ${CANARY}\n`);
+      await sync();
+      const document = await documentOf(path);
+      checksOn(await rev(SYNC_BRANCH), FAILED);
+      duringCheckRead(() => {
+        Object.assign(document, { icon: 'Star', color: '#00AA00' });
+        touch(document);
+      });
+      const failed = await sync();
+      assert.equal(failed.result.exitCode, 0, failed.result.stderr);
+      assert.ok(failed.report.pullRequest?.suspended);
+      assert.deepEqual(failed.report.pullRequest?.holdMarks?.set, []);
+      assert.equal(failed.report.pullRequest?.holdMarks?.deferred, 0);
+      assert.deepEqual(failed.report.pullRequest?.holdMarks?.changed, [path]);
+      assert.match(failed.summary, /Suspended documents changed in Linear during this run, whose mark or comment waits for the next run: `eng\/notes\/plan\.md`\./);
+      assert.equal(failed.report.complete, false);
+      assert.deepEqual(commentsOf(document), []);
+      assert.deepEqual(decoration(document), { icon: 'Star', color: '#00AA00' });
+      // The next run reads it again and saves the decoration it has now.
+      checksOn(await rev(SUSPENDED), FAILED);
+      const marked = await sync();
+      assert.deepEqual(marked.report.pullRequest?.holdMarks?.set, [path]);
+      assert.deepEqual(decoration(document), MARKS.suspended);
+      assert.equal(commentsOf(document).length, 1);
+      const released = await releaseHeld();
+      assert.deepEqual(released.report.pullRequest?.holdMarks?.cleared, [path]);
+      assert.deepEqual(decoration(document), { icon: 'Star', color: '#00AA00' });
+    });
+
+    it('stops the marks step without a change when Linear refuses the read again, and the run goes on', async () => {
+      await editInLinear(path, `# Plan\n\nA new step. ${CANARY}\n`);
+      await sync();
+      const document = await documentOf(path);
+      const own = decoration(document);
+      checksOn(await rev(SYNC_BRANCH), FAILED);
+      let refuse = false;
+      duringCheckRead(() => { refuse = true; });
+      const inner = fakeFetch(h.world);
+      h.fetchOverride = async (input, init) => {
+        if (refuse && String(input).startsWith(LINEAR_API) && String(init?.body ?? '').includes('query GetDocuments(')) {
+          refuse = false;
+          return new Response(JSON.stringify({ data: null, errors: [{ message: 'injected', extensions: { code: 'INPUT_ERROR' } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return inner(input, init);
+      };
+      const failed = await sync();
+      assert.ok(failed.report.pullRequest?.suspended);
+      assert.equal(failed.report.pullRequest?.holdMarks?.code, 'write-failed');
+      assert.equal(failed.report.pullRequest?.holdMarks?.failure?.operation, 'GetDocuments');
+      // Linear's message of a read is not kept: it may echo the request.
+      assert.equal(failed.report.pullRequest?.holdMarks?.failure?.message, undefined);
+      assert.doesNotMatch(failed.summary, /injected/);
+      assert.equal(failed.report.complete, false);
+      assert.ok(failed.report.sync !== undefined, 'the write step did not run');
+      assert.deepEqual(commentsOf(document), []);
+      assert.deepEqual(decoration(document), own);
+      assert.equal('saved' in ((await ids())[path] as object), false);
+      // The next run marks it.
+      h.fetchOverride = undefined;
+      checksOn(await rev(SUSPENDED), FAILED);
+      const next = await sync();
+      assert.deepEqual(next.report.pullRequest?.holdMarks?.set, [path]);
+      assert.deepEqual(decoration(document), MARKS.suspended);
+    });
+
+    it('leaves its comment to the next run when it came back from the trash before its release', async () => {
+      await suspendOne(path);
+      const document = await documentOf(path);
+      const [comment] = commentsOf(document);
+      document.trashed = true;
+      touch(document);
+      // The removal joins the suspended lane; its new head fails too.
+      await sync();
+      checksOn(await rev(SUSPENDED), FAILED);
+      await sync();
+      duringCheckRead(() => {
+        delete document.trashed;
+        touch(document);
+      });
+      checksOn(await rev(SUSPENDED), PASSED);
+      const released = await sync();
+      assert.equal(released.result.exitCode, 0, released.result.stderr);
+      assert.ok(released.report.pullRequest?.suspended?.released, released.summary);
+      assert.deepEqual(released.report.pullRequest?.holdMarks?.changed, [path]);
+      assert.deepEqual(released.report.pullRequest?.holdMarks?.cleared ?? [], []);
+      assert.equal(comment?.resolved, undefined);
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      // The next run settles the hold from its own read: the release trashed the document again, so Linear refuses.
+      assert.deepEqual(next.report.pullRequest?.holdMarks?.unresolved?.map((item) => item.path), [path]);
+      assert.equal(next.report.pullRequest?.holdMarks?.changed, undefined);
+    });
+
+    it('keeps its mark and comment when it moved out before its release', async () => {
+      await suspendOne(path);
+      const document = await documentOf(path);
+      assert.deepEqual(decoration(document), MARKS.suspended);
+      const [comment] = commentsOf(document);
+      await sync();
+      duringCheckRead(() => {
+        document.projectId = 'project-elsewhere';
+        touch(document);
+      });
+      checksOn(await rev(SUSPENDED), PASSED);
+      const released = await sync();
+      assert.equal(released.result.exitCode, 0, released.result.stderr);
+      assert.ok(released.report.pullRequest?.suspended?.released);
+      assert.deepEqual(released.report.pullRequest?.holdMarks?.cleared ?? [], []);
+      assert.deepEqual(released.report.pullRequest?.holdMarks?.changed, [path]);
+      assert.deepEqual(decoration(document), MARKS.suspended);
+      assert.equal(comment?.resolved, undefined);
+      // Outside the places the sync only forgets the hold: nothing changes in Linear.
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual(decoration(document), MARKS.suspended);
+      assert.equal(comment?.resolved, undefined);
+    });
   });
 });

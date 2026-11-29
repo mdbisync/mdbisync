@@ -70,9 +70,9 @@ export async function runSyncCycle(context: RunContext, options: CycleOptions): 
   // The suspended marks follow the lane's push: set for new episodes, edited for a new failure, cleared at release.
   if (pullRequest.code !== 'state-moved') {
     const marks = await reconcileHoldMarks(context, { config: options.config, state: captured.state, documents: captured.documents, github: options.github, failure: pullRequest.suspended?.failure, batchFailure: pullRequest.suspended?.batchFailure, linear: context.linear });
-    if (holdChanges(marks) > 0 || marks.deferred > 0 || marks.removed.length > 0 || marks.code !== undefined) pullRequest.holdMarks = marks;
+    if (holdChanges(marks) > 0 || marks.deferred > 0 || marks.changed !== undefined || marks.removed.length > 0 || marks.code !== undefined) pullRequest.holdMarks = marks;
   }
-  const marksDone = pullRequest.holdMarks === undefined || (pullRequest.holdMarks.code === undefined && pullRequest.holdMarks.deferred === 0);
+  const marksDone = pullRequest.holdMarks === undefined || (pullRequest.holdMarks.code === undefined && pullRequest.holdMarks.deferred === 0 && pullRequest.holdMarks.changed === undefined);
   const moved = holdChanges(pullRequest.holdMarks) > 0 || pullRequest.suspended?.changed === true || pullRequest.branchMoved || pullRequest.merged !== null || pullRequest.pullRequest?.opened === true;
   const createSyncBranch = context.fetched.sync === null && !pullRequest.branchMoved;
   const write = await writeTrackedToLinear(context, { config: options.config, documentCap: options.documentCap, containers: captured.containers, createSyncBranch, state:captured.state, captured:captured.documents, ...(options.transforms ? { transforms: options.transforms } : {}) });
