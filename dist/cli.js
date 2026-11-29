@@ -31654,7 +31654,7 @@ function sameFile(a, b) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION2 = true ? "1.0.3-rc.5" : packageJson.version;
+var VERSION2 = true ? "1.0.3-rc.6" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -36620,7 +36620,7 @@ async function reconcileHoldMarks(context, options) {
     const document4 = options.documents.get(entry.id);
     if (document4 === void 0 || document4.trashed || document4.archivedAt !== null) {
       if (episode !== void 0) result.removed.push(path2);
-      else work.push({ kind: "clear", path: path2, entry, ...document4 === void 0 ? { unplaced: true } : {} });
+      else work.push({ kind: "clear", path: path2, entry, ...document4 === void 0 ? { unplaced: true } : { seen: document4 } });
       continue;
     }
     if (episode === void 0) {
@@ -36658,7 +36658,9 @@ async function reconcileHoldMarks(context, options) {
     return true;
   };
   for (const { path: path2, entry } of quiet) ids.set(path2, entry);
+  const before = /* @__PURE__ */ new Map();
   for (const item of chosen) if (item.kind === "set") {
+    before.set(item, item.entry);
     item.entry = withHold(item.entry, newHold(item), item.document);
     if (item.previous === void 0) ids.set(item.path, item.entry);
   }
@@ -36670,6 +36672,7 @@ async function reconcileHoldMarks(context, options) {
     return tipPaths.has(path2);
   };
   let current;
+  let checkedAll = false;
   try {
     const expected2 = /* @__PURE__ */ new Map();
     const expect = (id, documentId) => {
@@ -36681,6 +36684,23 @@ async function reconcileHoldMarks(context, options) {
       if (item.kind === "set" && item.previous !== void 0) expect(item.previous.id, item.entry.id);
     }
     const found = await linear.documentCommentIds(expected2);
+    const capturedOf = (item) => item.document ?? (item.kind === "clear" ? item.seen : void 0);
+    const rereading = chosen.flatMap((item) => capturedOf(item)?.id ?? []);
+    const reread = rereading.length === 0 ? /* @__PURE__ */ new Map() : new Map((await linear.getDocuments(rereading)).map((document4) => [document4.id, document4]));
+    checkedAll = true;
+    for (const item of [...chosen]) {
+      const then = capturedOf(item);
+      if (then === void 0) continue;
+      const now = reread.get(then.id);
+      if (now !== void 0 && unchangedSince2(now, then)) {
+        if (item.document !== void 0) item.document = now;
+        continue;
+      }
+      chosen.splice(chosen.indexOf(item), 1);
+      (result.changed ??= []).push(item.path);
+      const entry = before.get(item);
+      if (entry !== void 0) ids.set(item.path, entry);
+    }
     const checked = {
       commentExists: async (id, documentId) => {
         if (expected2.get(id) !== documentId) throw new LinearError("FindComments", message("linear.comment-mismatch"));
@@ -36732,6 +36752,7 @@ async function reconcileHoldMarks(context, options) {
     if (!(error instanceof LinearError)) throw error;
     result.code = error instanceof LinearStoppedError ? "stopped" : "write-failed";
     result.failure = writeFailure(error, current?.path, current !== void 0 && "body" in current ? current.body : void 0);
+    if (!checkedAll) for (const [item, entry] of before) ids.set(item.path, entry);
   }
   if (!await persist()) result.code = "state-moved";
   return result;
@@ -36749,6 +36770,7 @@ var NOT_ABOUT_THE_COMMENT = /* @__PURE__ */ new Set(["AUTHENTICATION_ERROR", "FO
 function refusesComment(error) {
   return error instanceof LinearGraphQLError && error.code !== void 0 && !isTransientLinearError(error) && ![401, 403, 429].includes(error.httpStatus) && !NOT_ABOUT_THE_COMMENT.has(error.code);
 }
+var UNQUOTED_READS = /* @__PURE__ */ new Set(["GetDocuments"]);
 var COMMENT_WRITES = /* @__PURE__ */ new Set(["CommentOnDocument", "UpdateDocumentComment"]);
 var unescaped = (text6) => text6.replace(/\\u[0-9a-fA-F]{4}|\\[nrt]/g, " ").replace(/[\\"]/g, "");
 function writeFailure(error, path2, sent) {
@@ -36758,7 +36780,7 @@ function writeFailure(error, path2, sent) {
     failure.status = error.httpStatus;
     if (error.requestId !== void 0) failure.request = error.requestId;
     const detail = error.detail === void 0 ? "" : singleLine(error.detail, LINEAR_MESSAGE_LENGTH);
-    if (error.detail !== void 0 && detail !== "") {
+    if (error.detail !== void 0 && detail !== "" && !UNQUOTED_READS.has(error.operation)) {
       const echoes = sent !== void 0 && COMMENT_WRITES.has(error.operation) && quotesDocument(unescaped(error.detail), documentRuns(unescaped(sent)));
       failure.message = echoes ? MESSAGE_WITHHELD : detail;
     }
@@ -36767,6 +36789,10 @@ function writeFailure(error, path2, sent) {
     if (error.requestId !== void 0) failure.request = error.requestId;
   }
   return failure;
+}
+function unchangedSince2(now, then) {
+  const place = (document4) => document4.projectId !== null ? `project:${document4.projectId}` : `team:${document4.teamId}`;
+  return place(now) === place(then) && now.trashed === then.trashed && now.archivedAt === null === (then.archivedAt === null) && now.updatedAt === then.updatedAt && now.icon === then.icon && now.color === then.color;
 }
 function newHold(item) {
   return { id: item.entry.suspended.noticeId, bodyHash: sha2563(item.body), posted: false, ...item.failure === void 0 ? {} : { failure: item.failure } };
@@ -37459,6 +37485,7 @@ function renderPullRequest(result) {
     const counts2 = [[marks.set.length, "marked"], [marks.updated.length, "comments updated"], [marks.cleared.length, "cleared"]].filter(([count4]) => count4 > 0).map(([count4, what]) => `${count4} ${what}`);
     if (counts2.length > 0) lines3.push(`Suspended documents in Linear: ${counts2.join(", ")}.`, "");
     if (marks.deferred > 0) lines3.push(`${marks.deferred} more suspended documents get their mark or comment in a later run (at most ${HOLD_MARK_LIMIT} per run).`, "");
+    if (marks.changed !== void 0) lines3.push(`Suspended documents changed in Linear during this run, whose mark or comment waits for the next run: ${marks.changed.map((path2) => `\`${path2}\``).join(", ")}.`, "");
     if (marks.removed.length > 0) lines3.push(`Suspended documents in Linear's trash, archived or outside the configured places, without a mark: ${marks.removed.map((path2) => `\`${path2}\``).join(", ")}.`, "");
     if (marks.unresolved !== void 0) lines3.push(`Linear refused to resolve the suspension comment of released documents: ${marks.unresolved.map(({ path: path2, error }) => `\`${path2}\` (${error})`).join(", ")}. The comment stays as it is, and no later run tries again.`, "");
     if (marks.unreadAnnotations !== void 0) lines3.push(`GitHub did not give the annotations of ${marks.unreadAnnotations.map((name) => `\`${name}\``).join(", ")}; the comments name those checks without them.`, "");
@@ -40619,7 +40646,11 @@ ${assets.plainFiles.join("\n")}
     for (const { doc, saved, path: path2, entry } of restores) {
       const now = current.get(doc.id);
       if (samePlace(now, doc) && (now.trashed || now.archivedAt !== null)) {
-        if (now.icon !== saved.icon || now.color !== saved.color) await linear.updateDocument(doc.id, { icon: saved.icon, color: saved.color });
+        if (now.icon !== saved.icon || now.color !== saved.color) {
+          const restored = await linear.updateDocument(doc.id, { icon: saved.icon, color: saved.color });
+          const listed2 = documents.get(doc.id);
+          if (listed2 !== void 0) documents.set(doc.id, { ...listed2, icon: restored.icon, color: restored.color, updatedAt: restored.updatedAt });
+        }
         continue;
       }
       result.leftOut.push({ id: doc.id, rule: "changed-during-run" });
@@ -40808,7 +40839,8 @@ ${trailers.join("\n")}`;
           if (outcome2.updated) {
             const mark2 = outcome2.state === "clear" ? before.saved : MARKS[outcome2.state];
             const listed2 = documents.get(doc.id);
-            if (mark2 !== void 0 && listed2 !== void 0) documents.set(doc.id, { ...listed2, icon: mark2.icon, color: mark2.color });
+            const version = outcome2.updatedDocument === void 0 ? {} : { updatedAt: outcome2.updatedDocument.updatedAt };
+            if (mark2 !== void 0 && listed2 !== void 0) documents.set(doc.id, { ...listed2, icon: mark2.icon, color: mark2.color, ...version });
           }
         }
       } catch (error) {
@@ -41148,9 +41180,9 @@ async function runSyncCycle(context, options) {
   if (pullRequest.code === "initial-pull-request-pending" || pullRequest.code === "suspended-asset-discovery") return { complete: false, changed: changed2, trackedTip, capture: captured, pullRequest };
   if (pullRequest.code !== "state-moved") {
     const marks = await reconcileHoldMarks(context, { config: options.config, state: captured.state, documents: captured.documents, github: options.github, failure: pullRequest.suspended?.failure, batchFailure: pullRequest.suspended?.batchFailure, linear: context.linear });
-    if (holdChanges(marks) > 0 || marks.deferred > 0 || marks.removed.length > 0 || marks.code !== void 0) pullRequest.holdMarks = marks;
+    if (holdChanges(marks) > 0 || marks.deferred > 0 || marks.changed !== void 0 || marks.removed.length > 0 || marks.code !== void 0) pullRequest.holdMarks = marks;
   }
-  const marksDone = pullRequest.holdMarks === void 0 || pullRequest.holdMarks.code === void 0 && pullRequest.holdMarks.deferred === 0;
+  const marksDone = pullRequest.holdMarks === void 0 || pullRequest.holdMarks.code === void 0 && pullRequest.holdMarks.deferred === 0 && pullRequest.holdMarks.changed === void 0;
   const moved = holdChanges(pullRequest.holdMarks) > 0 || pullRequest.suspended?.changed === true || pullRequest.branchMoved || pullRequest.merged !== null || pullRequest.pullRequest?.opened === true;
   const createSyncBranch = context.fetched.sync === null && !pullRequest.branchMoved;
   const write = await writeTrackedToLinear(context, { config: options.config, documentCap: options.documentCap, containers: captured.containers, createSyncBranch, state: captured.state, captured: captured.documents, ...options.transforms ? { transforms: options.transforms } : {} });
