@@ -215,8 +215,9 @@ Blocks:
   section, and closing a section closes the sections inside it. `fix`
   writes them so, with one `+++` line for each section closed. A section
   line without a title that would open a section inside another one, or a
-  `>>>` line without a title after a `+++` line closed its sections, is
-  left to you (`section-opener`).
+  `>>>` line without a title after a `+++` line closed its sections, or
+  two `>>>` lines on one line (`>>> >>> Notes`), is left to you
+  (`section-opener`).
 - A section marker is a run of `+` signs followed by a space, a tab or
   the line's end; Linear writes a section's title line as `+++ Title`.
   A run of more than three signs is a section marker too, and `fix`
@@ -1014,9 +1015,10 @@ A line starting with >>> opens a collapsible section in Linear, which fix
 cannot write here: a section line without a title would open a section
 inside another one, or a >>> line without a title follows a +++ line that
 closed its sections, or a ++++ line, code or HTML would take in a closing
-line. Close a >>> section with a >>> line and a +++ section with a +++
-line, or start the line with \>. Linear writes a section without a title
-as `+++ `, which reads as a closing line when a section is open.
+line, or two >>> lines start on one line (>>> >>> Notes). Close a >>>
+section with a >>> line and a +++ section with a +++ line, or start the
+line with \>. Linear writes a section without a title as `+++ `, which
+reads as a closing line when a section is open.
 
 Elsewhere `fix` writes a `>>>` line as Linear's section (see
 [What `fix` changes](#what-fix-changes)).

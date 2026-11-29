@@ -102,6 +102,14 @@ describe('a line opening with >>>', () => {
     '>>> Notes\n\n```\ncode',
     '* a\n\n  >>> Notes\n\n  ```\n  code\n* b',
     '>>> Notes\n\n<pre>\nx',
+    // Two >>> lines on one line, in the document and in the quote the first
+    // one's later signs open: fix would write that line twice.
+    '>>> >>> b',
+    '>>> > >>> x',
+    '>>> >>> b\n\nafter',
+    '> >>> >>> b\n\nTail',
+    '>>> - >>> c\n\nAfter',
+    '- text\n\n  >>> >>> b\n\n  inner',
   ];
   for (const input of left) {
     it(`is left to the author and reported: ${JSON.stringify(input)}`, () => {
@@ -112,6 +120,11 @@ describe('a line opening with >>>', () => {
 
   it('is reported on the line of the first section line', () => {
     const findings = lintText('doc.md', '+++ Earlier\n\nKept.\n\n>>>\n\nToday.\n\n+++').filter((finding) => finding.rule === 'section-opener');
+    assert.deepEqual(findings.map((finding) => finding.line), [5]);
+  });
+
+  it('is reported on the line that starts two section lines', () => {
+    const findings = lintText('doc.md', '>>> Agenda\n\nText\n\n>>> >>> Notes\n\nMore').filter((finding) => finding.rule === 'section-opener');
     assert.deepEqual(findings.map((finding) => finding.line), [5]);
   });
 });
