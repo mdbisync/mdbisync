@@ -32,6 +32,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
+import { codePath } from '../../../src/sync/head-check.ts';
 import { HOLD_FAILED, HOLD_TIMED_OUT } from '../../../src/sync/hold.ts';
 import { BLOCKED_COMMENT, MARKS } from '../../../src/sync/marks.ts';
 import type { WriteCall } from '../../../src/pull-request/github.ts';
@@ -1922,7 +1923,7 @@ export const SUBJECTS: Record<string, Compute> = {
   'imageRepair.listedInPr': async (env) => {
     const source = observed(env.ctx, 'imageRepair.source') as ImageRepairSource;
     return (observed(env.ctx, 'imageRepair.proposal') as ImageRepairProposal).description
-      .includes(`${source.path}: image ${source.image} of ${source.total} (line ${source.line}).`);
+      .includes(`${codePath(source.path)}: image ${source.image} of ${source.total} (line ${source.line}).`);
   },
   'imageRepair.merged': async (env) => {
     const proposal = observed(env.ctx, 'imageRepair.proposal') as ImageRepairProposal;
