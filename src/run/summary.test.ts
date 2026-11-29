@@ -15,6 +15,14 @@ describe('nameCell', () => {
     // at the pipe when there are two backslashes, so check the source here.
     assert.equal(nameCell('name\\|next'), '`name\\\\|next`');
   });
+
+  it('keeps delimiters within GitHub’s limit for names with long backtick runs', () => {
+    const backticks = '`'.repeat(80);
+    const name = `Before ${backticks} www.example.test https://example.test/notes|${backticks}`;
+    const formatted = nameCell(name);
+    assert.doesNotMatch(formatted, /`{81}/);
+    assert.deepEqual(tableRows(`| Name |\n| --- |\n| ${formatted} |\n`, { allowLinks: false }), [['Name'], [name]]);
+  });
 });
 
 describe('cell', () => {

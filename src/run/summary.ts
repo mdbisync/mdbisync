@@ -11,6 +11,14 @@ export function placeLabel(place: Place): string {
  */
 export function nameCell(name: string): string {
   const text = name.replace(/[\r\n]+/g, ' ').replaceAll('|', '\\|');
+  // GitHub recognizes delimiters up to 80 backticks. Emit longer runs as
+  // literal characters between spans, so they cannot become delimiters.
+  return text.split(/(`{80,})/g).map((part, index) => (
+    index % 2 === 0 ? codeSpan(part) : '&#96;'.repeat(part.length)
+  )).join('');
+}
+
+function codeSpan(text: string): string {
   if (text === '') return '';
   let fence = 1;
   for (const run of text.matchAll(/`+/g)) fence = Math.max(fence, run[0].length + 1);
