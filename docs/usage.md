@@ -451,7 +451,9 @@ remain after release; its presence alone does not mean a batch is on hold.
   (the sync branch's edit is the git version against Linear, the Linear
   version against the tracked branch). The pull request carries the markers
   to the tracked branch and from there to Linear, like any other conflict,
-  and the run summary names the documents. Front matter changes from both
+  and the run summary names the documents. A CI fix alone is not such an
+  edit: the other side's text wins without markers
+  ([conflicts.md](conflicts.md#how-the-two-sides-are-merged)). Front matter changes from both
   sides are kept unless they change the same lines, where the git version's
   wins. A pending delete or rename that meets an edit follows the usual
   structural conflict rules (an edited document is kept), and the summary

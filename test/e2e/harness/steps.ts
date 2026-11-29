@@ -9,6 +9,7 @@
 // neutral work text with a run token, so I2 can find it on both sides.
 
 import { formatProblemsBranch, type StateConfig } from '../../../src/state/config.ts';
+import { HOOK_FIX_IDENTITY, HOOK_FIX_SUBJECT } from '../../../src/sync/fix-hooks.ts';
 import { randomUUID } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -1453,12 +1454,13 @@ async function syncBranchWorktree(ctx: RunContext): Promise<Git | null> {
   return new Git(dir, live(ctx).sandbox.env(HARNESS));
 }
 
-async function commitToSyncBranch(ctx: RunContext, change: (git: Git) => Promise<void>, message: string): Promise<string> {
+async function commitToSyncBranch(ctx: RunContext, change: (git: Git) => Promise<void>, message: string, identity?: { name: string; email: string }): Promise<string> {
   const git = await syncBranchWorktree(ctx);
   if (git === null) throw new ProductError('the run has no sync branch');
   try {
     await change(git);
-    await git.run(['commit', '--quiet', '--no-verify', '--all', '-m', message]);
+    const env = identity === undefined ? {} : { GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email, GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email };
+    await git.run(['commit', '--quiet', '--no-verify', '--all', '-m', message], { env });
     await git.run(['push', '--quiet', '--no-verify', 'origin', `HEAD:refs/heads/${ctx.names.syncBranch}`]);
     return (await git.text(['rev-parse', 'HEAD'])).trim();
   } finally {
@@ -1793,7 +1795,8 @@ const GIT: Record<string, Executor> = {
         await git.run(['fetch', '--quiet', 'origin', `refs/heads/${ctx.names.trackedBranch}`]);
         if (!readHookConfig(await git.text(['show', `FETCH_HEAD:${PRE_COMMIT_CONFIG}`])).hooks.some((hook) => hook.id === id)) throw new HarnessGapError(`git.ci-fix: hook ${id} is not configured on the tracked branch`);
         writeFileSync(join(git.dir, path), `${readFileSync(join(git.dir, path), 'utf8').replace(/\n*$/, '\n')}${addition}`);
-      }, `Apply the format fixes\n\nPre-commit-fix: ${id}`));
+        // The pre-commit workflow's own commit: its subject, trailer and account.
+      }, `${HOOK_FIX_SUBJECT}\n\nPre-commit-fix: ${id}`, HOOK_FIX_IDENTITY));
       ctx.observations.set(fix === 'linear-would-undo' ? 'ciFix.unstable' : 'ciFix.stable', token);
     }
     ctx.observations.set('ciFix.commits', commits);

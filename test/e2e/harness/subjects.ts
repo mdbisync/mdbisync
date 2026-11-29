@@ -2033,6 +2033,12 @@ export const SUBJECTS: Record<string, Compute> = {
     });
   },
   'syncBranch.ciFixRetained': async (env) => retained(env, observed(env.ctx, 'ciFix.commits') as string[]),
+  /** Conflict marker sets in every tracked file and every document of the scenario's view. */
+  'sides.markerSetCount': async (env) => {
+    const view = await env.view();
+    const texts = [...view.files.values(), ...[...view.documents.values()].map((document) => document.content ?? '')];
+    return texts.reduce((count, text) => count + scanMarkers(text).sets.length, 0);
+  },
   'syncBranch.ciFixCommitCount': async (env) => {
     const commits = observed(env.ctx, 'ciFix.commits') as string[];
     let count = 0;

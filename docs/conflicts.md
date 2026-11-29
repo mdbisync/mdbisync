@@ -23,6 +23,20 @@ one line, so:
   same run, even when the paragraphs are next to each other;
 - edits of **the same paragraph** become a conflict.
 
+A fix your pre-commit hooks make in CI is not an edit. When a side changed a
+document only through the pre-commit workflow's fixing commits and the other
+side changed the same lines, the other side's text is kept without markers,
+and the workflow runs on the new head and fixes it again. So typing in Linear
+while CI fixes the previous version gives no conflict.
+
+A fixing commit is one with the subject `Apply pre-commit fixes`, authored and
+committed as `github-actions[bot]`, as the
+[pre-commit workflow](../examples/pre-commit.yml) makes it. Anything else
+counts as a person's edit and still gets markers: a commit by another
+account, even with that subject or a `Pre-commit-fix` trailer, and a merge
+whose text is not git's own merge of its parents. So does a document whose
+history since the last common version is longer than 64 commits.
+
 YAML front matter exists only in git: Linear never sees it. A conflict never
 touches it, and front matter changed in git is kept whether the conflict is
 resolved in git or in Linear.

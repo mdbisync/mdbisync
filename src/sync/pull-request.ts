@@ -70,7 +70,7 @@ import {
 import { HOLD_MARK_LIMIT, type HoldMarksResult, type HoldWriteFailure, LINEAR_MESSAGE_LENGTH, linkTarget, plainLine } from './hold.ts';
 import { CHECKS_MISSING_ADVICE, DEFAULT_CHECK_DEADLINE_MINUTES, checkExpectation, checksAgain, checksAgainTrailer, checksMissing, codeNames, expectedChecks, headNote, missingText, headSince, pastDeadline, readMainVerdict, readRedMainNote, redMainNote, type RedMainHold, type RequiredCheck } from './deadline.ts';
 import { LaneMoved, LaneConflict, commitLaneIds, maintainSuspended, suspendBatch, suspendedPaths, type SuspendedResult } from './suspended.ts';
-import { knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
+import { cleanMergeAfterHookFixes, knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
 import { checkPushScope, UnverifiedHead, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { message } from '../messages.ts';
@@ -284,7 +284,8 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
   // Mask before merging, so frozen paths cannot conflict or restart normal checks.
   const laneLinear = frozen.size === 0 ? linear : await treeCommit(git, await takePaths(git, linear, sync ?? tracked, frozen), linear);
   const trackedTree = await git.revParse(`${tracked}^{tree}`);
-  const wanted = await mergedTree(git, tracked, laneLinear);
+  // A CI fix of Linear's earlier text that a later capture changed again is no conflict: the capture's text is wanted.
+  const wanted = await cleanMergeAfterHookFixes(git, laneLinear, tracked);
   if (wanted === null) return { ...result, needed: true, code: 'conflict' };
   result.needed = wanted !== trackedTree;
 

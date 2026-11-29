@@ -18,6 +18,7 @@ import { MarkdownLimitError } from '../format/markdown.ts';
 import { type Git, type IdMap, type Oid, INITIAL_SYNC_FROM_LINEAR_RECORD, NEUTRAL_IDENTITY, buildTree, checkRepoPath, commitTree, isAncestor, listTree, placeEntries, readBlobs, readIds, showCommit } from '../state/index.ts';
 import { message } from '../messages.ts';
 import { type FileLeftOutRule } from '../codes.ts';
+import { onlyHookFixes } from './fix-hooks.ts';
 
 /** A synchronized file of one side: its path, blob, Linear title and place. */
 export interface SideFile {
@@ -319,13 +320,65 @@ export interface MarkedMerge {
  */
 export async function mergeWithMarkers(git: Git, linearSide: Oid, gitSide: Oid, ids: IdMap, knownId?: MergeOptions['knownId'], explicitBase?: Oid, echo = false): Promise<MarkedMerge> {
   const base = explicitBase ?? await mergeBaseOf(git, linearSide, gitSide);
-  const merged = await git.run(['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ...(explicitBase === undefined ? [] : [`--merge-base=${explicitBase}`]), linearSide, gitSide], { okCodes: [0, 1] });
-  const [gitTree, ...rest] = merged.stdout.toString('utf8').split('\0');
-  if (gitTree === undefined || !/^[0-9a-f]{40,64}$/.test(gitTree)) throw new Error(message('sync.no-merge-tree'));
-  const unmerged = [...new Set(rest.filter((path) => path !== ''))].sort(compare);
+  const merged = await mergeAfterHookFixes(git, linearSide, gitSide, explicitBase, explicitBase === undefined ? base : undefined);
+  ({ linearSide, gitSide } = merged);
+  const { tree: gitTree, unmerged } = merged;
   const renames = await renamesBetween(git, base, gitSide);
   const resolved = await resolveConflicts(git, { base, linear: linearSide, tracked: gitSide, tree: gitTree, unmerged, renames, ids, knownId, echo });
   return { base, renames, resolved };
+}
+
+/** git's merge of two sides once fixing hooks' changes have yielded, and the side commits it merged. */
+interface HookFixMerge {
+  tree: Oid;
+  /** Paths git could not merge. */
+  unmerged: string[];
+  linearSide: Oid;
+  gitSide: Oid;
+}
+
+/**
+ * git's merge of `linearSide` and `gitSide` over `base`, where a side that
+ * changed a conflicting file only through fixing hooks (CI's fix of the
+ * other side's earlier text, see `onlyHookFixes`) yields that file: the
+ * other side's version is merged without markers, and the hooks format it
+ * again on the next check. A file a person edited on both sides stays a
+ * conflict. The yielding side is replaced by a commit over it that holds
+ * the other side's version of those files; it writes objects only. A path
+ * whose text in `explicitBase` is not the sides' own merge base's (a
+ * released batch's earlier text) never yields: the history read from that
+ * base would not hold every change the merge sees. `naturalBase` is the
+ * sides' merge base when the caller already has it.
+ */
+async function mergeAfterHookFixes(git: Git, linearSide: Oid, gitSide: Oid, explicitBase?: Oid, naturalBase?: Oid): Promise<HookFixMerge> {
+  const gitMerge = async () => {
+    const merged = await git.run(['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ...(explicitBase === undefined ? [] : [`--merge-base=${explicitBase}`]), linearSide, gitSide], { okCodes: [0, 1] });
+    const [tree, ...rest] = merged.stdout.toString('utf8').split('\0');
+    if (tree === undefined || !/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(message('sync.no-merge-tree'));
+    return { tree, unmerged: [...new Set(rest.filter((path) => path !== ''))].sort(compare) };
+  };
+  const first = await gitMerge();
+  if (first.unmerged.length === 0) return { ...first, linearSide, gitSide };
+  const natural = naturalBase ?? await mergeBaseOf(git, linearSide, gitSide);
+  const base = explicitBase ?? natural;
+  const blobAt = async (commit: Oid, path: string) => (await git.objectInfo(`${commit}:${path}`))?.oid ?? null;
+  const yieldGit = new Set<string>();
+  const yieldLinear = new Set<string>();
+  for (const path of first.unmerged) {
+    if (explicitBase !== undefined && (await blobAt(explicitBase, path)) !== (await blobAt(natural, path))) continue;
+    if (await onlyHookFixes(git, base, gitSide, path)) yieldGit.add(path);
+    else if (await onlyHookFixes(git, base, linearSide, path)) yieldLinear.add(path);
+  }
+  if (yieldGit.size === 0 && yieldLinear.size === 0) return { ...first, linearSide, gitSide };
+  if (yieldGit.size > 0) gitSide = await treeCommit(git, await takePaths(git, gitSide, linearSide, yieldGit), gitSide);
+  if (yieldLinear.size > 0) linearSide = await treeCommit(git, await takePaths(git, linearSide, gitSide, yieldLinear), linearSide);
+  return { ...(await gitMerge()), linearSide, gitSide };
+}
+
+/** git's clean merge of two commits once fixing hooks' changes have yielded (`mergeAfterHookFixes`); null when a conflict remains. */
+export async function cleanMergeAfterHookFixes(git: Git, linearSide: Oid, gitSide: Oid): Promise<Oid | null> {
+  const merged = await mergeAfterHookFixes(git, linearSide, gitSide);
+  return merged.unmerged.length === 0 ? merged.tree : null;
 }
 
 /** The path a change is listed under: where the document's file is after the run, or was before a trash. */

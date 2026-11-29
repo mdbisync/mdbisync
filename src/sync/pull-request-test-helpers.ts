@@ -295,11 +295,11 @@ export function pullRequestHarness() {
     }
   }
 
-  /** Commits `text` at `path` on `ref`; with `other`, as a merge whose second parent is `other`, as anyone who may push there could. */
-  async function editRef(ref: string, path: string, text: string, message = 'Edit', other?: string): Promise<string> {
+  /** Commits `text` at `path` on `ref`; with `other`, as a merge whose second parent is `other`, as anyone who may push there could; as `identity` when given. */
+  async function editRef(ref: string, path: string, text: string, message = 'Edit', other?: string, identity?: { name: string; email: string }): Promise<string> {
     const base = await rev(ref);
     const blob = await fixture.remote.text(['hash-object', '-w', '--stdin'], { input: text });
-    const commit = await commitFile(base, path, blob, other, message);
+    const commit = await commitFile(base, path, blob, other, message, undefined, identity);
     await fixture.remote.run(['update-ref', ref, commit, base]);
     if (ref === SYNC_BRANCH || ref === SUSPENDED) syncValues.push(commit);
     else if (ref === 'refs/heads/main') start = commit;
@@ -363,9 +363,9 @@ export function pullRequestHarness() {
   };
 
   /** A commit on `base` with one file replaced (in `mode`), made on the bare remote; a merge when `other` is a second parent. */
-  async function commitFile(base: string, path: string, blob: string | null, other?: string, message = 'Edit', mode = '100644'): Promise<string> {
+  async function commitFile(base: string, path: string, blob: string | null, other?: string, message = 'Edit', mode = '100644', identity = { name: 'a', email: 'a@example.com' }): Promise<string> {
     const index = join(fixture.root, 'scratch.index');
-    const env = { GIT_INDEX_FILE: index, GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.com' };
+    const env = { GIT_INDEX_FILE: index, GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email, GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email };
     await fixture.remote.run(['read-tree', base], { env });
     // The bare remote has no work tree: a zero mode removes the entry.
     if (blob === null) await fixture.remote.run(['update-index', '--index-info'], { env, input: `0 ${'0'.repeat(40)}\t${path}\n` });

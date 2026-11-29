@@ -345,6 +345,13 @@ services:
 node --test test/e2e/harness/reconcile-specs.test.ts
 ```
 
+L4-20 is the opposite case: a person keeps typing at the end of one Linear
+document while `git.ci-fix` adds the fixing hooks' commits there, before and
+after the sync pull request merges. A fix is no person's edit, so no run may
+write conflict markers (`sides.markerSetCount` is 0, no conflict mark), and
+every Linear edit reaches both sides. It runs on the fakes with
+`node --test test/e2e/harness/hook-fix-specs.test.ts`.
+
 L3-17 (renamed in Linear, edited in git) and L3-18 (moved in git, edited in
 Linear) run the same way. Their fake GitHub merges as GitHub does, without
 pairing a rename on one side with an edit on the other, so the sync pull
