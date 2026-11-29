@@ -19718,6 +19718,8 @@ var MESSAGES = {
   "setup.linear-scope": "the Linear token lacks the scope {scopes}",
   "setup.too-many-projects": "more than 250 Linear projects share the annotated names",
   "setup.no-team-visible": "the Linear app saw no team in two lookups, so none of the annotated teams ({teams}) can be found: check the app's team access in Linear",
+  "setup.linear-document-schema": "Linear no longer accepts {field}, which this sync needs for documents. Check for a newer version of mdbisync.",
+  "setup.linear-document-schema-validation": "Linear rejected the setup query during schema validation. Check for a newer version of mdbisync.",
   "setup.target-not-found": "not found in Linear: {targets}",
   "setup.target-ambiguous": "more than one match in Linear: {targets}",
   "setup.target-shared": "more than one folder maps to {targets}",

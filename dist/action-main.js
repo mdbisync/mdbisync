@@ -28871,6 +28871,8 @@ var MESSAGES = {
   "setup.linear-scope": "the Linear token lacks the scope {scopes}",
   "setup.too-many-projects": "more than 250 Linear projects share the annotated names",
   "setup.no-team-visible": "the Linear app saw no team in two lookups, so none of the annotated teams ({teams}) can be found: check the app's team access in Linear",
+  "setup.linear-document-schema": "Linear no longer accepts {field}, which this sync needs for documents. Check for a newer version of mdbisync.",
+  "setup.linear-document-schema-validation": "Linear rejected the setup query during schema validation. Check for a newer version of mdbisync.",
   "setup.target-not-found": "not found in Linear: {targets}",
   "setup.target-ambiguous": "more than one match in Linear: {targets}",
   "setup.target-shared": "more than one folder maps to {targets}",
@@ -29025,7 +29027,7 @@ function notImplementedMessage(command) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION = true ? "1.0.3-rc.2" : packageJson.version;
+var VERSION = true ? "1.0.3-rc.3" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -29186,6 +29188,7 @@ var QUICKSTART_URL = `${PROJECT_URL}/blob/main/${QUICKSTART_PATH}`;
 var FIX_ANCHORS = {
   "linear-credential-failed": "linear-oauth-app",
   "linear-teams-not-visible": "linear-oauth-app",
+  "linear-document-schema-unsupported": "linear-document-compatibility",
   "github-credential-failed": "github-app",
   "missing-permission": "github-app",
   "github-app-not-found": "github-app",
@@ -46779,8 +46782,21 @@ function checkLinearScopes(scope) {
 function linearCredentialFailure(detail) {
   return failed("linear-credentials", "linear-credential-failed", detail);
 }
-async function resolveTargets(client, zones, { retryDelayMs = TEAMS_RETRY_DELAY_MS, createProjects = false, live = false } = {}) {
+var TEAM_DOCUMENT_INPUTS = `mutation ValidateTeamDocumentInputs {
+  documentCreate(input: { title: "Planning notes", teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+  documentUpdate(id: "00000000-0000-4000-8000-000000000000", input: { teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+}`;
+var TEAM_DOCUMENT_FILTER = ', filter: { team: { id: { eq: "00000000-0000-4000-8000-000000000000" } } }';
+var DOCUMENT_TEAM_ERRORS = [
+  [/^Cannot query field "team" on type "Document"\./, "Document.team"],
+  [/^Field "team" is not defined by type "DocumentFilter"\./, "DocumentFilter.team"],
+  [/^Field "teamId" is not defined by type "DocumentCreateInput"\./, "DocumentCreateInput.teamId"],
+  [/^Field "teamId" is not defined by type "DocumentUpdateInput"\./, "DocumentUpdateInput.teamId"]
+];
+async function resolveTargets(client, zones, { retryDelayMs = TEAMS_RETRY_DELAY_MS, createProjects = false, live = false, validateDocumentSchema = false } = {}) {
   const zoneList = [...zones];
+  const validateTeamZones = validateDocumentSchema && zoneList.some((zone) => zone.project === void 0);
+  const documentCheck = validateDocumentSchema ? `documents(first: 1${validateTeamZones ? TEAM_DOCUMENT_FILTER : ""}) @skip(if: true) { nodes { team { id } } }` : "";
   const teamRefs = /* @__PURE__ */ new Set();
   const projectRefs = /* @__PURE__ */ new Map();
   for (const zone of zoneList) {
@@ -46805,7 +46821,9 @@ async function resolveTargets(client, zones, { retryDelayMs = TEAMS_RETRY_DELAY_
           teams(first: $first, filter: { or: [{ key: { in: $refs } }, { name: { in: $refs } }] }) { nodes { id key name } }
           ${withProjects ? `projects(first: 250, filter: { name: { in: $names } }) { nodes { id name teams(first: ${PROJECT_TEAMS_PAGE_SIZE}) { nodes { id } pageInfo { hasNextPage } } } pageInfo { hasNextPage } }` : ""}
           ${first ? "visible: teams(first: 1) { nodes { id } }" : ""}
-        }`,
+          ${first ? documentCheck : ""}
+        }
+        ${first && validateTeamZones ? TEAM_DOCUMENT_INPUTS : ""}`,
         withProjects ? { refs: batch, first: batch.length * 2, names } : { refs: batch, first: batch.length * 2 }
       );
       teamNodes2.push(...data.teams.nodes.filter((team) => !teamNodes2.some((known) => known.id === team.id)));
@@ -46836,6 +46854,13 @@ async function resolveTargets(client, zones, { retryDelayMs = TEAMS_RETRY_DELAY_
     }
     ({ teamNodes, projectNodes } = found);
   } catch (error2) {
+    if (validateDocumentSchema && error2 instanceof LinearGraphQLError && !isCredentialError(error2)) {
+      const field = DOCUMENT_TEAM_ERRORS.find(([pattern]) => pattern.test(error2.detail ?? ""))?.[1];
+      if (field !== void 0 || error2.code === "GRAPHQL_VALIDATION_FAILED") {
+        const detail = field === void 0 ? message("setup.linear-document-schema-validation") : message("setup.linear-document-schema", { field });
+        return { result: failed("annotation-targets", "linear-document-schema-unsupported", detail) };
+      }
+    }
     if (!isCredentialError(error2)) throw error2;
     return {
       result: notChecked("annotation-targets", "needs working Linear credentials"),
@@ -50198,8 +50223,7 @@ var Writer = class {
         const value = this.containers.length === 0 ? withoutTrailingNewlines(node2.value) : node2.value;
         const info2 = [node2.lang, node2.meta].filter(Boolean).join(" ");
         const mark2 = info2.includes("`") ? "~" : "`";
-        const longest = Math.max(0, ...[...value.matchAll(mark2 === "`" ? /`+/g : /~+/g)].map((m) => m[0].length));
-        const fence = mark2.repeat(Math.max(3, longest + 1));
+        const fence = mark2.repeat(Math.max(3, longestRun(value, mark2) + 1));
         return [`${fence}${info2}
 ${value}${value === "" ? "" : "\n"}${fence}`];
       }
@@ -50536,7 +50560,7 @@ ${lines3.join("\n")}`;
     for (let at2 = this.source.indexOf("\n", from); at2 !== -1 && at2 < to; at2 = this.source.indexOf("\n", at2 + 1)) {
       const marker = paragraph2 === void 0 || inside2(code4, at2) || inside2(paragraph2.html, at2) ? void 0 : this.bareMarkerLine(from, at2 + 1, to, paragraph2.ownTexts);
       if (marker !== void 0) {
-        edits.push(...marker);
+        for (const edit of marker) edits.push(edit);
         break;
       }
       const escapedMarker = paragraph2 === void 0 || inside2(code4, at2) ? void 0 : this.escapedMarkerLine(at2 + 1, paragraph2.texts);
@@ -50689,7 +50713,7 @@ ${lines3.join("\n")}`;
     if (lineEnd < to) {
       const numbered = this.numberedLines(item, marker, bare[1], lineEnd, to, texts);
       if (numbered === void 0) return void 0;
-      edits.push(...numbered);
+      for (const edit of numbered) edits.push(edit);
     }
     const after = this.source.indexOf("\n", to);
     if (after !== -1) {
@@ -51700,6 +51724,15 @@ function hasStrayTick(source, from, to, covered) {
 }
 function lineStartOf(source, at) {
   return source.lastIndexOf("\n", at - 1) + 1;
+}
+function longestRun(text6, char) {
+  let longest = 0;
+  let run2 = 0;
+  for (let at = 0; at < text6.length; at++) {
+    run2 = text6[at] === char ? run2 + 1 : 0;
+    if (run2 > longest) longest = run2;
+  }
+  return longest;
 }
 function joinLines(text6) {
   if (!text6.includes("\n")) return text6;
@@ -53073,9 +53106,9 @@ async function runSetupCheck(input) {
       const client = input.linear.client;
       const zones = input.mapping.zones.values();
       const createProjects = input.createProjects;
-      let resolved = await resolveTargets(client, zones, { createProjects });
+      let resolved = await resolveTargets(client, zones, { createProjects, validateDocumentSchema: true });
       if (client.transport.reads?.mode === "replay" && resolved.targets?.pendingProjects?.size) {
-        resolved = await resolveTargets(client, input.mapping.zones.values(), { createProjects, live: true });
+        resolved = await resolveTargets(client, input.mapping.zones.values(), { createProjects, live: true, validateDocumentSchema: true });
       }
       if (resolved.credentials !== void 0) credentials = resolved.credentials;
       targets = resolved;
