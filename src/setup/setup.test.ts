@@ -463,6 +463,15 @@ describe('setup check', () => {
     assert.deepEqual(world.writes, []);
   });
 
+  it('accepts project-only mappings when Linear removes a team-only input', async () => {
+    const world = fakeWorld();
+    world.linear.missingDocumentField = 'DocumentCreateInput.teamId';
+    const map = mapping([{ folder: 'notes', readme: 'notes/README.md', team: 'ENG', project: 'Field notes' }]);
+    const { report, targets } = await run(world, map);
+    assert.equal(report.ok, true);
+    assert.equal(targets?.projects.get('ENG\0Field notes')?.id, 'project-api');
+  });
+
   it('names the files a title collision leaves out, without stopping the run', async () => {
     const place = { kind: 'project' as const, team: 'ENG', project: 'Field notes' };
     const leftOut = (path: string, other: string) => ({ path, oid: '0'.repeat(40), rule: 'duplicate-title' as const, title: 'guide', place, collidesWith: [other] });

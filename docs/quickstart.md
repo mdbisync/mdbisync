@@ -418,6 +418,12 @@ folder, team or project. A team matches by key or by name, a project by its
 exact name within that team; after a rename in Linear, update the
 annotation.
 
+### Linear document compatibility
+
+If setup reports `linear-document-schema-unsupported`, check for a newer
+mdbisync release that supports the current Linear API, then update the
+mdbisync release pin in both sync workflows.
+
 ## Linear-format hook
 
 Files reach Linear only in the form Linear keeps

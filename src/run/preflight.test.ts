@@ -437,6 +437,7 @@ describe('preflight', () => {
         assert.equal(result.exitCode, SETUP_FAILED_EXIT_CODE);
         assert.equal(report.code, 'linear-document-schema-unsupported');
         assert.ok(result.stderr.includes(`sync: stopped before any write (linear-document-schema-unsupported): Linear no longer accepts ${field}`), result.stderr);
+        assert.deepEqual(report.writes, { linear: {}, git: {}, pullRequests: {} });
         assert.equal(world.minted, world.revoked);
       });
     }

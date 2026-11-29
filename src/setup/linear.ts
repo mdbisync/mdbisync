@@ -74,8 +74,8 @@ export function linearCredentialFailure(detail: string): CheckResult {
 // GraphQL validates the entire document, then runs only the named SetupTargets
 // query. Its skipped selection and the unselected mutation have no side effects.
 const TEAM_DOCUMENT_INPUTS = `mutation ValidateTeamDocumentInputs {
-  documentCreate(input: { title: "", teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
-  documentUpdate(id: "", input: { teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+  documentCreate(input: { title: "Planning notes", teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+  documentUpdate(id: "00000000-0000-4000-8000-000000000000", input: { teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
 }`;
 const TEAM_DOCUMENT_FILTER = ', filter: { team: { id: { eq: "00000000-0000-4000-8000-000000000000" } } }';
 
@@ -185,10 +185,13 @@ export async function resolveTargets(
     }
     ({ teamNodes, projectNodes } = found);
   } catch (error) {
-    if (validateDocumentSchema && error instanceof LinearGraphQLError && error.code === 'GRAPHQL_VALIDATION_FAILED') {
+    if (validateDocumentSchema && error instanceof LinearGraphQLError && !isCredentialError(error)) {
       const field = DOCUMENT_TEAM_ERRORS.find(([pattern]) => pattern.test(error.detail ?? ''))?.[1];
-      if (field !== undefined) {
-        return { result: failed('annotation-targets', 'linear-document-schema-unsupported', message('setup.linear-document-schema', { field })) };
+      if (field !== undefined || error.code === 'GRAPHQL_VALIDATION_FAILED') {
+        const detail = field === undefined
+          ? message('setup.linear-document-schema-validation')
+          : message('setup.linear-document-schema', { field });
+        return { result: failed('annotation-targets', 'linear-document-schema-unsupported', detail) };
       }
     }
     if (!isCredentialError(error)) throw error;

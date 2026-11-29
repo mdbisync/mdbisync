@@ -560,10 +560,13 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
     const missingField = world.linear.missingDocumentField;
     if (missingField !== undefined) {
       const [type, field] = missingField.split('.');
-      const selection = type === 'Document' ? 'nodes { team { id } }' :
-        type === 'DocumentFilter' ? 'filter: { team:' :
-        type === 'DocumentCreateInput' ? 'title: "", teamId:' : 'input: { teamId:';
-      if (query.includes(selection)) {
+      const selections = {
+        'Document.team': /nodes \{ team \{ id \} \}/,
+        'DocumentFilter.team': /filter: \{ team:/,
+        'DocumentCreateInput.teamId': /documentCreate\(input: \{[^}]*\bteamId:/,
+        'DocumentUpdateInput.teamId': /documentUpdate\([^)]*\bteamId:/,
+      };
+      if (selections[missingField].test(query)) {
         const message = type === 'Document' ? `Cannot query field "${field}" on type "${type}".` :
           `Field "${field}" is not defined by type "${type}".`;
         return json(400, { errors: [{ message, extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } }] });
