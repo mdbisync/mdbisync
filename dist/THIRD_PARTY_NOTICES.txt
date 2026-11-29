@@ -115,7 +115,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-@rgrove/parse-xml 5.1.0
+@rgrove/parse-xml 5.2.0
 License: ISC
 ==============================================================================
 

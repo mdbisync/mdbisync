@@ -29025,7 +29025,7 @@ function notImplementedMessage(command) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION = true ? "1.0.3-rc.1" : packageJson.version;
+var VERSION = true ? "1.0.3-rc.2" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -47224,6 +47224,7 @@ var attValueCharDoubleQuote = /["&<]/;
 var attValueCharSingleQuote = /['&<]/;
 var attValueNormalizedWhitespace = /\r\n|[\n\r\t]/g;
 var endCharData = /<|&|]]>/;
+var lineBreakToNormalize = /\r\n?/g;
 var markupDeclarationDelimiter = /["'<>\]]|$/;
 var predefinedEntities = Object.freeze(Object.assign(/* @__PURE__ */ Object.create(null), {
   amp: "&",
@@ -47262,14 +47263,21 @@ var XmlNode = class _XmlNode {
    * with a document.
    */
   get document() {
-    return this.parent?.document ?? null;
+    let node2 = this.parent;
+    while (node2 !== null) {
+      if (node2.type === _XmlNode.TYPE_DOCUMENT) {
+        return node2;
+      }
+      node2 = node2.parent;
+    }
+    return null;
   }
   /**
    * Whether this node is the root node of the document (also known as the
    * document element).
    */
   get isRootNode() {
-    return this.parent !== null && this.parent === this.document && this.type === _XmlNode.TYPE_ELEMENT;
+    return this.parent?.type === _XmlNode.TYPE_DOCUMENT && this.type === _XmlNode.TYPE_ELEMENT;
   }
   /**
    * Whether whitespace should be preserved in the content of this element and
@@ -47550,6 +47558,7 @@ var XmlProcessingInstruction = class extends XmlNode {
 };
 
 // node_modules/@rgrove/parse-xml/dist/lib/Parser.js
+var defaultMaxElementDepth = 256;
 var emptyString2 = "";
 var Parser = class {
   /**
@@ -47557,8 +47566,10 @@ var Parser = class {
    * @param options Parser options.
    */
   constructor(xml, options = {}) {
+    this.depth = 0;
     let doc = this.document = new XmlDocument();
     this.currentNode = doc;
+    this.maxElementDepth = options.maxElementDepth ?? defaultMaxElementDepth;
     this.options = options;
     this.scanner = new StringScanner(xml);
     if (this.options.includeOffsets) {
@@ -47794,11 +47805,9 @@ var Parser = class {
         if (publicId === false) {
           throw this.error("Expected a public identifier");
         }
-        this.consumeWhitespace();
       }
       if (publicId !== void 0 || scanner.consumeString("SYSTEM")) {
-        this.consumeWhitespace();
-        systemId = this.consumeSystemLiteral();
+        systemId = this.consumeWhitespace() && this.consumeSystemLiteral();
         if (systemId === false) {
           throw this.error("Expected a system identifier");
         }
@@ -47835,6 +47844,10 @@ var Parser = class {
       scanner.reset(startIndex);
       return false;
     }
+    if (!(this.depth < this.maxElementDepth)) {
+      scanner.reset(startIndex);
+      throw this.error(`Maximum element depth of ${this.maxElementDepth} exceeded (see the \`maxElementDepth\` option)`);
+    }
     let attributes = this.consumeAttributes();
     let isEmpty = !!scanner.consumeString("/>");
     let element = new XmlElement(name, attributes);
@@ -47844,6 +47857,7 @@ var Parser = class {
         throw this.error(`Unclosed start tag for element \`${name}\``);
       }
       this.currentNode = element;
+      this.depth += 1;
       do {
         this.consumeCharData();
       } while (this.consumeElement() || this.consumeContentReference() || this.consumeCdataSection() || this.consumeProcessingInstruction() || this.consumeComment());
@@ -47858,6 +47872,7 @@ var Parser = class {
         throw this.error(`Unclosed end tag for element ${name}`);
       }
       this.currentNode = element.parent;
+      this.depth -= 1;
     }
     return this.addNode(element, startIndex);
   }
@@ -48163,26 +48178,31 @@ var Parser = class {
     }
     let encoding;
     let standalone;
-    if (this.consumeWhitespace()) {
-      encoding = !!scanner.consumeString("encoding") && this.consumeEqual() && this.consumeSystemLiteral();
-      if (encoding) {
-        if (!/^[A-Za-z][\w.-]*$/.test(encoding)) {
-          throw this.error("Invalid character in encoding name");
-        }
-        this.consumeWhitespace();
+    let hasWhitespace = this.consumeWhitespace();
+    if (hasWhitespace && scanner.consumeString("encoding")) {
+      let value = this.consumeEqual() && this.consumeSystemLiteral();
+      if (value === false) {
+        throw this.error("Invalid or unclosed XML declaration");
+      } else if (!/^[A-Za-z][\w.-]*$/.test(value)) {
+        throw this.error("Invalid character in encoding name");
       }
-      standalone = !!scanner.consumeString("standalone") && this.consumeEqual() && this.consumeSystemLiteral();
-      if (standalone) {
-        if (standalone !== "yes" && standalone !== "no") {
-          throw this.error('Only "yes" and "no" are permitted as values of `standalone`');
-        }
-        this.consumeWhitespace();
+      encoding = value;
+      hasWhitespace = this.consumeWhitespace();
+    }
+    if (hasWhitespace && scanner.consumeString("standalone")) {
+      let value = this.consumeEqual() && this.consumeSystemLiteral();
+      if (value === false) {
+        throw this.error("Invalid or unclosed XML declaration");
+      } else if (value !== "yes" && value !== "no") {
+        throw this.error('Only "yes" and "no" are permitted as values of `standalone`');
       }
+      standalone = value;
+      this.consumeWhitespace();
     }
     if (!scanner.consumeString("?>")) {
       throw this.error("Invalid or unclosed XML declaration");
     }
-    return this.options.preserveXmlDeclaration ? this.addNode(new XmlDeclaration(version, encoding || void 0, standalone || void 0), startIndex) : true;
+    return this.options.preserveXmlDeclaration ? this.addNode(new XmlDeclaration(version, encoding, standalone), startIndex) : true;
   }
   /**
    * Returns an `XmlError` for the current scanner position.
@@ -48225,11 +48245,7 @@ var Parser = class {
   }
 };
 function normalizeLineBreaks(text6) {
-  let i = 0;
-  while ((i = text6.indexOf("\r", i)) !== -1) {
-    text6 = text6[i + 1] === "\n" ? text6.slice(0, i) + text6.slice(i + 1) : text6.slice(0, i) + "\n" + text6.slice(i + 1);
-  }
-  return text6;
+  return text6.includes("\r") ? text6.replace(lineBreakToNormalize, "\n") : text6;
 }
 
 // node_modules/@rgrove/parse-xml/dist/index.js
