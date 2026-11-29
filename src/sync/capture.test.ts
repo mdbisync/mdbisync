@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GITHUB_API } from '../setup/test-helpers.ts';
-import { fixText, lintInTree, sameMarkdown, splitFile } from '../format/index.ts';
+import { CONTENT_LIMIT, fixText, lintInTree, sameMarkdown, splitFile } from '../format/index.ts';
 import { hookRun } from '../format/test-helpers.ts';
 import { LINK_VARIANT_LINKS, type LinkVariantBudget, capture, linkVariants, linkVariantBudget, prepareLfs } from './capture.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
@@ -179,6 +179,18 @@ describe('capture from Linear', () => {
       assert.equal(world.linear.comments.size, 0);
       await refresh();
     }
+  });
+
+  it('captures a code block of backtick runs near the content limit in deeply nested quotes and the other documents', async () => {
+    const prefix = '> '.repeat(100);
+    const runs = '`a'.repeat(Math.floor((CONTENT_LIMIT - 4 * prefix.length - 20) / 2));
+    world.linear.documents[0]!.content = `${prefix}~~~\n${prefix}${runs}\n${prefix}~~~\n`;
+    world.linear.documents.push({id: 'ordinary', title: 'ordinary', content: 'Ordinary update.\n', projectId: 'project-api', createdAt: '2026-01-03T00:00:00Z'});
+    const result = await run();
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.leftOut, []);
+    assert.equal(await text('docs/plan.md'), `---\ncategory: work\n---\n\n${prefix}\`\`\`\n${prefix}${runs}\n${prefix}\`\`\``);
+    assert.equal(await text('docs/ordinary.md'), 'Ordinary update.');
   });
 
   it('captures a corrected document even when its accepted legacy body exceeds the depth limit', async () => {

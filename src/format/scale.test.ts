@@ -11,6 +11,7 @@ import { gfm } from 'micromark-extension-gfm';
 import { fixText, relativeFileBlocksAsLinks } from './fix.ts';
 import { lintText } from './lint.ts';
 import { parse, sameMarkdown } from './markdown.ts';
+import { CONTENT_LIMIT } from './rules.ts';
 import { runScaleScript } from '../scale-test-helpers.ts';
 
 const modules = {
@@ -164,6 +165,16 @@ describe('nested quotes', () => {
       return head + line.repeat(Math.floor((rules.CONTENT_LIMIT - 20 - head.length) / line.length));
     })()`, `fix.fixText(text)`);
     assert.ok(timing.ms < 4 * timing.parseMs + 2_000, report(timing));
+  });
+
+  // Its fence once took the longest run from every run passed as an argument.
+  it('holding a code block of backtick runs up to the content limit are fixed with a fence longer than the longest run', () => {
+    const prefix = '> '.repeat(100);
+    const tail = '`````';
+    const runs = '`a'.repeat(Math.floor((CONTENT_LIMIT - 4 * prefix.length - tail.length - 20) / 2));
+    const text = `${prefix}~~~\n${prefix}${runs}${tail}\n${prefix}~~~\n`;
+    assert.ok(text.length > CONTENT_LIMIT - 1_000);
+    assert.equal(fixText(text), `${prefix}\`\`\`\`\`\`\n${prefix}${runs}${tail}\n${prefix}\`\`\`\`\`\``);
   });
 });
 

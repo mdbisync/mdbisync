@@ -897,8 +897,7 @@ class Writer {
         const info = [node.lang, node.meta].filter(Boolean).join(' ');
         // A backtick fence cannot carry a backtick in its info string; keep tildes then.
         const mark = info.includes('`') ? '~' : '`';
-        const longest = Math.max(0, ...[...value.matchAll(mark === '`' ? /`+/g : /~+/g)].map((m) => m[0].length));
-        const fence = mark.repeat(Math.max(3, longest + 1));
+        const fence = mark.repeat(Math.max(3, longestRun(value, mark) + 1));
         return [`${fence}${info}\n${value}${value === '' ? '' : '\n'}${fence}`];
       }
       case 'html':
@@ -1331,7 +1330,7 @@ class Writer {
       const marker = paragraph === undefined || inside(code, at) || inside(paragraph.html, at) ? undefined : this.bareMarkerLine(from, at + 1, to, paragraph.ownTexts);
       if (marker !== undefined) {
         // Its edits take the paragraph's remaining lines too.
-        edits.push(...marker);
+        for (const edit of marker) edits.push(edit);
         break;
       }
       const escapedMarker = paragraph === undefined || inside(code, at) ? undefined : this.escapedMarkerLine(at + 1, paragraph.texts);
@@ -1509,7 +1508,8 @@ class Writer {
     if (lineEnd < to) {
       const numbered = this.numberedLines(item, marker, bare[1]!, lineEnd, to, texts);
       if (numbered === undefined) return undefined;
-      edits.push(...numbered);
+      // One edit or two per line: copied one by one, not as call arguments.
+      for (const edit of numbered) edits.push(edit);
     }
     // An ordered list on the next line inside the item would continue
     // Linear's empty item and be renumbered.
@@ -2853,6 +2853,17 @@ function hasStrayTick(source: string, from: number, to: number, covered: Readonl
 /** Where the line holding `at` starts. */
 function lineStartOf(source: string, at: number): number {
   return source.lastIndexOf('\n', at - 1) + 1;
+}
+
+/** The longest run of `char` in `text`, counted in one pass: a code block can hold more runs than a call takes arguments. */
+function longestRun(text: string, char: string): number {
+  let longest = 0;
+  let run = 0;
+  for (let at = 0; at < text.length; at++) {
+    run = text[at] === char ? run + 1 : 0;
+    if (run > longest) longest = run;
+  }
+  return longest;
 }
 
 /**

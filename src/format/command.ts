@@ -245,7 +245,7 @@ function fix(paths: readonly string[], cwd: string): CommandResult {
   for (const [file, findings] of decisive) {
     if (!failing.has(file)) continue;
     const reported = new Set(before.filter((finding) => finding.file === file).map((finding) => finding.rule));
-    before.push(...findings.filter((finding) => !FIXED_RULES.has(finding.rule) && !reported.has(finding.rule)));
+    for (const finding of findings) if (!FIXED_RULES.has(finding.rule) && !reported.has(finding.rule)) before.push(finding);
   }
   const changed: string[] = [];
   const moved: string[] = [];
@@ -272,7 +272,7 @@ function fix(paths: readonly string[], cwd: string): CommandResult {
       ...imageLines.map((line) => ({ file, line, rule: 'image-made-link' as const, message: LINT_WARNINGS['image-made-link'] })),
       ...textLines.map((line) => ({ file, line, rule: 'link-text-from-url' as const, message: LINT_WARNINGS['link-text-from-url'] })),
     ];
-    madeLinks.push(...made.sort((a, b) => a.line - b.line));
+    for (const warning of made.sort((a, b) => a.line - b.line)) madeLinks.push(warning);
   }
   const stdout = changed.map((file) => `${lineText(file)}: fixed\n`).join('')
     + moved.map((file) => `${lineText(file)}: moved while fix ran; left unchanged\n`).join('')
