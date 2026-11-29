@@ -9,7 +9,7 @@ import { fakeFetch, fakeWorld, GITHUB_API, LINEAR_API, type FakeWorld } from '..
 import { Git } from '../../../src/state/index.ts';
 import { pathWithoutGitLfs } from '../../../src/state/test-helpers.ts';
 import { countAppRequest, withAppRequests } from './app-reads.ts';
-import { budgetHolds, reportedConflictNotices, reportedHoldChanges, compare, firstDifference, formattingLinearDrops, gitLinks, pathFitsTitle, sameAsFile, scanCanaries, bodyOf, titleOf } from './checks.ts';
+import { budgetHolds, reportedConflictNotices, reportedHoldChanges, reportedHoldRereads, compare, firstDifference, formattingLinearDrops, gitLinks, pathFitsTitle, sameAsFile, scanCanaries, bodyOf, titleOf } from './checks.ts';
 import type { TestConfig } from './config.ts';
 import { loadTestConfig, parseEnvFile, parseRepoUrl } from './config.ts';
 import { Governor } from './governor.ts';
@@ -267,6 +267,10 @@ describe('check helpers', () => {
   it('allows I9 2 more requests per document whose suspended mark or comment changed', () => {
     assert.ok(budgetHolds(105, 0, 1, 50));
     assert.ok(!budgetHolds(106, 0, 1, 50));
+    // The marks step's read of its documents again: one request per run that has it.
+    assert.ok(budgetHolds(106, 0, 1, 50, 0, 1));
+    assert.ok(!budgetHolds(107, 0, 1, 50, 0, 1));
+    assert.equal(reportedHoldRereads([{ pullRequest: { holdMarks: { set: [] } } }, { pullRequest: {} }, null]), 1);
     const reports = [
       { pullRequest: { holdMarks: { set: ['a.md', 'b.md'], updated: ['c.md'], cleared: [], deferred: 3, removed: ['d.md'] } } },
       { pullRequest: null },

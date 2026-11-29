@@ -12,7 +12,7 @@ import { createFixture, IDENTITY } from '../../../src/state/test-helpers.ts';
 import { CHECK_WORKFLOW, CHECK_WORKFLOW_PATH, readCheckState } from '../../corpus/check-workflow.ts';
 import { CheckpointControl } from './checkpoints.ts';
 import { colorLabel, CONFLICT_MARK } from './conflicts.ts';
-import { runChecks, snapshotRefs, budgetHolds } from './checks.ts';
+import { runChecks, snapshotRefs, budgetHolds, reportedHoldRereads } from './checks.ts';
 import { faultChecks, rerunCheckAsPerson, type WorkflowRun } from './check-fault.ts';
 import type { RunContext } from './context.ts';
 import { engineInputs, startEngine, type EngineResult, type RunningEngine } from './engine.ts';
@@ -229,7 +229,8 @@ for (const scenario of loadScenarios().filter((s) => s.id === 'L5-17' || s.id ==
               return before === undefined || keys.some((key) => d[key as keyof typeof d] !== before[key as keyof typeof before]);
             }).length;
             const count = requests.filter((r) => r.kind !== 'oauth').length;
-            assert.ok(budgetHolds(count, writes, 1, changed.size), `I9 per run: ${count} requests, ${writes} document writes, ${changed.size} hold changes`);
+            const rereads = reportedHoldRereads([ctx.engine.results.at(-1)?.report ?? null]);
+            assert.ok(budgetHolds(count, writes, 1, changed.size, 0, rereads), `I9 per run: ${count} requests, ${writes} document writes, ${changed.size} hold changes, ${rereads} marks reread`);
           }
         });
       };

@@ -328,15 +328,21 @@ export function scanCanaries(texts: ReadonlyMap<string, string>, canaries: Itera
 /**
  * I9: requests per written document stay at or under 2.5, plus at most 5 per
  * run, plus at most 2 per document whose suspended mark or comment was set,
- * changed or cleared in a run, plus at most 2 per document whose conflict
- * notice was set or resolved in a run.
+ * changed or cleared in a run, plus 1 per run whose suspended marks step read
+ * its documents again, plus at most 2 per document whose conflict notice was
+ * set or resolved in a run.
  */
-export function budgetHolds(requests: number, documentsWritten: number, runs: number, holdChanges = 0, conflictNotices = 0): boolean {
-  return requests <= budgetLimit(documentsWritten, runs, holdChanges, conflictNotices);
+export function budgetHolds(requests: number, documentsWritten: number, runs: number, holdChanges = 0, conflictNotices = 0, holdRereads = 0): boolean {
+  return requests <= budgetLimit(documentsWritten, runs, holdChanges, conflictNotices, holdRereads);
 }
 
-export function budgetLimit(documentsWritten: number, runs: number, holdChanges = 0, conflictNotices = 0): number {
-  return REQUESTS_PER_DOCUMENT * documentsWritten + REQUESTS_PER_RUN * runs + 2 * holdChanges + 2 * conflictNotices;
+export function budgetLimit(documentsWritten: number, runs: number, holdChanges = 0, conflictNotices = 0, holdRereads = 0): number {
+  return REQUESTS_PER_DOCUMENT * documentsWritten + REQUESTS_PER_RUN * runs + 2 * holdChanges + 2 * conflictNotices + holdRereads;
+}
+
+/** The runs whose report has a suspended marks result: their marks step read its documents again, in one request. */
+export function reportedHoldRereads(reports: ReadonlyArray<Record<string, unknown> | null>): number {
+  return reports.filter((report) => (report?.['pullRequest'] as Record<string, unknown> | null | undefined)?.['holdMarks'] != null).length;
 }
 
 /** The documents whose conflict notice was set or resolved, over the runs' reports (`conflictNotices`), once each time. */
@@ -1183,9 +1189,10 @@ export const INVARIANT_CHECKS: Record<InvariantId, Check> = {
     const reports = ctx.engine.results.map((result) => result.report);
     const holds = reportedHoldChanges(reports);
     const notices = reportedConflictNotices(reports);
-    return budgetHolds(requests, written, runs, holds, notices)
+    const rereads = reportedHoldRereads(reports);
+    return budgetHolds(requests, written, runs, holds, notices, rereads)
       ? ok('I9')
-      : bad('I9', `${requests} requests for ${written} written documents, ${holds} suspended mark changes and ${notices} conflict notice changes in ${runs} runs (limit ${budgetLimit(written, runs, holds, notices)})`);
+      : bad('I9', `${requests} requests for ${written} written documents, ${holds} suspended mark changes and ${notices} conflict notice changes in ${runs} runs (limit ${budgetLimit(written, runs, holds, notices, rereads)})`);
   },
 };
 
