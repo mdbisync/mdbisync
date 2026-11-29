@@ -335,7 +335,7 @@ describe('preflight', () => {
       return request(input, init);
     };
     const warnings: string[] = [];
-    await assert.rejects(runCli(['check'], { env: env(), cwd, fetch, log, warn: message => { warnings.push(message); } }), /Entity not found: User/);
+    await assert.rejects(runCli(['check'], { env: env(), cwd, fetch, log, warn: message => { warnings.push(message); } }), (error: Error) => /^SetupTargets: Linear error INPUT_ERROR \(HTTP 400, request setup-query-failed\)$/.test(error.message));
     assert.equal(warnings.length, 1);
     assert.match(warnings[0]!, /token could not be revoked/);
     assert.deepEqual(entries.map(e => [e.operation, e.status]), [['oauth.token', 200], ['SetupTargets', 400], ['oauth.revoke', 401]]);
@@ -375,7 +375,8 @@ describe('preflight', () => {
       const primary = lines.findIndex(line => line.startsWith(action ? '::error' : 'error:'));
       assert.ok(warning >= 0 && primary > warning, child.stderr);
       assert.match(lines[warning]!, /token could not be revoked/);
-      assert.match(lines[primary]!, /Entity not found: User/);
+      assert.match(lines[primary]!, /SetupTargets: Linear error INPUT_ERROR \(HTTP 400, request unknown\)$/);
+      assert.ok(!`${child.stdout}${child.stderr}`.includes('Entity not found'), "Linear's own text is not printed");
       // The runner consumes mask commands; it never logs them.
       const logged = `${child.stdout.replace(/^::add-mask::.*$/gm, '')}${child.stderr}`;
       for (const secret of ['client-id', 'client-secret', 'fake-token', 'gh-token', CANARY]) assert.ok(!logged.includes(secret), secret);

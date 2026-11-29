@@ -188,7 +188,7 @@ export const MESSAGES = {
   'linear.rate-limited': 'rate limited',
   'linear.rate-limited-retry': 'rate limited, retry after {seconds} s',
   'linear.budget-low': '{header} is {remaining}, below {threshold}',
-  'linear.error': '{operation}: Linear error {code} (HTTP {status}, request {request}): {detail}',
+  'linear.error': '{operation}: Linear error {code} (HTTP {status}, request {request})',
   'linear.answered': '{operation}: Linear answered HTTP {status} (request {request})',
   'linear.request-failed': '{operation}: request to Linear failed ({cause})',
   'linear.response-too-large': 'linear-response-too-large: {operation}: a Linear answer is over the {bytes}-byte limit and was not read',

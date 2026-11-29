@@ -20,6 +20,7 @@ import {
   LinearResponseLimitError,
   LinearError,
   isTransientLinearError,
+  linearErrorCode,
   LinearStoppedError,
   type GraphQLErrorShape,
   type StopReason,
@@ -354,7 +355,7 @@ export class GraphQLTransport {
         bodyError = error;
       }
 
-      const errorCodes = body?.errors?.map((error) => String(error.extensions?.code ?? 'unknown'));
+      const errorCodes = body?.errors?.map((error) => linearErrorCode(error.extensions?.code) ?? 'unknown');
       const entry: LogEntry = {
         ...info,
         ...authMetadata(this.#auth),

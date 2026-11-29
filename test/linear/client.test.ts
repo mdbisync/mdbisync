@@ -214,7 +214,8 @@ describe('Linear client against a fake Linear', () => {
     const graphql = await linear.createDocument({ projectId: 'p' }, { title: 'One' }).catch((e: unknown) => e);
     assert.ok(graphql instanceof LinearGraphQLError);
     assert.equal(graphql.requestId, 'req-1');
-    assert.match(graphql.message, /INPUT_ERROR \(HTTP 200, request req-1\): Entity not found: Project/);
+    assert.equal(graphql.message, 'CreateDocument: Linear error INPUT_ERROR (HTTP 200, request req-1)');
+    assert.equal(graphql.detail, 'Entity not found: Project', "Linear's text stays out of the message, kept only for checks");
     const http = await linear.rateLimitStatus().catch((e: unknown) => e);
     assert.ok(http instanceof LinearHttpError);
     assert.equal(http.requestId, 'req-2');
@@ -401,7 +402,8 @@ describe('Linear client against a fake Linear', () => {
       (e: unknown) => e,
     );
     assert.ok(error instanceof LinearGraphQLError && error.code === 'INPUT_ERROR');
-    assert.match(error.message, /ListDocuments: .*INPUT_ERROR \(HTTP 200, request req-3\): cursor not found/);
+    assert.match(error.message, /ListDocuments: .*INPUT_ERROR \(HTTP 200, request req-3\)$/);
+    assert.equal(error.detail, 'cursor not found');
     assert.equal(fake.graphqlCount(), 2 * LISTING_ATTEMPTS);
   });
 
@@ -430,7 +432,7 @@ describe('Linear client against a fake Linear', () => {
           },
     );
     const linear = client();
-    await assert.rejects(linear.listDocuments({ projectId: 'project-1' }), (e) => e instanceof LinearGraphQLError && /cursor not found/.test(e.message));
+    await assert.rejects(linear.listDocuments({ projectId: 'project-1' }), (e) => e instanceof LinearGraphQLError && /cursor not found/.test(e.detail ?? ''));
     assert.ok(linear.stopped);
     assert.equal(fake.graphqlCount(), 2);
   });

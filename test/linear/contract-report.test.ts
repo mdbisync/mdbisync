@@ -43,7 +43,7 @@ it('saves contract diagnostics when setup and token revocation both fail', { tim
       child.once('close', resolve);
     });
     assert.equal(code, 1, output);
-    assert.match(output, /Entity not found: User/);
+    assert.match(output, /Teams: Linear error INPUT_ERROR \(HTTP 400, request request-teams-failed\)/);
     const report = JSON.parse(await readFile(reportPath, 'utf8'));
     assert.equal(report.cleanupFailed, true);
     assert.deepEqual(report.cleanupErrors, [{ operation: 'oauth.revoke', error: 'oauth.revoke: Linear did not confirm the revocation (HTTP 401)' }]);

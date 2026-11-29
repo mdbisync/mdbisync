@@ -690,6 +690,58 @@ describe('sync: rate limits and transport faults', () => {
     for (const secret of [CANARY, CLIENT_SECRET, 'fake-token', 'gh-token']) assert.ok(!logged.includes(secret), secret);
   });
 
+  it("Linear's own error text reaches neither the action's annotations and logs nor the CLI's stderr", async () => {
+    await editAll(1, 'Second text.');
+    // Linear's message may quote the request; this one carries a sentinel in place of such a quote.
+    const sentinel = 'quoted-request-5d9e2a71';
+    const injection = join(fixture.root, 'refusing-fetch.mjs');
+    const helpers = new URL('../setup/test-helpers.ts', import.meta.url).href;
+    await writeFile(injection, `
+      import { fakeFetch, fakeWorld } from ${JSON.stringify(helpers)};
+      const original = fakeFetch(fakeWorld());
+      globalThis.fetch = async (input, init) => {
+        if (String(input).endsWith('/graphql') && JSON.parse(String(init?.body)).operationName === 'ListDocuments') {
+          const errors = [
+            { message: 'Argument Validation Error: ${sentinel}', extensions: { code: 'FORBIDDEN', userPresentableMessage: '${sentinel}' } },
+            { message: '${sentinel}', extensions: { code: 'not a code: ${sentinel}' } },
+          ];
+          return new Response(JSON.stringify({ errors, data: null }), { status: 200, headers: ${JSON.stringify(LIMIT_HEADERS)} });
+        }
+        return original(input, init);
+      };
+    `);
+    const engineEnv: Record<string, string> = env({});
+    const actionEnv = { ...Object.fromEntries(INPUT_NAMES.map((name) => [`INPUT_${name.toUpperCase()}`, engineEnv[environmentName(name)] ?? ''])), 'INPUT_APP-SLUG': FAKE_APP_SLUG };
+    const summary = join(fixture.root, 'action-summary.md');
+    await writeFile(summary, '');
+    await writeFile(join(fixture.root, 'action-state'), '');
+    const action = spawnSync(process.execPath, ['--import', injection, fileURLToPath(new URL('../action/main.ts', import.meta.url))], {
+      cwd,
+      env: { ...engineEnv, ...actionEnv, INPUT_OPERATION: 'sync', GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: '', GITHUB_STATE: join(fixture.root, 'action-state'), GITHUB_STEP_SUMMARY: summary },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    assert.notEqual(action.status, 0, `${action.stdout}${action.stderr}`);
+    assert.match(action.stdout, /^::error::ListDocuments: Linear error FORBIDDEN \(HTTP 200, request [^)]+\)$/m);
+    const written = async () => `${await readFile(reportFile(), 'utf8').catch(() => '')}${await readFile(summaryFile(), 'utf8').catch(() => '')}`;
+    const actionOutput = `${action.stdout}${action.stderr}${await readFile(summary, 'utf8')}${await written()}`;
+    assert.ok(!actionOutput.includes(sentinel), `the action printed Linear's text:\n${actionOutput}`);
+
+    // The CLI's own process: its run log and its last line both go to stderr.
+    await rm(reportFile(), { force: true });
+    await rm(summaryFile(), { force: true });
+    const cli = spawnSync(process.execPath, ['--import', injection, fileURLToPath(new URL('../cli.ts', import.meta.url)), 'sync'], {
+      cwd,
+      env: engineEnv,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    assert.equal(cli.status, 1, `${cli.stdout}${cli.stderr}`);
+    assert.match(cli.stderr, /^error: ListDocuments: Linear error FORBIDDEN \(HTTP 200, request [^)]+\)$/m);
+    const cliOutput = `${cli.stdout}${cli.stderr}${await written()}`;
+    assert.ok(!cliOutput.includes(sentinel), `the CLI printed Linear's text:\n${cliOutput}`);
+  });
+
   it('a 429 while capture reads Linear stops the run before any write; the next run converges', async () => {
     await editAll(1, 'Second text.', { 'combined/new.md': `# New\n\nA new page. ${CANARY}` });
     const before = await rev('refs/mdbisync/linear');

@@ -373,7 +373,7 @@ async function readBack(client: LinearClient, ids: readonly string[], run: Probe
     try {
       return await query(true);
     } catch (error) {
-      if (!(error instanceof LinearGraphQLError) || !/contentState/i.test(error.message)) throw error;
+      if (!(error instanceof LinearGraphQLError) || !/contentState/i.test(error.detail ?? '')) throw error;
       const data = await query(false);
       markBlocked(describe(error), data);
       return data;
@@ -609,9 +609,11 @@ export function isRefusal(error: unknown): boolean {
 
 function describe(error: unknown): string {
   if (error instanceof LinearGraphQLError) {
-    // The message names the operation and Linear's code and text; never content.
-    // Linear's request id changes on every call and says nothing about the refusal.
-    return error.message.replace(/^[^:]*: /, '').replace(/ \(HTTP \d+, request [^)]*\)/, '');
+    // The message names the operation and Linear's code; Linear's text is added
+    // here, as the probe writes only its own scratch content. Linear's request id
+    // changes on every call and says nothing about the refusal.
+    const code = error.message.replace(/^[^:]*: /, '').replace(/ \(HTTP \d+, request [^)]*\)/, '');
+    return error.detail === undefined || error.detail === '' ? code : `${code}: ${error.detail}`;
   }
   // Only the status: the request id differs on every call.
   if (error instanceof LinearHttpError) return `HTTP ${error.httpStatus}`;
