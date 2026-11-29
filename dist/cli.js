@@ -7548,7 +7548,7 @@ var MESSAGES = {
   "linear.rate-limited": "rate limited",
   "linear.rate-limited-retry": "rate limited, retry after {seconds} s",
   "linear.budget-low": "{header} is {remaining}, below {threshold}",
-  "linear.error": "{operation}: Linear error {code} (HTTP {status}, request {request}): {detail}",
+  "linear.error": "{operation}: Linear error {code} (HTTP {status}, request {request})",
   "linear.answered": "{operation}: Linear answered HTTP {status} (request {request})",
   "linear.request-failed": "{operation}: request to Linear failed ({cause})",
   "linear.response-too-large": "linear-response-too-large: {operation}: a Linear answer is over the {bytes}-byte limit and was not read",
@@ -7668,14 +7668,17 @@ var LinearGraphQLError = class extends LinearError {
   notFound;
   /** Linear's `x-request-id` of the answer. */
   requestId;
-  /** Linear's own message, as it sent it; it may quote the request, so a caller checks it before it reports it. */
+  /**
+   * Linear's own message, as it sent it. It may quote the request, so it stays
+   * out of the error's message: only a caller that checks it reports it.
+   */
   detail;
   constructor(operation, httpStatus, error, requestId) {
-    const code4 = stringOrUndefined(error.extensions?.code);
+    const code4 = linearErrorCode(error.extensions?.code);
     const type = stringOrUndefined(error.extensions?.type);
     super(
       operation,
-      message("linear.error", { operation, code: code4 ?? "unknown", status: httpStatus, request: requestId ?? "unknown", detail: error.message ?? "" }).trim()
+      message("linear.error", { operation, code: code4 ?? "unknown", status: httpStatus, request: requestId ?? "unknown" })
     );
     this.code = code4;
     this.type = type;
@@ -7764,6 +7767,9 @@ function describeStop(reason) {
     return reason.retryAfterSeconds === void 0 ? message("linear.rate-limited") : message("linear.rate-limited-retry", { seconds: reason.retryAfterSeconds });
   }
   return message("linear.budget-low", { header: reason.header, remaining: reason.remaining, threshold: reason.threshold });
+}
+function linearErrorCode(value) {
+  return typeof value === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(value) ? value : void 0;
 }
 function stringOrUndefined(value) {
   return typeof value === "string" ? value : void 0;
@@ -8301,7 +8307,7 @@ ${requestBody}`);
         body2 = void 0;
         bodyError = error;
       }
-      const errorCodes = body2?.errors?.map((error) => String(error.extensions?.code ?? "unknown"));
+      const errorCodes = body2?.errors?.map((error) => linearErrorCode(error.extensions?.code) ?? "unknown");
       const entry = {
         ...info,
         ...authMetadata(this.#auth),
@@ -11004,7 +11010,7 @@ var LINT_RULES = {
   "tab-reference-layout": "Linear writes tab character references as literal tabs. Fix leaves this document as-is because a tab would change how Markdown reads it. Reword the text or use ordinary spacing.",
   "space-reference-edge": "Linear stores a space character reference at the start or end of a paragraph, heading or list item as a space, and drops that space the next time the document is written, so no form of this text stays the same in Linear. Fix leaves this document as-is. Remove the reference, or keep the space inside the text.",
   "git-conflict-marker": "Git conflict marker lines are rewritten as headings, quotes or collapsible sections. Resolve the conflict.",
-  "section-opener": "A line starting with >>> opens a collapsible section in Linear, which fix cannot write here: a section line without a title would open a section inside another one, or a >>> line without a title follows a +++ line that closed its sections, or a ++++ line, code or HTML would take in a closing line. Close a >>> section with a >>> line and a +++ section with a +++ line, or start the line with \\>.",
+  "section-opener": "A line starting with >>> opens a collapsible section in Linear, which fix cannot write here: a section line without a title would open a section inside another one, or a >>> line without a title follows a +++ line that closed its sections, or a ++++ line, code or HTML would take in a closing line, or two >>> lines start on one line (>>> >>> Notes). Close a >>> section with a >>> line and a +++ section with a +++ line, or start the line with \\>.",
   "url-in-html": "A URL inside raw HTML is turned into a Markdown link.",
   "unplaced-link": 'A web address Markdown finds inside other text, such as "www.example.com" in quotes, cannot be matched to its text in the source, for example because an escape or a character reference spells it, so fix cannot write it as a link. Write it in angle brackets or as a link.',
   "list-after-item-text": "In a list item, Linear writes a list on the line right below the text or the list of another kind before it. When its first item is empty, starts with a list, or is numbered other than 1, Markdown reads that marker as part of the text above. Start the list with an item of text, numbered 1 in a numbered list.",
@@ -27663,7 +27669,7 @@ function parseForSections(body2) {
   return parse3(body2, [], false, [plusSectionSyntax(ignored)]);
 }
 function plusSectionsAsLinear(body2, firstInItem, plusText) {
-  return pairSections(body2, /* @__PURE__ */ new Map(), firstInItem, plusText);
+  return pairSections(body2, /* @__PURE__ */ new Map(), firstInItem, plusText) ?? body2;
 }
 function pairSections(body2, fromOpeners, firstInItem, plusText) {
   if (!body2.includes("+++")) return body2;
@@ -27883,7 +27889,9 @@ function sectionOpenersAsLinear(body2) {
     const splits = openers.flatMap((opener) => splitEdits(body2, opener.node, opener.depth));
     if (splits.length === 0) break;
     if (round === SPLIT_ROUNDS) return void 0;
-    body2 = applyEdits(body2, splits);
+    const split = applyEdits(body2, splits);
+    if (split === void 0) return void 0;
+    body2 = split;
     openers = sectionOpeners(body2);
   }
   const containers = /* @__PURE__ */ new Map();
@@ -27893,7 +27901,9 @@ function sectionOpenersAsLinear(body2) {
     else group.push(opener);
   }
   const edits = [...containers.values()].flatMap((group) => containerEdits(body2, group));
-  const { body: written, marks } = applyTrackedEdits(body2, edits);
+  const applied = applyTrackedEdits(body2, edits);
+  if (applied === void 0) return void 0;
+  const { body: written, marks } = applied;
   const lines3 = edits.reduce((count4, edit) => count4 + (edit.lines ?? 0), 0);
   const plusLines2 = plusLineCount(body2, openers);
   if (sectionLineCount(written) !== lines3 + plusLines2) return void 0;
@@ -27930,8 +27940,19 @@ function sectionsFirstInItem(body2) {
 }
 function unwritableSectionLine(body2) {
   if (!body2.includes(">>>") || sectionOpenersAsLinear(body2) !== void 0) return void 0;
-  const [first] = sectionOpeners(body2);
-  return first === void 0 ? void 0 : body2.slice(0, start2(first.node)).split("\n").length;
+  const openers = sectionOpeners(body2);
+  const seen = /* @__PURE__ */ new Set();
+  let shared;
+  for (const { node: node2 } of openers) {
+    const { lineStart } = prefixes(body2, start2(node2));
+    if (seen.has(lineStart)) {
+      shared = lineStart;
+      break;
+    }
+    seen.add(lineStart);
+  }
+  const at = shared ?? (openers[0] === void 0 ? void 0 : start2(openers[0].node));
+  return at === void 0 ? void 0 : body2.slice(0, at).split("\n").length;
 }
 function sectionOpeners(body2) {
   const openers = [];
@@ -28023,6 +28044,7 @@ function applyEdits(body2, edits) {
   let result = "";
   let cursor = 0;
   for (const edit of sorted) {
+    if (edit.from < cursor) return void 0;
     result += body2.slice(cursor, edit.from) + edit.text;
     cursor = edit.to;
   }
@@ -28035,6 +28057,7 @@ function applyTrackedEdits(body2, edits, points = []) {
   const marks = /* @__PURE__ */ new Map();
   const moved = [];
   for (const [run, edit] of sorted.entries()) {
+    if (edit.from < cursor) return void 0;
     result += body2.slice(cursor, edit.from);
     for (const at of edit.marks?.at ?? []) marks.set(result.length + at, { role: edit.marks.role, run });
     result += edit.text;
@@ -31631,7 +31654,7 @@ function sameFile(a, b) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION2 = true ? "1.0.3-rc.4" : packageJson.version;
+var VERSION2 = true ? "1.0.3-rc.5" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);

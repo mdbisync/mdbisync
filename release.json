@@ -1,6 +1,6 @@
 {
-  "version": "v1.0.3-rc.4",
-  "source": "1da0c9924b7cfd457b5d4919578631b5e26e0d29",
+  "version": "v1.0.3-rc.5",
+  "source": "08dc9887f1074d4d907ea7992195aff2f7e8f6e5",
   "files": {
     "action.yml": "df94772623ef2cac885a00ca6d7a9715308e9bfe86f40effd5ccb12341c7bd2b",
     ".pre-commit-hooks.yaml": "b8074bae4e5931ac359a261b69d469a86a80726d8b54609441bd1562ef96a12a",
@@ -9,10 +9,10 @@
     "dist/THIRD_PARTY_NOTICES.txt": "19cde47764f06796709d882815e94f4058f8cdb9a542d9f79586f8405fc35634",
     "dist/action-main.js.LEGAL.txt": "da2a4ed932064e8eace052f31df1c34d8222a9241a38f8cbb97536a04a9936d9",
     "dist/action-post.js.LEGAL.txt": "da2a4ed932064e8eace052f31df1c34d8222a9241a38f8cbb97536a04a9936d9",
-    "dist/action-hooks.js": "fa47fc56c38d208163a7d979c08ef0853f02b24b2fa73b5bae1d85d6b1488adf",
-    "dist/action-main.js": "95d2aea7e44fba0ddececb57c706f7bb0de0e899668d1225c0f66e01bb191a4a",
-    "dist/action-post.js": "8cb565de1f8ba99caa995149466a5bd462e36e886b4fdfb0a6aec77150ca9a08",
-    "dist/cli.js": "7e7852d48215d212d8869530d92351bf44cb274cf735969cd665661d27bea503",
-    "package.json": "3ad57286ea8914507bb3d7a2f33c8fbb5c68437eb32df92b582c20118923f1c8"
+    "dist/action-hooks.js": "b24530f10a494f4ab9c32d7404362f3c94b64c41c306c4fbd6258daaab8aa0ee",
+    "dist/action-main.js": "1c1631a8b79de48df6502e1d808d9014c8c51a71f96a7f9ad180c7fd6a1259bd",
+    "dist/action-post.js": "54db9aa7a5c1853637f4315de31e418114f85e5804bbb047344441031fa7bbd7",
+    "dist/cli.js": "e04b0a25b1e352a4b4e4474d68ead80bf9580045f989e3f179a05b6a4af1f19e",
+    "package.json": "9f75b9b13a54cd5286936f461b066f7a5a7db890fb52cb2f0b71d6556bc4344a"
   }
 }
