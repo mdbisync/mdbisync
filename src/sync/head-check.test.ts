@@ -115,8 +115,8 @@ it("leaves a change of a folder's Linear annotation to a person, and merges a RE
 it('names at most twenty files, each on one line in its own code span', () => {
   const many = Array.from({ length: 25 }, (_, i) => `x/${i}.sh`);
   assert.match(unverifiedList(many), /`x\/19\.sh` and 5 more$/);
-  assert.equal(unverifiedList(['a`b\n::error::c.sh']), '`a?b?::error::c.sh`');
-  assert.equal(oneLine('a\r\n<!-- note -->'), 'a??<!-- note -->');
+  assert.equal(unverifiedList(['a`b\n::error::c.sh']), '`a?b%0A::error::c.sh`');
+  assert.equal(oneLine('a\r\n<!-- note -->\u2028'), 'a%0D%0A<!-- note -->%E2%80%A8');
 });
 
 it('allows every extension the upload type check gives, and no other', async () => {

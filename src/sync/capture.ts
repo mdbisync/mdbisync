@@ -38,6 +38,7 @@ import { message } from '../messages.ts';
 import { type CaptureCode, type CaptureLeftOutRule, type WriteBackWarningCode } from '../codes.ts';
 import { VERSION, olderVersion } from '../version.ts';
 import { listPaths } from '../state/objects.ts';
+import { codePath } from './head-check.ts';
 
 /** The subject of a capture commit on the `linear` ref: Linear members' text entering git. */
 export const CAPTURE_MESSAGE = 'Capture Linear changes';
@@ -1195,7 +1196,7 @@ function placeKeyOf(place: {projectId?: string | null; teamId?: string | null}):
   return place.projectId != null ? `project:${place.projectId}` : `team:${place.teamId}`;
 }
 
-function renderCapture(result: CaptureResult, configured: boolean): string {
+export function renderCapture(result: CaptureResult, configured: boolean): string {
   let summary = `Captured ${result.changed.length} files; removed ${result.removed.length}; blocked ${result.blocked.length}; left out ${result.leftOut.length}.`;
   for (const item of result.leftOut) if (item.rule === 'attachment-budget') summary += `\nattachment-budget: ${JSON.stringify(item.id)}. Attachment count or bytes exceeded the document or run limit; reduce attachments and retry. The cursor is held.`;
   for (const item of result.leftOut) if (item.rule === 'image-repair-budget') summary += `\nimage-repair-budget: ${JSON.stringify(item.id)}. Image or link repair exceeded the document limit; simplify or split the document and retry. The cursor is held.`;
@@ -1203,7 +1204,7 @@ function renderCapture(result: CaptureResult, configured: boolean): string {
   for (const item of result.leftOut) if (item.rule === 'download-retry') summary += `\ndownload-retry: ${JSON.stringify(item.id)}. An upload could not be downloaded; the next run will retry.`;
   for (const item of result.leftOut) if (item.rule === 'changed-during-run') summary += `\nchanged-during-run: ${JSON.stringify(item.id)}. The document left the place the run read it in, or was trashed or archived, before the run marked it or gave back its decoration: the run leaves its decoration as it is, and the next run reads it again.`;
   if (result.heldRemovals.length > 0) {
-    summary += `\nRemoval held for ${result.heldRemovals.length} files: Linear did not return their documents while their place listed no document, as a blank answer would read. The files stay; the next run removes them if Linear still does not have them: ${result.heldRemovals.map((path) => JSON.stringify(path)).join(', ')}.`;
+    summary += `\nRemoval held for ${result.heldRemovals.length} files: Linear did not return their documents while their place listed no document, as a blank answer would read. The files stay; the next run removes them if Linear still does not have them: ${result.heldRemovals.map(codePath).join(', ')}.`;
   }
   if (result.rebuiltIds !== undefined) {
     summary += `\nThe document id map was lost: rebuilt by matching titles to paths, ${result.rebuiltIds.matched} of ${result.rebuiltIds.files} files matched. A document renamed in Linear since the last run comes back as a new file next to its old one.`;
@@ -1212,7 +1213,7 @@ function renderCapture(result: CaptureResult, configured: boolean): string {
   if (result.failure !== undefined) summary += `\nCapture partial, will continue: Linear failed ${result.failure.operation} (${result.failure.error}).`;
   if (!configured) summary += '\nContent is pushed unchecked: no security hooks are configured.';
   for (const warning of result.writeBackWarnings) {
-    summary += `\n${warning.code}: ${JSON.stringify(warning.path)} (${warning.length} characters; limit ${warning.limit}). Preserved in git; Linear will not accept it back if it is changed in git while still over the limit.`;
+    summary += `\n${warning.code}: ${codePath(warning.path)} (${warning.length} characters; limit ${warning.limit}). Preserved in git; Linear will not accept it back if it is changed in git while still over the limit.`;
   }
   return summary;
 }

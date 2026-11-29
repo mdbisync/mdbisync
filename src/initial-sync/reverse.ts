@@ -23,7 +23,7 @@
 //    files. The sync refuses to run until it is merged.
 
 import { type FileContent, contentBytes, ContentSpool } from '../state/content.ts';
-import { checkPushScope } from '../sync/head-check.ts';
+import { checkPushScope, codePath } from '../sync/head-check.ts';
 import { posix } from 'node:path';
 import { fixLinearText, joinFile, linkedFileCheck, splitFile } from '../format/index.ts';
 import { MarkdownLimitError, linearMarkersAsText, markdownBaseline } from '../format/markdown.ts';
@@ -1009,7 +1009,7 @@ export function pullRequestBody(plan: ReversePlan, result: ReverseResult): strin
   ];
   if (plan.remove.length > 0) {
     lines.push('', '### Removed files', '');
-    for (const path of plan.remove.slice(0, 100)) lines.push(`- \`${path.replace(/`/g, "'")}\``);
+    for (const path of plan.remove.slice(0, 100)) lines.push(`- ${codePath(path)}`);
     if (plan.remove.length > 100) lines.push(`- and ${plan.remove.length - 100} more`);
   }
   return `${lines.join('\n')}\n`;

@@ -9,6 +9,7 @@
 // process holds the Linear secret, the run's Linear token or the App token.
 // It prints counts only, never content or hook output.
 
+import * as core from "@actions/core";
 import { Git } from "../state/index.ts";
 import { checkStaged, stageFolder } from "../sync/staged.ts";
 
@@ -23,7 +24,8 @@ export async function runHooksStep(env: NodeJS.ProcessEnv = process.env): Promis
     console.log(`Security hooks: staged sets checked ${result.sets}, with findings ${result.rejected}, without an answer ${result.unanswered}.`);
     return 0;
   } catch (error) {
-    console.log(`::error::security hooks: ${error instanceof Error ? error.message : String(error)}`);
+    // Through `core`, which escapes line breaks: a line of the error cannot start a workflow command of its own.
+    core.error(`security hooks: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
   }
 }

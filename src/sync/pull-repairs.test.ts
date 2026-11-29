@@ -132,7 +132,7 @@ it('applies a stored replacement only when the hooks pass its exact text, in pro
       assert.notEqual(view.commit, base);
       assert.equal(await read(view.commit, 'plan.md'), safe);
       assert.equal(await read(view.commit, 'notes.md'), 'Tracked text.\n');
-      assert.deepEqual(view.notes, ['- plan.md: image 1 of 1 (line 1).']);
+      assert.deepEqual(view.notes, ['- `plan.md`: image 1 of 1 (line 1).']);
     }
     assert.equal(views[0]!.commit, views[1]!.commit);
   } finally { await fixture.cleanup(); }

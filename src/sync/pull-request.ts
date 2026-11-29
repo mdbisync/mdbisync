@@ -67,12 +67,12 @@ import {
   showCommit,
   isAncestor,
 } from '../state/index.ts';
-import { HOLD_MARK_LIMIT, type HoldMarksResult, type HoldWriteFailure, LINEAR_MESSAGE_LENGTH, linkTarget, plainLine } from './hold.ts';
+import { HOLD_MARK_LIMIT, type HoldMarksResult, type HoldWriteFailure, LINEAR_MESSAGE_LENGTH, linkTarget, singleLine } from './hold.ts';
 import { CHECKS_MISSING_ADVICE, DEFAULT_CHECK_DEADLINE_MINUTES, checkExpectation, checksAgain, checksAgainTrailer, checksMissing, codeNames, expectedChecks, headNote, missingText, headSince, pastDeadline, readMainVerdict, readRedMainNote, redMainNote, type RedMainHold, type RequiredCheck } from './deadline.ts';
 import { LaneMoved, LaneConflict, commitLaneIds, maintainSuspended, suspendBatch, suspendedPaths, type SuspendedResult } from './suspended.ts';
 import { cleanMergeAfterHookFixes, knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
-import { checkPushScope, UnverifiedHead, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
+import { checkPushScope, codePath, UnverifiedHead, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { message } from '../messages.ts';
 import { recordsUnmergedMove } from './tracked-places.ts';
 import { type PullRequestCode } from '../codes.ts';
@@ -737,7 +737,7 @@ function pullRequestBody(paths: readonly string[], refusal: MergeRefusal | null,
     `Files changed: ${paths.length}.`,
   ];
   // A file name holds no line break here: one could forge the hidden notes a later run reads back.
-  if (paths.length > 0) lines.push('', ...paths.slice(0, LISTED_PATHS).map((path) => `- ${oneLine(path)}`));
+  if (paths.length > 0) lines.push('', ...paths.slice(0, LISTED_PATHS).map((path) => `- ${codePath(path)}`));
   else if (notes.recordMove === true) lines.push('', 'It records that the sync took in a folder moved to another Linear place, so later syncs read only the new place.');
   if (paths.length > LISTED_PATHS) lines.push(`- and ${paths.length - LISTED_PATHS} more`);
   if (notes.rewriteNotes?.length) lines.push('', 'Images converted to links or removed:', ...notes.rewriteNotes);
@@ -774,7 +774,7 @@ function readRefusal(body: string): MergeRefusal | null {
 
 /** The branch that took a misplaced merge, as code, and its merge commit; someone else named the branch. */
 function misplacedText(misplaced: MisplacedMerge): string {
-  const branch = misplaced.branch === null ? 'a branch GitHub did not name' : `\`${oneLine(misplaced.branch).replaceAll('`', '?')}\``;
+  const branch = misplaced.branch === null ? 'a branch GitHub did not name' : codePath(misplaced.branch);
   return `${branch} at \`${misplaced.commit.slice(0, 12)}\``;
 }
 
@@ -790,7 +790,7 @@ const MISPLACED_ADVICE = "A merge cannot be taken back by the sync. Check what r
  * reason is quoted as code, so Markdown, HTML and mentions in it do not render.
  */
 function refusalText(refusal: { status?: number | undefined; reason?: string | undefined }): string {
-  const reason = refusal.reason?.replace(/[`\r\n]/g, ' ');
+  const reason = refusal.reason?.replace(/[`\r\n\u2028\u2029]/g, ' ');
   return `HTTP ${refusal.status ?? 0}${reason ? `: \`${reason}\`` : ''}`;
 }
 
@@ -798,9 +798,10 @@ function refusalText(refusal: { status?: number | undefined; reason?: string | u
 function holdFailureText(code: string, failure: HoldWriteFailure | undefined): string {
   if (failure === undefined) return `\`${code}\``;
   // Linear's code and the path go in code spans; a backtick in them cannot close one.
-  const span = (text: string) => `\`${text.replace(/[`\r\n]/g, "'")}\``;
+  const span = (text: string) => `\`${text.replace(/[`\r\n\u2028\u2029]/g, "'")}\``;
   const where = failure.path === undefined ? '' : ` on ${span(failure.path)}`;
-  const said = failure.message === undefined ? '' : `: ${plainLine(failure.message, LINEAR_MESSAGE_LENGTH)}`;
+  // Linear's message can repeat a title: as code, a mention, an issue reference or a link in it stays text.
+  const said = failure.message === undefined ? '' : `: ${span(singleLine(failure.message, LINEAR_MESSAGE_LENGTH))}`;
   return `${span(code)}, ${span(failure.operation)}${where}, ${span(failure.error)}${said}`;
 }
 
@@ -810,7 +811,7 @@ export function renderPullRequest(result: PullRequestResult): string[] {
   if (result.suspended !== undefined) {
     const hold = result.suspended;
     const link = hold.pullRequest === undefined ? '' : ` [#${hold.pullRequest.number}](${hold.pullRequest.url})`;
-    lines.push(hold.released ? 'Released the suspended batch.' : `Suspended changes${link}: ${hold.paths.map((path) => `\`${path}\``).join(', ')}.`, '');
+    lines.push(hold.released ? 'Released the suspended batch.' : `Suspended changes${link}: ${hold.paths.map(codePath).join(', ')}.`, '');
     if (hold.code === 'head-unverified') lines.push(`The suspended pull request also changes files that are not synchronized documents or their assets: ${unverifiedList(hold.unverified ?? [])}. The sync does not merge it; a person reviews and merges it, or removes those changes from its branch.`, '');
     if (hold.code === 'merge-refused' || hold.code === 'merge-blocked') lines.push(`GitHub refused the suspended merge (${refusalText(hold)}).`, '');
     if (hold.code === 'merge-misplaced') lines.push(`Setup error: ${misplacedSummary('the suspended pull request', link, hold.misplaced)} Its documents stay suspended.`, MISPLACED_ADVICE, '');
@@ -818,7 +819,7 @@ export function renderPullRequest(result: PullRequestResult): string[] {
     if (hold.code === 'suspended-asset-discovery') lines.push(`The batch stays suspended (${hold.code}). ${hold.reason ?? ''}`, '');
     if (hold.normalClosePending === true) lines.push('The normal pull request is waiting for GitHub to show its empty head before closing; a later run retries. New normal batches and suspended release wait for that close.', '');
     if (hold.code === 'github-failed' && hold.normalClosePending !== true) lines.push('A GitHub request for the suspended lane failed; the normal lane still runs.', '');
-    if (hold.conflicts !== undefined) lines.push(`Suspended files waiting for a manual merge: ${hold.conflicts.map((path) => `\`${path}\``).join(', ')}.`, '');
+    if (hold.conflicts !== undefined) lines.push(`Suspended files waiting for a manual merge: ${hold.conflicts.map(codePath).join(', ')}.`, '');
     if (hold.checks.length > 0) lines.push(`Failed checks: ${codeNames(hold.checks)}.`, '');
     if (hold.timedOut !== undefined && hold.timedOut.length > 0) lines.push(`Checks that did not finish in time: ${codeNames(hold.timedOut)}.`, '');
     if (hold.redMain !== undefined) lines.push(`The suspended documents' comments in Linear stay as they are: ${checkRuns(hold.redMain)} also failed on the tracked branch's tip.`, '');
@@ -829,10 +830,10 @@ export function renderPullRequest(result: PullRequestResult): string[] {
     const counts = [[marks.set.length, 'marked'], [marks.updated.length, 'comments updated'], [marks.cleared.length, 'cleared']].filter(([count]) => (count as number) > 0).map(([count, what]) => `${count} ${what}`);
     if (counts.length > 0) lines.push(`Suspended documents in Linear: ${counts.join(', ')}.`, '');
     if (marks.deferred > 0) lines.push(`${marks.deferred} more suspended documents get their mark or comment in a later run (at most ${HOLD_MARK_LIMIT} per run).`, '');
-    if (marks.changed !== undefined) lines.push(`Suspended documents changed in Linear during this run, whose mark or comment waits for the next run: ${marks.changed.map((path) => `\`${path}\``).join(', ')}.`, '');
-    if (marks.removed.length > 0) lines.push(`Suspended documents in Linear's trash, archived or outside the configured places, without a mark: ${marks.removed.map((path) => `\`${path}\``).join(', ')}.`, '');
-    if (marks.unresolved !== undefined) lines.push(`Linear refused to resolve the suspension comment of released documents: ${marks.unresolved.map(({ path, error }) => `\`${path}\` (${error})`).join(', ')}. The comment stays as it is, and no later run tries again.`, '');
-    if (marks.unreadAnnotations !== undefined) lines.push(`GitHub did not give the annotations of ${marks.unreadAnnotations.map((name) => `\`${name}\``).join(', ')}; the comments name those checks without them.`, '');
+    if (marks.changed !== undefined) lines.push(`Suspended documents changed in Linear during this run, whose mark or comment waits for the next run: ${marks.changed.map(codePath).join(', ')}.`, '');
+    if (marks.removed.length > 0) lines.push(`Suspended documents in Linear's trash, archived or outside the configured places, without a mark: ${marks.removed.map(codePath).join(', ')}.`, '');
+    if (marks.unresolved !== undefined) lines.push(`Linear refused to resolve the suspension comment of released documents: ${marks.unresolved.map(({ path, error }) => `${codePath(path)} (${codeNames([error])})`).join(', ')}. The comment stays as it is, and no later run tries again.`, '');
+    if (marks.unreadAnnotations !== undefined) lines.push(`GitHub did not give the annotations of ${codeNames(marks.unreadAnnotations)}; the comments name those checks without them.`, '');
     if (marks.code !== undefined) lines.push(`The suspended marks did not finish (${holdFailureText(marks.code, marks.failure)}); a later run goes on.`, '');
   }
   const pr = result.pullRequest;
@@ -891,7 +892,7 @@ export function renderPullRequest(result: PullRequestResult): string[] {
       );
       break;
     case 'push-rejected':
-      lines.push(`Setup error: GitHub refused the push to the sync branch (\`${(result.reason ?? '').replace(/[`\r\n]/g, ' ')}\`). Nothing reaches the sync pull request until a person lets the sync's GitHub App push to that branch, for example on the bypass list of the rule that refuses it.`);
+      lines.push(`Setup error: GitHub refused the push to the sync branch (\`${(result.reason ?? '').replace(/[`\r\n\u2028\u2029]/g, ' ')}\`). Nothing reaches the sync pull request until a person lets the sync's GitHub App push to that branch, for example on the bypass list of the rule that refuses it.`);
       break;
     default:
       if (explained) break;
@@ -905,13 +906,13 @@ export function renderPullRequest(result: PullRequestResult): string[] {
   if (result.marked.length > 0) {
     lines.push(
       '',
-      `Pending edits on the sync branch and later edits change the same lines in ${result.marked.length === 1 ? '1 document' : `${result.marked.length} documents`}: ${names(result.marked)}. Both versions are kept between conflict markers; edit the text on either side to resolve it.`,
+      `Pending edits on the sync branch and later edits change the same lines in ${result.marked.length === 1 ? '1 document' : `${result.marked.length} documents`}: ${result.marked.map(codePath).join(', ')}. Both versions are kept between conflict markers; edit the text on either side to resolve it.`,
     );
   }
   if (result.decided.length > 0) {
     lines.push(
       '',
-      `Pending deletes or renames on the sync branch met later edits or renames in ${result.decided.length === 1 ? '1 document' : `${result.decided.length} documents`}: ${names(result.decided)}. The sync decided them by its structural conflict rules, as for any other conflict: an edited document is kept.`,
+      `Pending deletes or renames on the sync branch met later edits or renames in ${result.decided.length === 1 ? '1 document' : `${result.decided.length} documents`}: ${result.decided.map(codePath).join(', ')}. The sync decided them by its structural conflict rules, as for any other conflict: an edited document is kept.`,
     );
   }
   lines.push('');

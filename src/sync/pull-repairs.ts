@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { type Git, type Oid, type IdMap, type IdEntry, type CommitIdentity, type StateSnapshot, type PushedKey, listTree, buildTree, readIds, signedObservation } from '../state/index.ts';
 import { candidateFiles, mapFiles, type Zone } from '../mapping/index.ts';
 import { MAPPING_TREE_BYTES, MappingBlobBudget } from '../mapping/blobs.ts';
-import { isSyncedChange, oneLine } from './head-check.ts';
+import { codePath, isSyncedChange } from './head-check.ts';
 import { type SecurityGate } from './security.ts';
 import { takePaths } from './merge.ts';
 
@@ -85,7 +85,7 @@ export async function checkedPullView(git: Git, linear: Oid, ids: IdMap, zones: 
     const findings = await gate.check(repairSet(path, repair.replacement));
     if (findings === null || findings.length > 0) { held.add(path); continue; }
     changes.set(path, repair.replacement);
-    for (const image of repair.images) notes.push(`- ${oneLine(path)}: image ${image.image} of ${image.total} (line ${image.line}).`);
+    for (const image of repair.images) notes.push(`- ${codePath(path)}: image ${image.image} of ${image.total} (line ${image.line}).`);
   }
   if (changes.size === 0 && held.size === 0) return {commit: linear, notes};
   let tree = changes.size === 0 ? await git.revParse(`${linear}^{tree}`) : await buildTree(git, linear, changes);

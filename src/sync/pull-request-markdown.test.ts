@@ -1,0 +1,89 @@
+// Names from Linear and git in the pull request descriptions and the job summary read as text: no mention, issue
+// reference, closing keyword or link, and no backtick or line break that ends a code span or starts a new block.
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { CHECK_NAME } from '../../test/corpus/check-workflow.ts';
+import { pullRequestBody as initialSyncBody, type ReversePlan, type ReverseResult } from '../initial-sync/reverse.ts';
+import { type CaptureResult, renderCapture } from './capture.ts';
+import { codePath } from './head-check.ts';
+import { type PullRequestResult, renderPullRequest } from './pull-request.ts';
+import { pullRequestHarness, CANARY, SYNC_BRANCH } from './pull-request-test-helpers.ts';
+
+/** A title that would mention someone, reference and close issue 12 and link a site if it rendered as Markdown. */
+const LIVE_TITLE = '@user #12 fixes #12 www.example.test';
+const LIVE = `eng/notes/${LIVE_TITLE}.md`;
+/** A name with a backtick and a line break: either would end a code span or the line. */
+const BROKEN = 'eng/notes/a`b\nc\u2028d.md';
+
+/** The Markdown outside code spans, which is where a name may hold nothing that renders. */
+function outsideCode(line: string): string {
+  return line.replace(/`[^`\n]*`/g, '');
+}
+
+describe('sync: names in pull request descriptions and the summary', () => {
+  const h = pullRequestHarness();
+
+  it('lists Linear-derived names as code in the sync and suspended pull requests and in the summary', async () => {
+    h.world.linear.documents.push({ id: 'live', title: LIVE_TITLE, content: `# Notes\n\n${CANARY}\n`, projectId: 'project-api', createdAt: '2026-02-01T00:00:00Z' });
+    h.world.linear.documents.push({ id: 'ticks', title: 'a`b\nc', content: `# Notes\n\n${CANARY}\n`, projectId: 'project-api', createdAt: '2026-02-01T00:00:00Z' });
+    const listed = ['- `eng/notes/@user #12 fixes #12 www.example.test.md`', '- `eng/notes/a?b%0Ac.md`'];
+    const opened = await h.sync();
+    assert.equal(opened.result.exitCode, 0, opened.result.stderr);
+    const normal = h.openPullRequests()[0]?.body ?? '';
+    for (const line of listed) assert.ok(normal.split('\n').includes(line), normal);
+    h.checksOn(await h.rev(SYNC_BRANCH), [{ name: CHECK_NAME, status: 'completed', conclusion: 'failure' }]);
+    const failed = await h.sync();
+    assert.equal(failed.result.exitCode, 0, failed.result.stderr);
+    const suspended = h.openPullRequests()[0];
+    assert.equal(suspended?.head, 'mdbisync/suspended');
+    for (const line of listed) assert.ok(suspended?.body.split('\n').includes(line), suspended?.body);
+    const summary = failed.summary.split('\n').find((line) => line.startsWith('Suspended changes'));
+    assert.equal(summary, `Suspended changes [#${suspended?.number}](https://github.test/owner/repo/pull/${suspended?.number}): ${listed.map((line) => line.slice(2)).join(', ')}.`);
+  });
+
+  it('writes every name in the summary as one code span on its line', () => {
+    const base: PullRequestResult = { needed: true, pullRequest: null, branchMoved: false, checks: null, merged: null, paths: [], marked: [], decided: [] };
+    const lines = renderPullRequest({
+      ...base,
+      marked: [LIVE, BROKEN],
+      decided: [LIVE, BROKEN],
+      suspended: { paths: [LIVE, BROKEN], checks: [], conflicts: [LIVE, BROKEN], code: 'merge-misplaced', misplaced: { branch: `x\`${LIVE_TITLE}\ny`, commit: 'c'.repeat(40) } },
+      holdMarks: {
+        set: [], updated: [], cleared: [], deferred: 0, changed: [LIVE, BROKEN], removed: [LIVE, BROKEN],
+        unresolved: [{ path: BROKEN, error: `Error ${LIVE_TITLE}\`\n` }], unreadAnnotations: [`${LIVE_TITLE}\`\n\u2029`],
+        code: 'write-failed', failure: { operation: 'commentCreate', path: BROKEN, error: 'LinearError', message: `Title ${LIVE_TITLE}\` is taken\n\u2028` },
+      },
+    });
+    const named = lines.filter((line) => line.includes('@user'));
+    assert.equal(named.length, 10, lines.join('\n'));
+    for (const line of named) {
+      assert.doesNotMatch(outsideCode(line), /[`@]|#12|www\./, line);
+      assert.doesNotMatch(line, /[\n\u2028\u2029]/, line);
+    }
+    assert.ok(named.some((line) => line.includes('`eng/notes/a?b%0Ac%E2%80%A8d.md`')), named.join('\n'));
+  });
+
+  it("lists removed files as code in the initial sync's pull request", () => {
+    const plan: ReversePlan = { overwrite: [], create: [], remove: [LIVE, BROKEN], kept: [], leftOut: [] };
+    const body = initialSyncBody(plan, { leftOutAtRecord: [] } as unknown as ReverseResult).split('\n');
+    assert.ok(body.includes(`- \`${LIVE}\``), body.join('\n'));
+    assert.ok(body.includes('- `eng/notes/a?b%0Ac%E2%80%A8d.md`'), body.join('\n'));
+  });
+
+  it("names held removals and oversized documents as code in the capture's summary", () => {
+    const summary = renderCapture({
+      changed: [], removed: [], blocked: [], leftOut: [], heldRemovals: [LIVE, BROKEN],
+      writeBackWarnings: [{ path: LIVE, code: 'linear-content-too-large-to-write-back', length: 300_000, limit: 250_000 }],
+    } as unknown as CaptureResult, true);
+    const named = summary.split('\n').filter((line) => line.includes('@user'));
+    assert.equal(named.length, 2, summary);
+    for (const line of named) assert.doesNotMatch(outsideCode(line), /[`@]|#12|www\./, line);
+    assert.ok(named[0]?.includes('`eng/notes/a?b%0Ac%E2%80%A8d.md`'), summary);
+  });
+
+  it('a file name in code holds no backtick, line break or separator', () => {
+    assert.equal(codePath(BROKEN), '`eng/notes/a?b%0Ac%E2%80%A8d.md`');
+    assert.equal(codePath(`${LIVE}\u2029`), `\`${LIVE}%E2%80%A9\``);
+  });
+});

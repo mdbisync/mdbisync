@@ -118,7 +118,7 @@ export function linkTarget(url: string): string {
 }
 
 /** One line of text, control characters and runs of white space turned into one space, cut at `limit` code points. */
-function singleLine(text: string, limit: number): string {
+export function singleLine(text: string, limit: number): string {
   const line = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   const points = [...line];
   return points.length > limit ? `${points.slice(0, limit - 1).join('')}…` : line;

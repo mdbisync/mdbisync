@@ -59,19 +59,27 @@ export function keepsAnnotation(path: string, before: string | null, after: stri
 /** At most this many files are named in a description or a message; the rest are counted. */
 export const LISTED_UNVERIFIED = 20;
 
-/** A file name on one line: a control character in it, a line break among them, becomes `?`. */
+/**
+ * A file name on one line: a control character in it, a line break among them, and the line and paragraph separators
+ * a multiline regular expression's `^` and `$` also stop at become their percent code (`%0A`), as in names the sync
+ * gives Linear's titles, so no name can start a hidden note and two names stay apart.
+ */
 export function oneLine(path: string): string {
-  return path.replace(/[\u0000-\u001f\u007f]/g, '?');
+  return path.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, encodeURIComponent);
 }
 
-/** One file name as code: someone else chose it, so a backtick or a line break in it cannot end the span or the line. */
-function quoted(path: string): string {
+/**
+ * One file name as code: someone else chose it, so a backtick or a line break in it cannot end the span or the line,
+ * and a mention, an issue reference, a closing keyword or a link in it stays text. A backtick shows as `?`, which a
+ * name the sync gives a Linear title never holds.
+ */
+export function codePath(path: string): string {
   return `\`${oneLine(path).replaceAll('`', '?')}\``;
 }
 
 /** The files, quoted, the first `LISTED_UNVERIFIED` of them and a count of the rest. */
 export function unverifiedList(paths: readonly string[]): string {
-  const named = paths.slice(0, LISTED_UNVERIFIED).map(quoted).join(', ');
+  const named = paths.slice(0, LISTED_UNVERIFIED).map(codePath).join(', ');
   return paths.length > LISTED_UNVERIFIED ? `${named} and ${paths.length - LISTED_UNVERIFIED} more` : named;
 }
 

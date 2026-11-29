@@ -360,7 +360,10 @@ export function mainVerdict(checks: CheckState, names: readonly string[]): MainV
   return { state: 'clear', passed: names.length > 0 && names.every((name) => succeeded.has(name)) };
 }
 
-/** Check names as Markdown code on one line each: a backtick or line break in a name cannot end the code span. */
+/**
+ * Check names as Markdown code on one line each: a backtick or line break in a name cannot end the code span, and a
+ * line or paragraph separator cannot start a line a hidden note's reader takes for a note.
+ */
 export function codeNames(names: readonly string[]): string {
-  return names.map((name) => `\`${name.replace(/[`\r\n]/g, ' ')}\``).join(', ');
+  return names.map((name) => `\`${name.replace(/[`\r\n\u2028\u2029]/g, ' ')}\``).join(', ');
 }
