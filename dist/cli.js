@@ -31654,7 +31654,7 @@ function sameFile(a, b) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION2 = true ? "1.0.3-rc.6" : packageJson.version;
+var VERSION2 = true ? "1.0.3-rc.7" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -33183,13 +33183,13 @@ function keepsAnnotation(path2, before, after) {
 }
 var LISTED_UNVERIFIED = 20;
 function oneLine(path2) {
-  return path2.replace(/[\u0000-\u001f\u007f]/g, "?");
+  return path2.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, encodeURIComponent);
 }
-function quoted(path2) {
+function codePath(path2) {
   return `\`${oneLine(path2).replaceAll("`", "?")}\``;
 }
 function unverifiedList(paths) {
-  const named = paths.slice(0, LISTED_UNVERIFIED).map(quoted).join(", ");
+  const named = paths.slice(0, LISTED_UNVERIFIED).map(codePath).join(", ");
   return paths.length > LISTED_UNVERIFIED ? `${named} and ${paths.length - LISTED_UNVERIFIED} more` : named;
 }
 function unverifiedNote(paths) {
@@ -34443,7 +34443,7 @@ async function checkedPullView(git, linear, ids, zones, identity, gate, key2, ho
       continue;
     }
     changes.set(path2, repair.replacement);
-    for (const image2 of repair.images) notes.push(`- ${oneLine(path2)}: image ${image2.image} of ${image2.total} (line ${image2.line}).`);
+    for (const image2 of repair.images) notes.push(`- ${codePath(path2)}: image ${image2.image} of ${image2.total} (line ${image2.line}).`);
   }
   if (changes.size === 0 && held.size === 0) return { commit: linear, notes };
   let tree = changes.size === 0 ? await git.revParse(`${linear}^{tree}`) : await buildTree(git, linear, changes);
@@ -35122,7 +35122,7 @@ function mainVerdict(checks, names) {
   return { state: "clear", passed: names.length > 0 && names.every((name) => succeeded2.has(name)) };
 }
 function codeNames(names) {
-  return names.map((name) => `\`${name.replace(/[`\r\n]/g, " ")}\``).join(", ");
+  return names.map((name) => `\`${name.replace(/[`\r\n\u2028\u2029]/g, " ")}\``).join(", ");
 }
 
 // src/sync/suspended.ts
@@ -35396,7 +35396,7 @@ ${view.notes.join("\n")}
 `;
   const body2 = `Changes on hold until their checks pass.
 
-${result.paths.map((path2) => `- ${oneLine(path2)}`).join("\n")}
+${result.paths.map((path2) => `- ${codePath(path2)}`).join("\n")}
 ${repairs}${held}${earlier === null ? "" : `
 ${earlier[0]}
 `}
@@ -35526,7 +35526,7 @@ async function suspendBatch(context, options, failed2, normalNumber, failures, t
     title: SUSPENDED_TITLE,
     body: `Changes on hold: ${codeNames([...checks, ...timedOut])}.
 
-${[...paths].sort().map((path2) => `- ${oneLine(path2)}`).join("\n")}
+${[...paths].sort().map((path2) => `- ${codePath(path2)}`).join("\n")}
 
 ${held}${headNote(head, /* @__PURE__ */ new Date(), observed)}
 `
@@ -37410,7 +37410,7 @@ function pullRequestBody(paths, refusal, notes) {
     "",
     `Files changed: ${paths.length}.`
   ];
-  if (paths.length > 0) lines3.push("", ...paths.slice(0, LISTED_PATHS).map((path2) => `- ${oneLine(path2)}`));
+  if (paths.length > 0) lines3.push("", ...paths.slice(0, LISTED_PATHS).map((path2) => `- ${codePath(path2)}`));
   else if (notes.recordMove === true) lines3.push("", "It records that the sync took in a folder moved to another Linear place, so later syncs read only the new place.");
   if (paths.length > LISTED_PATHS) lines3.push(`- and ${paths.length - LISTED_PATHS} more`);
   if (notes.rewriteNotes?.length) lines3.push("", "Images converted to links or removed:", ...notes.rewriteNotes);
@@ -37442,7 +37442,7 @@ function readRefusal(body2) {
   return { head: note2[1], base: note2[2], status: Number(note2[3]), reason };
 }
 function misplacedText(misplaced) {
-  const branch = misplaced.branch === null ? "a branch GitHub did not name" : `\`${oneLine(misplaced.branch).replaceAll("`", "?")}\``;
+  const branch = misplaced.branch === null ? "a branch GitHub did not name" : codePath(misplaced.branch);
   return `${branch} at \`${misplaced.commit.slice(0, 12)}\``;
 }
 function misplacedSummary(what, link2, misplaced) {
@@ -37451,14 +37451,14 @@ function misplacedSummary(what, link2, misplaced) {
 }
 var MISPLACED_ADVICE = `A merge cannot be taken back by the sync. Check what reached that branch and revert it if it should not be there; keep the GitHub App's bypass to the tracked branch's ruleset, in its "For pull requests only" mode. The next run checks the sync's changes again.`;
 function refusalText(refusal) {
-  const reason = refusal.reason?.replace(/[`\r\n]/g, " ");
+  const reason = refusal.reason?.replace(/[`\r\n\u2028\u2029]/g, " ");
   return `HTTP ${refusal.status ?? 0}${reason ? `: \`${reason}\`` : ""}`;
 }
 function holdFailureText(code4, failure) {
   if (failure === void 0) return `\`${code4}\``;
-  const span = (text6) => `\`${text6.replace(/[`\r\n]/g, "'")}\``;
+  const span = (text6) => `\`${text6.replace(/[`\r\n\u2028\u2029]/g, "'")}\``;
   const where = failure.path === void 0 ? "" : ` on ${span(failure.path)}`;
-  const said = failure.message === void 0 ? "" : `: ${plainLine(failure.message, LINEAR_MESSAGE_LENGTH)}`;
+  const said = failure.message === void 0 ? "" : `: ${span(singleLine(failure.message, LINEAR_MESSAGE_LENGTH))}`;
   return `${span(code4)}, ${span(failure.operation)}${where}, ${span(failure.error)}${said}`;
 }
 function renderPullRequest(result) {
@@ -37466,7 +37466,7 @@ function renderPullRequest(result) {
   if (result.suspended !== void 0) {
     const hold3 = result.suspended;
     const link3 = hold3.pullRequest === void 0 ? "" : ` [#${hold3.pullRequest.number}](${hold3.pullRequest.url})`;
-    lines3.push(hold3.released ? "Released the suspended batch." : `Suspended changes${link3}: ${hold3.paths.map((path2) => `\`${path2}\``).join(", ")}.`, "");
+    lines3.push(hold3.released ? "Released the suspended batch." : `Suspended changes${link3}: ${hold3.paths.map(codePath).join(", ")}.`, "");
     if (hold3.code === "head-unverified") lines3.push(`The suspended pull request also changes files that are not synchronized documents or their assets: ${unverifiedList(hold3.unverified ?? [])}. The sync does not merge it; a person reviews and merges it, or removes those changes from its branch.`, "");
     if (hold3.code === "merge-refused" || hold3.code === "merge-blocked") lines3.push(`GitHub refused the suspended merge (${refusalText(hold3)}).`, "");
     if (hold3.code === "merge-misplaced") lines3.push(`Setup error: ${misplacedSummary("the suspended pull request", link3, hold3.misplaced)} Its documents stay suspended.`, MISPLACED_ADVICE, "");
@@ -37474,7 +37474,7 @@ function renderPullRequest(result) {
     if (hold3.code === "suspended-asset-discovery") lines3.push(`The batch stays suspended (${hold3.code}). ${hold3.reason ?? ""}`, "");
     if (hold3.normalClosePending === true) lines3.push("The normal pull request is waiting for GitHub to show its empty head before closing; a later run retries. New normal batches and suspended release wait for that close.", "");
     if (hold3.code === "github-failed" && hold3.normalClosePending !== true) lines3.push("A GitHub request for the suspended lane failed; the normal lane still runs.", "");
-    if (hold3.conflicts !== void 0) lines3.push(`Suspended files waiting for a manual merge: ${hold3.conflicts.map((path2) => `\`${path2}\``).join(", ")}.`, "");
+    if (hold3.conflicts !== void 0) lines3.push(`Suspended files waiting for a manual merge: ${hold3.conflicts.map(codePath).join(", ")}.`, "");
     if (hold3.checks.length > 0) lines3.push(`Failed checks: ${codeNames(hold3.checks)}.`, "");
     if (hold3.timedOut !== void 0 && hold3.timedOut.length > 0) lines3.push(`Checks that did not finish in time: ${codeNames(hold3.timedOut)}.`, "");
     if (hold3.redMain !== void 0) lines3.push(`The suspended documents' comments in Linear stay as they are: ${checkRuns(hold3.redMain)} also failed on the tracked branch's tip.`, "");
@@ -37485,10 +37485,10 @@ function renderPullRequest(result) {
     const counts2 = [[marks.set.length, "marked"], [marks.updated.length, "comments updated"], [marks.cleared.length, "cleared"]].filter(([count4]) => count4 > 0).map(([count4, what]) => `${count4} ${what}`);
     if (counts2.length > 0) lines3.push(`Suspended documents in Linear: ${counts2.join(", ")}.`, "");
     if (marks.deferred > 0) lines3.push(`${marks.deferred} more suspended documents get their mark or comment in a later run (at most ${HOLD_MARK_LIMIT} per run).`, "");
-    if (marks.changed !== void 0) lines3.push(`Suspended documents changed in Linear during this run, whose mark or comment waits for the next run: ${marks.changed.map((path2) => `\`${path2}\``).join(", ")}.`, "");
-    if (marks.removed.length > 0) lines3.push(`Suspended documents in Linear's trash, archived or outside the configured places, without a mark: ${marks.removed.map((path2) => `\`${path2}\``).join(", ")}.`, "");
-    if (marks.unresolved !== void 0) lines3.push(`Linear refused to resolve the suspension comment of released documents: ${marks.unresolved.map(({ path: path2, error }) => `\`${path2}\` (${error})`).join(", ")}. The comment stays as it is, and no later run tries again.`, "");
-    if (marks.unreadAnnotations !== void 0) lines3.push(`GitHub did not give the annotations of ${marks.unreadAnnotations.map((name) => `\`${name}\``).join(", ")}; the comments name those checks without them.`, "");
+    if (marks.changed !== void 0) lines3.push(`Suspended documents changed in Linear during this run, whose mark or comment waits for the next run: ${marks.changed.map(codePath).join(", ")}.`, "");
+    if (marks.removed.length > 0) lines3.push(`Suspended documents in Linear's trash, archived or outside the configured places, without a mark: ${marks.removed.map(codePath).join(", ")}.`, "");
+    if (marks.unresolved !== void 0) lines3.push(`Linear refused to resolve the suspension comment of released documents: ${marks.unresolved.map(({ path: path2, error }) => `${codePath(path2)} (${codeNames([error])})`).join(", ")}. The comment stays as it is, and no later run tries again.`, "");
+    if (marks.unreadAnnotations !== void 0) lines3.push(`GitHub did not give the annotations of ${codeNames(marks.unreadAnnotations)}; the comments name those checks without them.`, "");
     if (marks.code !== void 0) lines3.push(`The suspended marks did not finish (${holdFailureText(marks.code, marks.failure)}); a later run goes on.`, "");
   }
   const pr = result.pullRequest;
@@ -37543,7 +37543,7 @@ function renderPullRequest(result) {
       );
       break;
     case "push-rejected":
-      lines3.push(`Setup error: GitHub refused the push to the sync branch (\`${(result.reason ?? "").replace(/[`\r\n]/g, " ")}\`). Nothing reaches the sync pull request until a person lets the sync's GitHub App push to that branch, for example on the bypass list of the rule that refuses it.`);
+      lines3.push(`Setup error: GitHub refused the push to the sync branch (\`${(result.reason ?? "").replace(/[`\r\n\u2028\u2029]/g, " ")}\`). Nothing reaches the sync pull request until a person lets the sync's GitHub App push to that branch, for example on the bypass list of the rule that refuses it.`);
       break;
     default:
       if (explained) break;
@@ -37557,13 +37557,13 @@ function renderPullRequest(result) {
   if (result.marked.length > 0) {
     lines3.push(
       "",
-      `Pending edits on the sync branch and later edits change the same lines in ${result.marked.length === 1 ? "1 document" : `${result.marked.length} documents`}: ${names(result.marked)}. Both versions are kept between conflict markers; edit the text on either side to resolve it.`
+      `Pending edits on the sync branch and later edits change the same lines in ${result.marked.length === 1 ? "1 document" : `${result.marked.length} documents`}: ${result.marked.map(codePath).join(", ")}. Both versions are kept between conflict markers; edit the text on either side to resolve it.`
     );
   }
   if (result.decided.length > 0) {
     lines3.push(
       "",
-      `Pending deletes or renames on the sync branch met later edits or renames in ${result.decided.length === 1 ? "1 document" : `${result.decided.length} documents`}: ${names(result.decided)}. The sync decided them by its structural conflict rules, as for any other conflict: an edited document is kept.`
+      `Pending deletes or renames on the sync branch met later edits or renames in ${result.decided.length === 1 ? "1 document" : `${result.decided.length} documents`}: ${result.decided.map(codePath).join(", ")}. The sync decided them by its structural conflict rules, as for any other conflict: an edited document is kept.`
     );
   }
   lines3.push("");
@@ -39358,7 +39358,7 @@ function pullRequestBody2(plan, result) {
   ];
   if (plan.remove.length > 0) {
     lines3.push("", "### Removed files", "");
-    for (const path2 of plan.remove.slice(0, 100)) lines3.push(`- \`${path2.replace(/`/g, "'")}\``);
+    for (const path2 of plan.remove.slice(0, 100)) lines3.push(`- ${codePath(path2)}`);
     if (plan.remove.length > 100) lines3.push(`- and ${plan.remove.length - 100} more`);
   }
   return `${lines3.join("\n")}
@@ -41006,7 +41006,7 @@ download-retry: ${JSON.stringify(item.id)}. An upload could not be downloaded; t
 changed-during-run: ${JSON.stringify(item.id)}. The document left the place the run read it in, or was trashed or archived, before the run marked it or gave back its decoration: the run leaves its decoration as it is, and the next run reads it again.`;
   if (result.heldRemovals.length > 0) {
     summary2 += `
-Removal held for ${result.heldRemovals.length} files: Linear did not return their documents while their place listed no document, as a blank answer would read. The files stay; the next run removes them if Linear still does not have them: ${result.heldRemovals.map((path2) => JSON.stringify(path2)).join(", ")}.`;
+Removal held for ${result.heldRemovals.length} files: Linear did not return their documents while their place listed no document, as a blank answer would read. The files stay; the next run removes them if Linear still does not have them: ${result.heldRemovals.map(codePath).join(", ")}.`;
   }
   if (result.rebuiltIds !== void 0) {
     summary2 += `
@@ -41021,7 +41021,7 @@ Capture partial, will continue: Linear failed ${result.failure.operation} (${res
   if (!configured) summary2 += "\nContent is pushed unchecked: no security hooks are configured.";
   for (const warning2 of result.writeBackWarnings) {
     summary2 += `
-${warning2.code}: ${JSON.stringify(warning2.path)} (${warning2.length} characters; limit ${warning2.limit}). Preserved in git; Linear will not accept it back if it is changed in git while still over the limit.`;
+${warning2.code}: ${codePath(warning2.path)} (${warning2.length} characters; limit ${warning2.limit}). Preserved in git; Linear will not accept it back if it is changed in git while still over the limit.`;
   }
   return summary2;
 }
