@@ -1,6 +1,6 @@
 {
   "name": "mdbisync",
-  "version": "1.0.3-rc.3",
+  "version": "1.0.3-rc.4",
   "private": true,
   "type": "module",
   "engines": {

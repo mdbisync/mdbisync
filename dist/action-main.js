@@ -29027,7 +29027,7 @@ function notImplementedMessage(command) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION = true ? "1.0.3-rc.3" : packageJson.version;
+var VERSION = true ? "1.0.3-rc.4" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -48555,6 +48555,10 @@ function pairSections(body2, fromOpeners, firstInItem, plusText) {
     const markers = signs;
     if (markers.every((marker) => marker === null)) return;
     const opener = (index2) => fromOpeners.get(start(blocks[index2]));
+    const onlyEndsAfter = (index2) => {
+      for (let after = index2 + 1; after < blocks.length; after++) if (opener(after)?.role !== "end") return false;
+      return true;
+    };
     const mixed = markers.some((marker, index2) => marker !== null && opener(index2) !== void 0);
     if (mixed && markers.some((marker) => marker !== null && marker[1].length > 3)) {
       unwritable = true;
@@ -48566,6 +48570,7 @@ function pairSections(body2, fromOpeners, firstInItem, plusText) {
     };
     const lastContent = markers.findLastIndex((marker, index2) => marker === null && blocks[index2].type !== "definition");
     const open4 = [];
+    const openerAt = [];
     const roles = /* @__PURE__ */ new Map();
     const alsoCloses = /* @__PURE__ */ new Map();
     const dropped = /* @__PURE__ */ new Set();
@@ -48573,6 +48578,7 @@ function pairSections(body2, fromOpeners, firstInItem, plusText) {
     let closedAfterContent = 0;
     const close = (index2, from) => {
       const closed = open4.splice(from);
+      while ((openerAt.at(-1) ?? -1) >= from) openerAt.pop();
       for (const other of closed) {
         if (other > lastContent && opener(other) === void 0) closedAfterContent++;
         roles.set(other, `+++ ${markers[other][2].trim()}`);
@@ -48594,7 +48600,7 @@ function pairSections(body2, fromOpeners, firstInItem, plusText) {
           return;
         }
         closingRuns.add(line2.run);
-        const outermost = open4.findIndex((other) => opener(other) !== void 0);
+        const outermost = openerAt[0] ?? -1;
         if (outermost !== -1) close(index2, outermost);
         else if (line2.role === "end") dropped.add(index2);
         else {
@@ -48614,14 +48620,15 @@ function pairSections(body2, fromOpeners, firstInItem, plusText) {
         }
         close(index2, innermost);
       } else if (index2 < blocks.length - 1) {
-        if (mixed && line2 === void 0 && blocks.slice(index2 + 1).every((_, after) => opener(index2 + 1 + after)?.role === "end")) {
+        if (mixed && line2 === void 0 && onlyEndsAfter(index2)) {
           unwritable = true;
           return;
         }
+        if (opener(index2) !== void 0) openerAt.push(open4.length);
         open4.push(index2);
       }
     }
-    if (open4.some((index2) => opener(index2) !== void 0)) {
+    if (openerAt.length > 0) {
       unwritable = true;
       return;
     }
@@ -48731,7 +48738,11 @@ function sectionOpenersAsLinear(body2) {
     openers = sectionOpeners(body2);
   }
   const containers = /* @__PURE__ */ new Map();
-  for (const opener of openers) containers.set(opener.parent, [...containers.get(opener.parent) ?? [], opener]);
+  for (const opener of openers) {
+    const group2 = containers.get(opener.parent);
+    if (group2 === void 0) containers.set(opener.parent, [opener]);
+    else group2.push(opener);
+  }
   const edits = [...containers.values()].flatMap((group2) => containerEdits(body2, group2));
   const { body: written, marks } = applyTrackedEdits(body2, edits);
   const lines3 = edits.reduce((count4, edit) => count4 + (edit.lines ?? 0), 0);
@@ -48859,9 +48870,14 @@ ${prefix}+++`;
   return edits;
 }
 function applyEdits(body2, edits) {
-  const sorted = [...edits].sort((a, b) => b.from - a.from || a.depth - b.depth);
-  for (const edit of sorted) body2 = body2.slice(0, edit.from) + edit.text + body2.slice(edit.to);
-  return body2;
+  const sorted = [...edits].sort((a, b) => b.from - a.from || a.depth - b.depth).reverse();
+  let result = "";
+  let cursor = 0;
+  for (const edit of sorted) {
+    result += body2.slice(cursor, edit.from) + edit.text;
+    cursor = edit.to;
+  }
+  return result + body2.slice(cursor);
 }
 function applyTrackedEdits(body2, edits, points = []) {
   const sorted = [...edits].sort((a, b) => a.from - b.from || b.depth - a.depth);
@@ -48890,8 +48906,17 @@ function sectionLineCount(body2, skip = () => false) {
   return count4;
 }
 function plusLineCount(body2, openers) {
-  const titles = openers.map(({ node: node2 }) => [start(node2), lineEndAt(body2, start(node2))]);
-  return sectionLineCount(body2, (at) => titles.some(([from, to]) => from <= at && at <= to));
+  const titles = openers.map(({ node: node2 }) => [start(node2), lineEndAt(body2, start(node2))]).sort((a, b) => a[0] - b[0]);
+  return sectionLineCount(body2, (at) => {
+    let low = 0;
+    let high = titles.length;
+    while (low < high) {
+      const middle = low + high >>> 1;
+      if (titles[middle][0] <= at) low = middle + 1;
+      else high = middle;
+    }
+    return low > 0 && at <= titles[low - 1][1];
+  });
 }
 
 // src/format/marker-lines.ts
@@ -48988,7 +49013,11 @@ function structuralTabLines(tree, body2) {
       const lines3 = linesIn(first + 1, last);
       if (lines3.length > 0) {
         const prefix = node2.type === "blockquote" ? void 0 : contentColumn(node2, body2, columnOf(first, start(node2)));
-        for (const line2 of lines3) chains.set(line2, [...chains.get(line2) ?? [], prefix]);
+        for (const line2 of lines3) {
+          const chain = chains.get(line2);
+          if (chain === void 0) chains.set(line2, [prefix]);
+          else chain.push(prefix);
+        }
       }
     }
     if (node2.type === "code" && isIndented(node2, body2)) for (const line2 of linesIn(first, last)) indentedCode.add(line2);
@@ -56881,7 +56910,10 @@ async function writeTrackedToLinear(context, options) {
         const target = resolveRelative(from, destination2.url)?.path;
         return target !== void 0 && targets2.has(target) ? [target] : [];
       });
-      if (found.length > 0) relinks.set(path7, /* @__PURE__ */ new Set([...relinks.get(path7) ?? [], ...found]));
+      if (found.length === 0) return;
+      const paths = relinks.get(path7) ?? /* @__PURE__ */ new Set();
+      for (const target of found) paths.add(target);
+      relinks.set(path7, paths);
     };
     const covered = /* @__PURE__ */ new Set();
     for (const change of [...merge.unchanged, ...merge.changes]) {
