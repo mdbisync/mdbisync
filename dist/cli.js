@@ -31654,7 +31654,7 @@ function sameFile(a, b) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION2 = true ? "1.0.3-rc.7" : packageJson.version;
+var VERSION2 = true ? "1.0.3" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -32308,6 +32308,18 @@ function sharedDestinations(zones, targets) {
 // src/run/summary.ts
 function placeLabel(place) {
   return place.kind === "project" ? `project "${place.project}" of team "${place.team}"` : `team "${place.team}"`;
+}
+function nameCell(name) {
+  const text6 = name.replace(/[\r\n]+/g, " ").replaceAll("|", "\\|");
+  return text6.split(/(`{80,})/g).map((part, index2) => index2 % 2 === 0 ? codeSpan(part) : "&#96;".repeat(part.length)).join("");
+}
+function codeSpan(text6) {
+  if (text6 === "") return "";
+  let fence = 1;
+  for (const run of text6.matchAll(/`+/g)) fence = Math.max(fence, run[0].length + 1);
+  const delimiter = "`".repeat(fence);
+  const padded = text6.startsWith("`") || text6.endsWith("`") || text6.startsWith(" ") && text6.endsWith(" ") && /[^ ]/.test(text6);
+  return padded ? `${delimiter} ${text6} ${delimiter}` : `${delimiter}${text6}${delimiter}`;
 }
 function cell(text6) {
   const flat = text6.replace(/[\r\n]+/g, " ");
@@ -33240,9 +33252,19 @@ import { lstat as lstat2, mkdtemp as mkdtemp3, mkdir as mkdir3, writeFile as wri
 import { tmpdir as tmpdir5 } from "node:os";
 import { dirname as dirname2, join as join11, sep as sep3 } from "node:path";
 import { createHash as createHash6 } from "node:crypto";
+var unsetPathspecModes = {
+  GIT_LITERAL_PATHSPECS: void 0,
+  GIT_GLOB_PATHSPECS: void 0,
+  GIT_NOGLOB_PATHSPECS: void 0,
+  GIT_ICASE_PATHSPECS: void 0
+};
 function runHooks(dir, args, env) {
   return new Promise((resolve4) => {
-    const child = spawn3("pre-commit", args, { cwd: dir, env: { ...env, PRE_COMMIT_COLOR: "never", GIT_TERMINAL_PROMPT: "0" }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn3("pre-commit", args, {
+      cwd: dir,
+      env: { ...env, ...unsetPathspecModes, GIT_LITERAL_PATHSPECS: "1", PRE_COMMIT_COLOR: "never", GIT_TERMINAL_PROMPT: "0" },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
     let output = "";
     const collect = (chunk) => {
       if (output.length < 2e6) output += chunk.toString("utf8");
@@ -33350,6 +33372,17 @@ async function throughLink(dir, path2) {
   }
   return false;
 }
+async function indexMatches(scratch, expected) {
+  if (expected.size === 0) return true;
+  const { stdout } = await scratch.run(["--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...expected.keys()]);
+  const entries = stdout.toString("utf8").split("\0");
+  entries.pop();
+  return entries.length === expected.size && entries.every((entry) => {
+    const tab = entry.indexOf("	");
+    const oid = /^100(?:644|755) ([0-9a-f]+) 0$/.exec(entry.slice(0, tab))?.[1];
+    return oid !== void 0 && expected.get(entry.slice(tab + 1)) === oid;
+  });
+}
 async function reproduceTree(git, tracked, entries, scratch, dir) {
   for (const entry of entries) checkRepoPath(entry.path);
   const files = entries.filter((entry) => entry.type === "blob" && ["100644", "100755"].includes(entry.mode));
@@ -33416,20 +33449,24 @@ async function securityGate(git, tracked, options = {}) {
           const entries = await listTree(git, tracked);
           checkScratchBudget(entries, budget);
           dir = await mkdtemp3(join11(tmpdir5(), "capture-security-"));
-          scratch = new Git(dir);
+          scratch = new Git(dir, unsetPathspecModes);
           await scratch.run(["init", "--quiet", `--object-format=${await git.text(["rev-parse", "--show-object-format"])}`]);
           ({ tree: baseline, linkedSupport } = await reproduceTree(git, tracked, entries, scratch, dir));
         }
         await scratch.run(["read-tree", "--reset", "-u", baseline]);
         await scratch.run(["clean", "-fdx", "--quiet"]);
         const written = /* @__PURE__ */ new Set();
+        const expected = /* @__PURE__ */ new Map();
+        const objectFormat = await scratch.objectFormat();
         for (const [path2, content4] of files) {
           checkRepoPath(path2);
           if (batch && (path2.startsWith(":") || /[*?\[]/.test(path2))) return [{ hook: SECURITY_ALIAS, line: 1 }];
           if (path2 === PRE_COMMIT_CONFIG || path2.startsWith("-")) return [{ hook: SECURITY_ALIAS, line: 1 }];
           if (await throughLink(dir, path2)) return [{ hook: SECURITY_ALIAS, line: 1 }];
           await mkdir3(dirname2(join11(dir, path2)), { recursive: true });
-          await writeFile3(join11(dir, path2), contentBytes(content4));
+          const bytes = contentBytes(content4);
+          await writeFile3(join11(dir, path2), bytes);
+          expected.set(path2, createHash6(objectFormat).update(`blob ${bytes.length}\0`).update(bytes).digest("hex"));
           if (batch) {
             const { dev, ino } = await lstat2(join11(dir, path2), { bigint: true });
             const identity = `${dev}:${ino}`;
@@ -33438,10 +33475,11 @@ async function securityGate(git, tracked, options = {}) {
           }
         }
         if (!await onlyDocumentsChanged(scratch, dir, files, linkedSupport)) return [{ hook: SECURITY_ALIAS, line: 1 }];
-        await scratch.run(["add", "--force", "--", ...files.keys()]);
+        if (expected.size > 0) await scratch.run(["--literal-pathspecs", "add", "--force", "--", ...expected.keys()]);
         const findings = [];
         let ran = false;
         for (const stage of ["pre-commit", "pre-push"]) {
+          if (!await indexMatches(scratch, expected)) return [...findings, { hook: SECURITY_ALIAS, line: 1 }];
           const result = await runHooks(dir, ["run", SECURITY_ALIAS, "--hook-stage", stage, "--files", ...files.keys()], env);
           if (result.code !== 0 && result.output.trim() === `No hook with id \`security\` in stage \`${stage}\``) continue;
           ran = true;
@@ -39405,9 +39443,9 @@ function renderDryRun(plan) {
     `- leave out ${count2(plan.leftOut.length, "file")}, which stay in git only until they are fixed.`,
     ""
   ];
-  pushTable(lines3, "Create", ["Path", "In Linear"], plan.create.map((entry) => [entry.path, placeLabel(entry.place)]), true);
-  pushTable(lines3, "Overwrite", ["Path", "In Linear", "Document"], plan.overwrite.map((entry) => [entry.path, placeLabel(entry.place), entry.documentId]), true);
-  pushTable(lines3, "Move to trash", ["Path", "In Linear", "Document"], plan.trash.map((entry) => [entry.path, placeLabel(entry.place), entry.documentId]), true);
+  pushTable(lines3, "Create", ["Path", "In Linear"], plan.create.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place))]), true);
+  pushTable(lines3, "Overwrite", ["Path", "In Linear", "Document"], plan.overwrite.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
+  pushTable(lines3, "Move to trash", ["Path", "In Linear", "Document"], plan.trash.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
   pushTable(lines3, "Left out", LEFT_OUT_HEAD, leftOutRows(plan.leftOut), true);
   return lines3.join("\n") + renderCapacity(plan.capacity ?? []);
 }
@@ -39430,13 +39468,13 @@ function renderConfirmed(plan, result) {
     const why = result.stopped.kind === "test-threshold" ? `the test threshold of ${result.stopped.documents} documents` : describeStop(result.stopped);
     lines3.push(`Stopped: ${why}. Not written yet: ${count2(result.notAttempted.length, "item")}.`, "");
   }
-  pushTable(lines3, "Failed", ["Path", "Operation", "Error"], result.failed.map((entry) => [entry.path, entry.operation, entry.error]), false);
-  pushTable(lines3, "Moved to trash", ["Path"], result.trashed.map((path2) => [path2]), false);
+  pushTable(lines3, "Failed", ["Path", "Operation", "Error"], result.failed.map((entry) => [nameCell(entry.path), cell(entry.operation), cell(entry.error)]), false);
+  pushTable(lines3, "Moved to trash", ["Path"], result.trashed.map((path2) => [nameCell(path2)]), false);
   pushTable(
     lines3,
     "Left out",
     ["Path", "Rules", "Lines", "Collides with, or the files"],
-    [...leftOutRows(plan.leftOut), ...result.leftOutAtWrite.map((entry) => [entry.path, entry.rule, "", (entry.files ?? []).join(", ")])],
+    [...leftOutRows(plan.leftOut), ...result.leftOutAtWrite.map((entry) => [nameCell(entry.path), cell(entry.rule), "", (entry.files ?? []).map(nameCell).join(", ")])],
     false
   );
   if (result.record !== null && result.record.reformatted.length > 0) {
@@ -39479,10 +39517,10 @@ function renderReverseDryRun(plan) {
     `- leave out ${count2(plan.leftOut.length, "file or document", "files or documents")}.`,
     ""
   ];
-  pushTable(lines3, "Overwrite", ["Path", "Document"], plan.overwrite.map((entry) => [entry.path, entry.documentId]), true);
-  pushTable(lines3, "Create", ["Path", "From Linear", "Document"], plan.create.map((entry) => [entry.path, placeLabel(entry.place), entry.documentId]), true);
-  pushTable(lines3, "Remove", ["Path"], plan.remove.map((path2) => [path2]), true);
-  pushTable(lines3, "Kept", ["Path", "Why"], plan.kept.map((entry) => [entry.path, "holds the annotation of its folder"]), false);
+  pushTable(lines3, "Overwrite", ["Path", "Document"], plan.overwrite.map((entry) => [nameCell(entry.path), nameCell(entry.documentId)]), true);
+  pushTable(lines3, "Create", ["Path", "From Linear", "Document"], plan.create.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
+  pushTable(lines3, "Remove", ["Path"], plan.remove.map((path2) => [nameCell(path2)]), true);
+  pushTable(lines3, "Kept", ["Path", "Why"], plan.kept.map((entry) => [nameCell(entry.path), "holds the annotation of its folder"]), false);
   pushTable(lines3, "Left out", LEFT_OUT_HEAD, leftOutRows(plan.leftOut), true);
   return lines3.join("\n");
 }
@@ -39503,16 +39541,16 @@ function renderReverseConfirmed(plan, result) {
     const why = result.stopped.kind === "test-threshold" ? `the test threshold of ${result.stopped.documents} documents` : describeStop(result.stopped);
     lines3.push(`Stopped: ${why}. Not taken yet: ${count2(result.notAttempted.length, "document")}.`, "");
   }
-  pushTable(lines3, "Remove", ["Path"], plan.remove.map((path2) => [path2]), false);
-  pushTable(lines3, "Left out", LEFT_OUT_HEAD, [...leftOutRows(plan.leftOut), ...result.leftOutAtRecord.map((entry) => [entry.path, entry.rule, "", ""])], false);
+  pushTable(lines3, "Remove", ["Path"], plan.remove.map((path2) => [nameCell(path2)]), false);
+  pushTable(lines3, "Left out", LEFT_OUT_HEAD, [...leftOutRows(plan.leftOut), ...result.leftOutAtRecord.map((entry) => [nameCell(entry.path), cell(entry.rule), "", ""])], false);
   return lines3.join("\n");
 }
 var LEFT_OUT_HEAD = ["Path", "Rules", "Lines", "Collides with, or the files"];
 function leftOutRows(entries) {
   return entries.map((entry) => {
-    const named = (entry.collidesWith ?? entry.files ?? []).join(", ");
+    const named = (entry.collidesWith ?? entry.files ?? []).map(nameCell).join(", ");
     const others = entry.collidesWithMore === void 0 ? named : `${named}, and ${entry.collidesWithMore} more`;
-    return [entry.path, entry.rules.join(", "), entry.lines.join(", "), others];
+    return [nameCell(entry.path), cell(entry.rules.join(", ")), entry.lines.join(", "), others];
   });
 }
 function pushTable(lines3, title, head, rows, always) {
@@ -39523,7 +39561,7 @@ function pushTable(lines3, title, head, rows, always) {
     return;
   }
   lines3.push(`| ${head.join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`);
-  for (const row of rows) lines3.push(`| ${row.map(cell).join(" | ")} |`);
+  for (const row of rows) lines3.push(`| ${row.join(" | ")} |`);
   lines3.push("");
 }
 function count2(n, noun, plural = `${noun}s`) {
@@ -39801,7 +39839,7 @@ function renderCapacity(capacity) {
     "",
     "| Container | Live | Trashed | Archived | Planned additions | Total | Cap | Status |",
     "| --- | --- | --- | --- | --- | --- | --- | --- |",
-    ...reported.map((c) => `| ${cell(placeLabel(c.place))} | ${c.live} | ${c.trashed} | ${c.archived} | ${c.planned} | ${c.total} | ${c.cap} | ${c.status} |`),
+    ...reported.map((c) => `| ${nameCell(placeLabel(c.place))} | ${c.live} | ${c.trashed} | ${c.archived} | ${c.planned} | ${c.total} | ${c.cap} | ${c.status} |`),
     ""
   ].join("\n");
 }
@@ -41103,12 +41141,12 @@ function formatProblemsBody(files) {
   };
   if (fixed.length > 0) {
     lines3.push(`### Fixed by \`mdbisync fix\` (${fixed.length})`, "", "Review the changes before merging.", "", "| File |", "| --- |");
-    rows(fixed.map((file) => `| ${cell(file.path)} |`), (left) => `And ${left} more files: see the changes of this pull request.`);
+    rows(fixed.map((file) => `| ${nameCell(file.path)} |`), (left) => `And ${left} more files: see the changes of this pull request.`);
   }
   if (findings.length > 0) {
     lines3.push(`### Left for you to fix (${findings.length})`, "", "`mdbisync fix` cannot write these in a form Linear keeps. Fix them on the tracked branch.", "");
     lines3.push("| File | Line | Rule | Holds the file back | What to do |", "| --- | --- | --- | --- | --- |");
-    rows(findings.map((finding) => `| ${cell(finding.path)} | ${finding.line} | ${cell(finding.rule)} | ${finding.holdsBack ? "yes" : "no"} | ${cell(finding.message)} |`), (left) => `And ${left} more: run \`mdbisync lint\` on the files to see them all.`);
+    rows(findings.map((finding) => `| ${nameCell(finding.path)} | ${finding.line} | ${cell(finding.rule)} | ${finding.holdsBack ? "yes" : "no"} | ${cell(finding.message)} |`), (left) => `And ${left} more: run \`mdbisync lint\` on the files to see them all.`);
   }
   return lines3.join("\n");
 }
@@ -41235,18 +41273,18 @@ function renderSync(result) {
   const table = (title, head, rows) => {
     if (rows.length === 0) return;
     lines3.push(`#### ${title} (${rows.length})`, "", `| ${head.join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`);
-    for (const row of rows) lines3.push(`| ${row.map(cell).join(" | ")} |`);
+    for (const row of rows) lines3.push(`| ${row.join(" | ")} |`);
     lines3.push("");
   };
-  table("Failed", ["Path", "Operation", "Error"], write.failed.map((entry) => [entry.path, entry.operation, entry.error]));
-  table("Skipped", ["Path", "Why"], write.skipped.map((entry) => [entry.path, SKIP_REASON_TEXTS[entry.reason]]));
-  table("Conflict markers", ["Path"], write.conflicts.map((path2) => [path2]));
-  table("Decided by the conflict rules", ["Rule", "What happened"], write.decided.map((entry) => [entry.summary.code, entry.summary.text]));
-  table("Renamed or moved", ["From", "To"], write.relocated.map((entry) => [entry.from, entry.to]));
-  table("Moved to trash", ["Path"], write.trashed.map((path2) => [path2]));
-  table("Left out", ["Path", "Rules"], [...write.leftOut.map((entry) => [entry.path, entry.rules.join(", ")]), ...write.leftOutAtWrite.map((entry) => [entry.path, entry.rule])]);
+  table("Failed", ["Path", "Operation", "Error"], write.failed.map((entry) => [nameCell(entry.path), cell(entry.operation), cell(entry.error)]));
+  table("Skipped", ["Path", "Why"], write.skipped.map((entry) => [nameCell(entry.path), SKIP_REASON_TEXTS[entry.reason]]));
+  table("Conflict markers", ["Path"], write.conflicts.map((path2) => [nameCell(path2)]));
+  table("Decided by the conflict rules", ["Rule", "What happened"], write.decided.map((entry) => [entry.summary.code, nameCell(entry.summary.text)]));
+  table("Renamed or moved", ["From", "To"], write.relocated.map((entry) => [nameCell(entry.from), nameCell(entry.to)]));
+  table("Moved to trash", ["Path"], write.trashed.map((path2) => [nameCell(path2)]));
+  table("Left out", ["Path", "Rules"], [...write.leftOut.map((entry) => [nameCell(entry.path), cell(entry.rules.join(", "))]), ...write.leftOutAtWrite.map((entry) => [nameCell(entry.path), cell(entry.rule)])]);
   lines3.push(...renderFormatProblems(result));
-  table("CI fixes not written", ["Path", "Hooks on the fixing commit", "Rules"], write.leftOut.filter((entry) => entry.hooks?.length).map((entry) => [entry.path, entry.hooks.join(", "), entry.rules.join(", ")]));
+  table("CI fixes not written", ["Path", "Hooks on the fixing commit", "Rules"], write.leftOut.filter((entry) => entry.hooks?.length).map((entry) => [nameCell(entry.path), cell(entry.hooks.join(", ")), cell(entry.rules.join(", "))]));
   return lines3.join("\n") + renderCapacity(write.capacity ?? []);
 }
 function count3(n, noun) {
@@ -41742,7 +41780,7 @@ function faultFacts(outcome2, stop, failed2, written) {
     writesAfterLimit: outcome2.writesAfterStop ?? 0,
     failedWriteRecorded: failed2.some((entry) => recorded.has(entry.path)),
     endpointLimitHeadersPresent: endpointHeaders.length > 0 && endpointHeaders.every((name) => outcome2.summary.includes(`| ${cell(name)} |`)),
-    rejectedDocumentNamed: rejected.length > 0 && rejected.every((entry) => outcome2.summary.includes(cell(entry.path)))
+    rejectedDocumentNamed: rejected.length > 0 && rejected.every((entry) => outcome2.summary.includes(`| ${nameCell(entry.path)} |`))
   };
 }
 function toConfirmedReport(result) {

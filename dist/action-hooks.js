@@ -30169,9 +30169,19 @@ function isMarkdownPath(path) {
 }
 
 // src/sync/security.ts
+var unsetPathspecModes = {
+  GIT_LITERAL_PATHSPECS: void 0,
+  GIT_GLOB_PATHSPECS: void 0,
+  GIT_NOGLOB_PATHSPECS: void 0,
+  GIT_ICASE_PATHSPECS: void 0
+};
 function runHooks(dir, args, env) {
   return new Promise((resolve) => {
-    const child = spawn3("pre-commit", args, { cwd: dir, env: { ...env, PRE_COMMIT_COLOR: "never", GIT_TERMINAL_PROMPT: "0" }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn3("pre-commit", args, {
+      cwd: dir,
+      env: { ...env, ...unsetPathspecModes, GIT_LITERAL_PATHSPECS: "1", PRE_COMMIT_COLOR: "never", GIT_TERMINAL_PROMPT: "0" },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
     let output = "";
     const collect = (chunk) => {
       if (output.length < 2e6) output += chunk.toString("utf8");
@@ -30276,6 +30286,17 @@ async function throughLink(dir, path) {
   }
   return false;
 }
+async function indexMatches(scratch, expected) {
+  if (expected.size === 0) return true;
+  const { stdout } = await scratch.run(["--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...expected.keys()]);
+  const entries = stdout.toString("utf8").split("\0");
+  entries.pop();
+  return entries.length === expected.size && entries.every((entry) => {
+    const tab = entry.indexOf("	");
+    const oid = /^100(?:644|755) ([0-9a-f]+) 0$/.exec(entry.slice(0, tab))?.[1];
+    return oid !== void 0 && expected.get(entry.slice(tab + 1)) === oid;
+  });
+}
 async function reproduceTree(git, tracked, entries, scratch, dir) {
   for (const entry of entries) checkRepoPath(entry.path);
   const files = entries.filter((entry) => entry.type === "blob" && ["100644", "100755"].includes(entry.mode));
@@ -30342,20 +30363,24 @@ async function securityGate(git, tracked, options = {}) {
           const entries = await listTree(git, tracked);
           checkScratchBudget(entries, budget);
           dir = await mkdtemp(join3(tmpdir2(), "capture-security-"));
-          scratch = new Git(dir);
+          scratch = new Git(dir, unsetPathspecModes);
           await scratch.run(["init", "--quiet", `--object-format=${await git.text(["rev-parse", "--show-object-format"])}`]);
           ({ tree: baseline, linkedSupport } = await reproduceTree(git, tracked, entries, scratch, dir));
         }
         await scratch.run(["read-tree", "--reset", "-u", baseline]);
         await scratch.run(["clean", "-fdx", "--quiet"]);
         const written = /* @__PURE__ */ new Set();
+        const expected = /* @__PURE__ */ new Map();
+        const objectFormat = await scratch.objectFormat();
         for (const [path, content] of files) {
           checkRepoPath(path);
           if (batch && (path.startsWith(":") || /[*?\[]/.test(path))) return [{ hook: SECURITY_ALIAS, line: 1 }];
           if (path === PRE_COMMIT_CONFIG || path.startsWith("-")) return [{ hook: SECURITY_ALIAS, line: 1 }];
           if (await throughLink(dir, path)) return [{ hook: SECURITY_ALIAS, line: 1 }];
           await mkdir2(dirname(join3(dir, path)), { recursive: true });
-          await writeFile2(join3(dir, path), contentBytes(content));
+          const bytes = contentBytes(content);
+          await writeFile2(join3(dir, path), bytes);
+          expected.set(path, createHash2(objectFormat).update(`blob ${bytes.length}\0`).update(bytes).digest("hex"));
           if (batch) {
             const { dev, ino } = await lstat2(join3(dir, path), { bigint: true });
             const identity = `${dev}:${ino}`;
@@ -30364,10 +30389,11 @@ async function securityGate(git, tracked, options = {}) {
           }
         }
         if (!await onlyDocumentsChanged(scratch, dir, files, linkedSupport)) return [{ hook: SECURITY_ALIAS, line: 1 }];
-        await scratch.run(["add", "--force", "--", ...files.keys()]);
+        if (expected.size > 0) await scratch.run(["--literal-pathspecs", "add", "--force", "--", ...expected.keys()]);
         const findings = [];
         let ran = false;
         for (const stage of ["pre-commit", "pre-push"]) {
+          if (!await indexMatches(scratch, expected)) return [...findings, { hook: SECURITY_ALIAS, line: 1 }];
           const result = await runHooks(dir, ["run", SECURITY_ALIAS, "--hook-stage", stage, "--files", ...files.keys()], env);
           if (result.code !== 0 && result.output.trim() === `No hook with id \`security\` in stage \`${stage}\``) continue;
           ran = true;
