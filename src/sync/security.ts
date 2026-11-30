@@ -28,10 +28,21 @@ interface ScratchSecurityGate extends SecurityGate {
   passesBatch?(files: ReadonlyMap<string, FileContent>): Promise<boolean>;
 }
 
+const unsetPathspecModes = {
+  GIT_LITERAL_PATHSPECS: undefined,
+  GIT_GLOB_PATHSPECS: undefined,
+  GIT_NOGLOB_PATHSPECS: undefined,
+  GIT_ICASE_PATHSPECS: undefined,
+};
+
 /** Neither errors nor returned findings contain raw hook output. */
 function runHooks(dir: string, args: string[], env: Record<string, string | undefined>): Promise<{ code: number; output: string }> {
   return new Promise((resolve) => {
-    const child = spawn('pre-commit', args, { cwd: dir, env: { ...env, PRE_COMMIT_COLOR: 'never', GIT_TERMINAL_PROMPT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('pre-commit', args, {
+      cwd: dir,
+      env: { ...env, ...unsetPathspecModes, GIT_LITERAL_PATHSPECS: '1', PRE_COMMIT_COLOR: 'never', GIT_TERMINAL_PROMPT: '0' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let output = '';
     const collect = (chunk: Buffer) => { if (output.length < 2_000_000) output += chunk.toString('utf8'); };
     child.stdout.on('data', collect);
@@ -193,6 +204,19 @@ async function throughLink(dir: string, path: string): Promise<boolean> {
   return false;
 }
 
+/** Match each candidate to the stage-zero blob at its exact repository path. */
+async function indexMatches(scratch: Git, expected: ReadonlyMap<string, Oid>): Promise<boolean> {
+  if (expected.size === 0) return true;
+  const { stdout } = await scratch.run(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...expected.keys()]);
+  const entries = stdout.toString('utf8').split('\0');
+  entries.pop(); // The NUL after the last entry.
+  return entries.length === expected.size && entries.every((entry) => {
+    const tab = entry.indexOf('\t');
+    const oid = /^100(?:644|755) ([0-9a-f]+) 0$/.exec(entry.slice(0, tab))?.[1];
+    return oid !== undefined && expected.get(entry.slice(tab + 1)) === oid;
+  });
+}
+
 /**
  * Writes the tracked tree into the scratch repository, ignored files and symbolic links included, so the hooks see
  * the tree that is merged. Returns the scratch index's tree, and the paths that tracked symbolic links of support
@@ -276,7 +300,7 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
           const entries = await listTree(git, tracked);
           checkScratchBudget(entries, budget);
           dir = await mkdtemp(join(tmpdir(), 'capture-security-'));
-          scratch = new Git(dir);
+          scratch = new Git(dir, unsetPathspecModes);
           // The same object format, so the same tree has the same id in both repositories.
           await scratch.run(['init', '--quiet', `--object-format=${await git.text(['rev-parse', '--show-object-format'])}`]);
           ({ tree: baseline, linkedSupport } = await reproduceTree(git, tracked, entries, scratch, dir));
@@ -285,9 +309,11 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
         await scratch.run(['read-tree', '--reset', '-u', baseline]);
         await scratch.run(['clean', '-fdx', '--quiet']);
         const written = new Set<string>();
+        const expected = new Map<string, Oid>();
+        const objectFormat = await scratch.objectFormat();
         for (const [path, content] of files) {
           checkRepoPath(path);
-          // Git's pathspecs can match another set's file, even after the option delimiter.
+          // A hook can interpret its file arguments as pathspecs. Keep such names out of shared batches.
           if (batch && (path.startsWith(':') || /[*?\[]/.test(path))) return [{ hook: SECURITY_ALIAS, line: 1 }];
           // pre-commit and its hooks would read a path that starts with `-` as an option, such as `--config`.
           if (path === PRE_COMMIT_CONFIG || path.startsWith('-')) return [{ hook: SECURITY_ALIAS, line: 1 }];
@@ -295,7 +321,9 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
           // skip: a candidate at a link's path, or below one, is never checked, so it is refused.
           if (await throughLink(dir, path)) return [{ hook: SECURITY_ALIAS, line: 1 }];
           await mkdir(dirname(join(dir, path)), { recursive: true });
-          await writeFile(join(dir, path), contentBytes(content));
+          const bytes = contentBytes(content);
+          await writeFile(join(dir, path), bytes);
+          expected.set(path, createHash(objectFormat).update(`blob ${bytes.length}\0`).update(bytes).digest('hex'));
           if (batch) {
             // Distinct Git paths can address the same file on the scratch filesystem.
             const { dev, ino } = await lstat(join(dir, path), { bigint: true });
@@ -310,10 +338,11 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
         // documents may change, and an asset kept in LFS by the bytes its pointer names.
         if (!await onlyDocumentsChanged(scratch, dir, files, linkedSupport)) return [{ hook: SECURITY_ALIAS, line: 1 }];
         // Index-inspecting hooks see the candidate too. This repository has no remote.
-        await scratch.run(['add', '--force', '--', ...files.keys()]);
+        if (expected.size > 0) await scratch.run(['--literal-pathspecs', 'add', '--force', '--', ...expected.keys()]);
         const findings: SecurityFinding[] = [];
         let ran = false;
         for (const stage of ['pre-commit', 'pre-push']) {
+          if (!await indexMatches(scratch, expected)) return [...findings, { hook: SECURITY_ALIAS, line: 1 }];
           const result = await runHooks(dir, ['run', SECURITY_ALIAS, '--hook-stage', stage, '--files', ...files.keys()], env);
           if (result.code !== 0 && result.output.trim() === `No hook with id \`security\` in stage \`${stage}\``) continue;
           ran = true;

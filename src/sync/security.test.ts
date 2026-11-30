@@ -20,6 +20,28 @@ const FILE_HOOK = `repos:
         stages: [pre-commit, pre-push]
 `;
 
+const INDEX_CONFIG = `repos:
+  - repo: local
+    hooks:
+      - id: index-check
+        alias: security
+        name: Index check
+        entry: node index-check.mjs
+        language: system
+        stages: [pre-commit]
+`;
+const INDEX_HOOK = `import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+for (const file of process.argv.slice(2)) {
+  const listed = execFileSync('git', ['ls-files', '-z', '--', file], { encoding: 'utf8' });
+  const staged = execFileSync('git', ['cat-file', 'blob', ':0:' + file]);
+  if (listed !== file + '\\0' || !staged.equals(readFileSync(file)) || staged.includes(['private', 'canary'].join('-'))) {
+    console.log(file + ':2: rejected');
+    process.exitCode = 1;
+  }
+}
+`;
+
 async function checkFileHookSets(sets: ReadonlyMap<string, string>[], extra: Record<string, string> = {}) {
   const fixture = await createFixture();
   try {
@@ -107,14 +129,15 @@ if (existsSync('docs/first.md') && !existsSync('docs/second.md')) process.exitCo
   assert.ok(runs.every((run) => !run.includes('docs/first.md') || !run.includes('docs/second.md')));
 });
 
-it('does not let another set satisfy a candidate interpreted as a Git pathspec', async () => {
+it('checks staged candidates using their literal names', async () => {
   const { result, findings, runs } = await checkFileHookSets([
     new Map([[':(literal)docs/second.md', 'Safe.\n']]),
-    new Map([['docs/second.md', 'Safe.\n']]),
-  ]);
-  assert.deepEqual(result, { sets: 2, rejected: 1, unanswered: 0 });
-  assert.deepEqual(findings, [[{ hook: 'security', line: 1 }], []]);
-  assert.equal(runs.length, 2);
+    new Map([['docs/second.md', 'Different text.\n']]),
+    new Map([['docs/*.md', 'An asterisk in the name.\n'], ['docs/?.md', 'A question mark in the name.\n']]),
+  ], { '.pre-commit-config.yaml': INDEX_CONFIG, 'index-check.mjs': INDEX_HOOK });
+  assert.deepEqual(result, { sets: 3, rejected: 0, unanswered: 0 });
+  assert.deepEqual(findings, [[], [], []]);
+  assert.ok(runs.some((run) => run.endsWith(' --files :(literal)docs/second.md')));
 });
 
 it('runs security aliases at both stages and returns no hook output or matched value', async () => {
@@ -164,21 +187,14 @@ it('allows single-stage aliases and scans ignored candidates through the index',
   try {
     await fixture.seed({
       '.gitignore': 'private/\n',
-      '.pre-commit-config.yaml': `repos:
-  - repo: local
-    hooks:
-      - id: index-check
-        alias: security
-        name: Index check
-        entry: node index-check.mjs
-        language: system
-        stages: [pre-commit]
-`,
-      'index-check.mjs': `import {execFileSync} from 'node:child_process'; for(const file of process.argv.slice(2)) {const text=execFileSync('git',['show',':'+file],{encoding:'utf8'}); if(text.includes(['private','canary'].join('-'))) {console.log(file+':2: rejected'); process.exitCode=1;}}`,
+      '.pre-commit-config.yaml': INDEX_CONFIG,
+      'index-check.mjs': INDEX_HOOK,
     });
     const git = await fixture.clone('staged');
     gate = await securityGate(git, await git.text(['rev-parse', 'origin/main']));
     assert.deepEqual(await gate.check(new Map([['docs/safe.md', 'Safe.\n']])), []);
+    assert.deepEqual(await gate.check(new Map([[':(literal)docs/second.md', 'Safe.\n']])), []);
+    assert.deepEqual(await gate.check(new Map([['docs/*.md', 'Asterisk.\n'], ['docs/?.md', 'Question mark.\n']])), []);
     assert.deepEqual(await gate.check(new Map([['private/plan.md', 'private-canary\n']])), [{hook: 'index-check', line: 2}]);
   } finally { await gate?.close?.(); await fixture.cleanup(); }
 });

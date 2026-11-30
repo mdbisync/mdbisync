@@ -201,8 +201,10 @@ The mdbisync steps also take the token step's output `app-slug`: the sync's
 commits name the App's bot account as author and committer, read from
 GitHub by that slug, so GitHub shows them as the App's.
 Without `security-step` (as from the command line), the hooks run in a
-child process of the mdbisync step whose environment holds only `PATH`,
-`HOME` and `LANG`.
+child process of the mdbisync step with `PATH`, `HOME`, `LANG` and
+mdbisync's hook settings. In both modes, mdbisync sets
+`GIT_LITERAL_PATHSPECS=1` so Git commands in security hooks use the
+candidate names as written.
 The action revokes the run's Linear token when it ends, and its post step
 revokes it again after a failed or cancelled run. A repository needs the
 variables `MDBISYNC_APP_CLIENT_ID` and `MDBISYNC_LINEAR_CLIENT_ID` and the
