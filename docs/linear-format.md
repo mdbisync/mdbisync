@@ -787,9 +787,10 @@ Two or more files map to one document title. Their paths differ only in
 letter case or Unicode normalization, and Linear cannot tell them apart.
 Every such file is reported. Each finding names up to three of the other
 files and counts the rest (`and 5 more`). The rule compares only the files a run is given: a commit hook
-sees the staged files, so a new file that collides with one already
-committed is reported by `pre-commit run --all-files` (as the CI example
-runs it), not at commit time.
+sees the staged files and the CI example checks the pull request's files, so
+a new file that collides with one already committed is reported by
+`pre-commit run --all-files` and by the sync, not at commit time or in a pull
+request's CI run.
 
 ```text
 guides/Install.md
@@ -1400,9 +1401,21 @@ never passes.
 
 Copy [examples/pre-commit.yml](../examples/pre-commit.yml) to
 `.github/workflows/pre-commit.yml` in the synchronized repository. On every
-pull request it runs the whole pre-commit configuration, commits the fixes
-to the pull request branch and runs the checks again, so the branch reaches
-`main` in Linear's form. Details:
+pull request it runs the whole pre-commit configuration on the files the
+pull request changes, commits the fixes to the pull request branch and runs
+the checks again on those files, so the branch reaches `main` in Linear's
+form. Details:
+
+- The files are those changed between the pull request's base and its head
+  (`pre-commit run --from-ref <base> --to-ref HEAD`). A run started by hand
+  on another branch compares it with the `base` commit given, or else with
+  the default branch. Every file is checked (`--all-files`) when the branch
+  changes `.pre-commit-config.yaml`, on a run started by hand on the default
+  branch, and for a fork whose history lacks the base.
+- Files the pull request does not change are left to the sync, which lints
+  every mapped file before it writes to Linear. A finding in such a file
+  caused by another file (an image the pull request deletes, a new title
+  that collides with an existing one) shows up there, after the merge.
 
 - The hooks are the pull request's own code, so they run in the
   `pre-commit hooks` job, which can only read the repository and holds no
@@ -1418,8 +1431,9 @@ to the pull request branch and runs the checks again, so the branch reaches
   prints a ready-to-apply patch.
 - The jobs use the exact head of the pull request; if the branch moves
   before the push, the push fails without overwriting the newer commits.
-- It dispatches this workflow again on the fixing commit, so all three
-  checks come from real jobs on that head. It creates no check runs itself.
+- It dispatches this workflow again on the fixing commit, with the pull
+  request's base as its `base` input, so all three checks come from real
+  jobs on that head and check the same files. It creates no check runs itself.
   Dispatch runs only verify the fixed head: if hooks change it again, the
   run fails with a patch instead of pushing or dispatching again. A pull
   request without fixes shows `pre-commit fixes` as skipped.

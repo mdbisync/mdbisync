@@ -52,13 +52,13 @@ for (const file of process.argv.slice(2)) writeFileSync(file, readFileSync(file,
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
   };
-  run('Run all hooks and collect fixes');
+  run('Run the hooks and collect fixes');
   run('Commit fixes or show the fork patch');
   const trailers = await git.text(['show', '-s', '--format=%(trailers:key=Pre-commit-fix,valueonly)', 'HEAD']);
   assert.deepEqual(trailers.trim().split('\n'), ['aligned-table', 'stable-fix'], await readFile(join(temp, 'pre-commit.log'), 'utf8'));
   assert.equal(await readFile(join(git.dir, 'stable.md'), 'utf8'), '# Ready\n');
   assert.match(await readFile(join(git.dir, 'unstable.md'), 'utf8'), /\| :-- \|/);
-  run('Check the fixed tree in the same job');
+  run('Check the fixed files in the same job');
   assert.equal(await git.text(['status', '--porcelain']), '');
 
   // The publish job checks out the pull request's head on a fresh runner and applies the handed-over fix there.
@@ -89,7 +89,7 @@ for (const file of process.argv.slice(2)) writeFileSync(file, readFileSync(file,
   await writeFile(join(bin, 'python3'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   env.REAL_PRE_COMMIT = installed.stdout.trim();
   await writeFile(join(git.dir, 'stable.md'), '# Draft revised\n');
-  run('Run all hooks and collect fixes');
+  run('Run the hooks and collect fixes');
   env.PATH = `${bin}${delimiter}${env.PATH}`;
   run('Commit fixes or show the fork patch');
   assert.equal(await readFile(join(git.dir, 'stable.md'), 'utf8'), '# Ready revised\n');

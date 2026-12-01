@@ -116,7 +116,7 @@ try {
   const workflow = parse(await readFile(join(root, 'examples/pre-commit.yml'), 'utf8'));
   const steps = Object.values(workflow.jobs as Record<string, { steps: { name?: string; run?: string }[] }>).flatMap((job) => job.steps);
   const script = (name: string) => steps.find((step) => step.name === name)!.run!;
-  const collect = script('Run all hooks and collect fixes');
+  const collect = script('Run the hooks and collect fixes');
   const commit = script('Commit fixes or show the fork patch');
   const apply = script('Apply the checked fix');
   const push = script('Push fixes');
@@ -126,7 +126,7 @@ try {
     run(scratch, 'bash', ['-e', '-o', 'pipefail', '-c', apply], vars);
     return run(scratch, 'bash', ['-e', '-o', 'pipefail', '-c', push], vars, expected);
   };
-  const check = script('Check the fixed tree in the same job');
+  const check = script('Check the fixed files in the same job');
   const remote = join(temporary, 'remote.git');
   run(temporary, 'git', ['init', '--bare', remote]);
   git(scratch, 'remote', 'add', 'origin', remote);
