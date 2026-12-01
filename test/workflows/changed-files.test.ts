@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -100,6 +101,8 @@ describe('pre-commit template: the hooks check the branch\'s changed files', () 
     await mkdir(temp);
     const seen = join(temp, 'seen');
     const output = join(temp, 'output');
+    // The runner creates the step's output file before the step runs.
+    await writeFile(output, '');
     const vars = { RUNNER_TEMP: temp, GITHUB_OUTPUT: output, SEEN_FILE: seen, SAME_REPOSITORY: 'true' };
     return {
       work,
@@ -109,7 +112,7 @@ describe('pre-commit template: the hooks check the branch\'s changed files', () 
       choose(event: { BASE_SHA?: string; REF_NAME?: string }) {
         const result = this.chooseRaw(event);
         assert.equal(result.status, 0, result.stdout + result.stderr);
-        return /^from=(.*)$/m.exec(spawnSync('cat', [output], { encoding: 'utf8' }).stdout)?.[1] ?? '';
+        return /^from=(.*)$/m.exec(readFileSync(output, 'utf8'))?.[1] ?? '';
       },
       async step(step: string, from: string) {
         await writeFile(seen, '');
