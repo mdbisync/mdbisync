@@ -108,6 +108,13 @@ function email(line: string): string | undefined {
   return open < 0 || close < 0 ? undefined : line.slice(open + 1, close);
 }
 
+/** The line without the white space at its end, scanned from the end so a long run inside costs no rescans. */
+function trimEnd(line: string): string {
+  let end = line.length;
+  while (end > 0 && ' \t\n\r'.includes(line[end - 1]!)) end--;
+  return line.slice(0, end);
+}
+
 /**
  * Git's subject (`%s`): after any blank lines, the lines up to the next
  * blank line, each without its trailing white space, joined by spaces.
@@ -116,7 +123,7 @@ function subject(message: string): string {
   const lines = message.split('\n');
   // A message that ends in a newline has an empty last part, which git does not read as a line.
   if (lines.at(-1) === '') lines.pop();
-  const trimmed = lines.map((line) => line.replace(/[ \t\n\r]+$/, ''));
+  const trimmed = lines.map(trimEnd);
   let first = 0;
   while (first < trimmed.length && trimmed[first] === '') first++;
   const taken: string[] = [];

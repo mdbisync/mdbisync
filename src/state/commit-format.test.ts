@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { ancestorWithin, showCommit } from './commit-format.ts';
 import { Git } from './git.ts';
+import { runScaleScript } from '../scale-test-helpers.ts';
 
 const IDENTITY = { GIT_AUTHOR_NAME: 'Author Name', GIT_AUTHOR_EMAIL: 'author@example.invalid', GIT_COMMITTER_NAME: 'C', GIT_COMMITTER_EMAIL: 'c@example.invalid' };
 
@@ -92,6 +93,46 @@ describe('Commit fields read from the commit object', () => {
     } finally {
       await rm(source, { recursive: true, force: true });
       await rm(shallow, { recursive: true, force: true });
+    }
+  });
+
+  // Each line of the message lost its trailing white space through a pattern
+  // not anchored at its start, which rescanned a long run inside the line
+  // from every character of the run.
+  it('read the subject of a line holding a long run of white space in about the time git takes', { timeout: 160_000 }, () => {
+    const timings = runScaleScript<Array<{ ms: number; gitMs: number; same: boolean }>>({
+      fs: new URL('node:fs/promises'),
+      os: new URL('node:os'),
+      path: new URL('node:path'),
+      format: new URL('./commit-format.ts', import.meta.url),
+      git: new URL('./git.ts', import.meta.url),
+    }, `
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'commit-format-'));
+      const timings = [];
+      try {
+        // Without the machine's configuration, which could make git print the subject itself.
+        const repo = new git.Git(dir, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+        await repo.run(['init', '--quiet', '--bare']);
+        if (!await repo.plainMessages() || await repo.rewritesHistory()) throw new Error('the subject would come from git');
+        const tree = await repo.text(['mktree'], { input: '' });
+        const env = ${JSON.stringify(IDENTITY)};
+        for (const run of [' ', '\\t', ' \\r']) {
+          const commit = await repo.text(['commit-tree', tree, '-F', '-'], { input: 'a' + run.repeat(250000 / run.length) + 'b\\n', env });
+          let start = performance.now();
+          const ours = await format.showCommit(repo, '%s', commit);
+          const ms = performance.now() - start;
+          start = performance.now();
+          const theirs = await repo.text(['show', '-s', '--format=%s', commit]);
+          timings.push({ ms, gitMs: performance.now() - start, same: ours === theirs });
+        }
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+      console.log(JSON.stringify(timings));
+    `, 150_000);
+    for (const { ms, gitMs, same } of timings) {
+      assert.ok(same, 'the subject differs from what git shows');
+      assert.ok(ms < 4 * gitMs + 1_000, `subject ${Math.round(ms)} ms, git ${Math.round(gitMs)} ms`);
     }
   });
 });

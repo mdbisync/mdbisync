@@ -30,7 +30,10 @@ export function titlePath(title: string): string {
   return title.normalize('NFC').split('/').map((part) => {
     let safe = part.replace(/[%\\\u0000-\u001f\u007f:*?"<>|]/g, (char) => char === '*' ? '%2A' : encodeURIComponent(char));
     if (safe === '' || safe === '.' || safe === '..' || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe)) safe = escapeFirst(safe);
-    safe = safe.replace(/[. ]+$/, (suffix) => [...suffix].map((char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`).join(''));
+    // Trailing dots and spaces, found from the end so a long run inside the name costs no rescans.
+    let end = safe.length;
+    while (end > 0 && (safe[end - 1] === '.' || safe[end - 1] === ' ')) end--;
+    safe = safe.slice(0, end) + [...safe.slice(end)].map((char) => char === '.' ? '%2E' : '%20').join('');
     // Checked after the trailing dots and spaces are encoded, so `.git.` keeps its earlier name `.git%2E`.
     if (isGitDirectoryName(safe) || safe.toLowerCase() === '.github') safe = escapeFirst(safe);
     return shorten(safe, part);
