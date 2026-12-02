@@ -635,7 +635,7 @@ describe('file links in a document', () => {
     for (const [url, target] of [['my%20file.png', 'my file.png'], ['report%09draft.png', 'report\tdraft.png'], ['c.png#a b', 'c.png'], ['c.png?a%20', 'c.png'], ['a%3Ab.png', 'a:b.png'], ['https%3A//h/x/../../c.png', 'https:/c.png']] as Array<[string, string]>) {
       assert.equal(resolveTarget('b.md', url), target, JSON.stringify(url));
     }
-    for (const url of [' https://h/x/../../c.png', '\thttps://h/x/../../c.png', 'ht\ntps://h/../c.png', '\u0001https://h/x/../../c.png', ' /c.png', ' #c', '%20https://h/x/../../c.png', '%09https://h/x/../../c.png', 'ht%0Atps://h/x/../../c.png', '%01https://h/x/../../c.png']) {
+    for (const url of [' https://h/x/../../c.png', '\thttps://h/x/../../c.png', 'ht\ntps://h/../c.png', '\u0001https://h/x/../../c.png', ' /c.png', ' #c', '%20https://h/x/../../c.png', '%09https://h/x/../../c.png', 'ht%0Atps://h/x/../../c.png', '%01https://h/x/../../c.png', ' \u0001 ', 'https://h/x/../../c.png \u0001', '\u0000 https://h/x/../../c.png\u001f ']) {
       assert.equal(resolveTarget('b.md', url), null, JSON.stringify(url));
     }
   });

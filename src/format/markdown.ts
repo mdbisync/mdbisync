@@ -1563,10 +1563,15 @@ export function decodedDestinationPath(url: string): string {
 
 /**
  * `value` as the URL parser reads it: without leading and trailing spaces and controls, and without tabs and
- * newlines anywhere. So ` https://host/../file` is a URL to the parser, though a path as written.
+ * newlines anywhere. So ` https://host/../file` is a URL to the parser, though a path as written. The ends are
+ * scanned by character, so a long run of spaces inside the value costs no rescans.
  */
 function urlParserReading(value: string): string {
-  return value.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '').replace(/[\t\n\r]/g, '');
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 0x20) start++;
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) end--;
+  return value.slice(start, end).replace(/[\t\n\r]/g, '');
 }
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;

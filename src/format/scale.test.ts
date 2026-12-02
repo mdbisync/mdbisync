@@ -72,6 +72,22 @@ describe('image labels', () => {
   });
 });
 
+describe('image destinations', () => {
+  // The URL parser's reading trimmed spaces and controls at the end with an
+  // unanchored pattern, so a long run of spaces inside a destination, as
+  // written or percent-encoded, cost a rescan from every space.
+  it('lint an image whose destination holds spaces to the content limit in about the time of a parse', { timeout: 160_000 }, () => {
+    const timing = timed(`'![a](<x' + fill(' ', 'y>)\\n')`, `if (lint.lintText('a.md', text).length !== 0) throw new Error('unexpected findings')`);
+    assert.ok(timing.ms < 2 * timing.parseMs + 2_000, report(timing));
+  });
+
+  it('lint an image whose destination holds encoded spaces to the content limit in about the time of a parse', { timeout: 160_000 }, () => {
+    // Before the fix this took about 100 parses, so the bound leaves less room than the others.
+    const timing = timed(`'![a](x' + fill('%20', 'y)\\n')`, `if (lint.lintText('a.md', text).length !== 0) throw new Error('unexpected findings')`);
+    assert.ok(timing.ms < 2 * timing.parseMs + 500, report(timing));
+  });
+});
+
 describe('code spans', () => {
   it('fix a paragraph of 5,000 code spans whose fences shrink in a few times a parse', { timeout: 160_000 }, () => {
     // Every block is searched for a backtick outside text and code, by a walk
