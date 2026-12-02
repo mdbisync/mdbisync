@@ -1,6 +1,6 @@
 {
-  "version": "v1.0.3",
-  "source": "98373f626235103cef95c16e84818b1d717b8e00",
+  "version": "v1.0.4-rc.1",
+  "source": "b0916e0d5c6c4138150b5785098c4f508abbe99c",
   "files": {
     "action.yml": "df94772623ef2cac885a00ca6d7a9715308e9bfe86f40effd5ccb12341c7bd2b",
     ".pre-commit-hooks.yaml": "b8074bae4e5931ac359a261b69d469a86a80726d8b54609441bd1562ef96a12a",
@@ -11,9 +11,9 @@
     "dist/action-main.js.LEGAL.txt": "da2a4ed932064e8eace052f31df1c34d8222a9241a38f8cbb97536a04a9936d9",
     "dist/action-post.js.LEGAL.txt": "da2a4ed932064e8eace052f31df1c34d8222a9241a38f8cbb97536a04a9936d9",
     "dist/action-hooks.js": "76c87082683655eef6d10857efcfebf395e8314254ef4701fe5e842e491b2772",
-    "dist/action-main.js": "fae6b4a35e8e1372ed01e6955bda5212ad21f90fdbe73a7ea2493ad2e3cb6984",
+    "dist/action-main.js": "bf41906d5aa5d73e1711b3661737fcdfe9646913aa83848470889422ed57c977",
     "dist/action-post.js": "54db9aa7a5c1853637f4315de31e418114f85e5804bbb047344441031fa7bbd7",
-    "dist/cli.js": "7afebc5a4ffeaf101cbd242cc78563d55dae0f70e54c4b4684d8c7c7d2e1b163",
-    "package.json": "2fa8fdece21c5283af5c8b2ae49a3cbc1e504d8f16c616c2c7e44e118d78a5ba"
+    "dist/cli.js": "73eb40a9baa4f7e7635305ae2f00ada3de974d8fd492de2a289d8838aaa144e3",
+    "package.json": "747048c772630fecd9cdaa0d948005b22a93ac86e8373ad2777f5ec4a482cc39"
   }
 }

@@ -31654,7 +31654,7 @@ function sameFile(a, b) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION2 = true ? "1.0.3" : packageJson.version;
+var VERSION2 = true ? "1.0.4-rc.1" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -41988,7 +41988,7 @@ jobs:
       # it ends, and again in its post step after a failed or cancelled run.
       - name: Stage Linear's documents
         id: stage
-        uses: mdbisync/mdbisync@14fe5d316319a44156334a8cc228bda23a7a57fa # v1.0.2
+        uses: mdbisync/mdbisync@7787172e919dc56e80d3da459100e9d94edbdd9d # v1.0.3
         with:
           operation: initial-sync
           security-step: stage
@@ -42015,7 +42015,7 @@ jobs:
       # what the hooks saw; a document they have not seen (the hooks step did
       # not run) keeps the tracked branch's version and is listed as left out.
       - name: Initial sync
-        uses: mdbisync/mdbisync@14fe5d316319a44156334a8cc228bda23a7a57fa # v1.0.2
+        uses: mdbisync/mdbisync@7787172e919dc56e80d3da459100e9d94edbdd9d # v1.0.3
         with:
           operation: initial-sync
           security-step: apply
@@ -42189,7 +42189,7 @@ jobs:
       # ends, and again in its post step after a failed or cancelled run.
       - name: Stage Linear's changes
         id: stage
-        uses: mdbisync/mdbisync@14fe5d316319a44156334a8cc228bda23a7a57fa # v1.0.2
+        uses: mdbisync/mdbisync@7787172e919dc56e80d3da459100e9d94edbdd9d # v1.0.3
         with:
           operation: sync
           security-step: stage
@@ -42214,7 +42214,7 @@ jobs:
       # so it pushes what the hooks saw; a later change in Linear waits for
       # the next run.
       - name: Sync
-        uses: mdbisync/mdbisync@14fe5d316319a44156334a8cc228bda23a7a57fa # v1.0.2
+        uses: mdbisync/mdbisync@7787172e919dc56e80d3da459100e9d94edbdd9d # v1.0.3
         with:
           operation: sync
           security-step: apply
@@ -42231,6 +42231,10 @@ name: Pre-commit
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      base:
+        description: Check the files changed since this commit; empty compares with the default branch
+        required: false
 
 permissions:
   contents: read
@@ -42258,6 +42262,7 @@ jobs:
           repository: \${{ github.event.pull_request.head.repo.full_name || github.repository }}
           ref: \${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0 # The branch's changes are found against its base's history.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -42338,13 +42343,49 @@ jobs:
             ln -s "$environment/bin/pre-commit" "$environment/commands/pre-commit"
             echo "$environment/commands" >> "$GITHUB_PATH"
           fi
-      - name: Run all hooks and collect fixes
+      - name: Choose the files to check
+        id: files
+        env:
+          BASE_SHA: \${{ github.event.pull_request.base.sha || inputs.base }}
+          DEFAULT_BRANCH: \${{ github.event.repository.default_branch }}
+          REF_NAME: \${{ github.ref_name }}
+        shell: bash
+        run: |
+          # The hooks check the files the branch changed since it left its base.
+          # The sync lints every mapped file before it writes to Linear, so the
+          # rest of the repository needs no check here.
+          base=$BASE_SHA
+          if [[ -n "$base" && ! "$base" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+            echo '::error::The base must be a full commit SHA.'
+            exit 1
+          fi
+          if [[ -z "$base" ]]; then
+            if [[ "$REF_NAME" == "$DEFAULT_BRANCH" ]]; then
+              echo 'Checking every file of the default branch.'
+              exit 0
+            fi
+            base="refs/remotes/origin/$DEFAULT_BRANCH"
+          fi
+          if ! base=$(git rev-parse --verify --quiet "$base^{commit}") || ! git merge-base "$base" HEAD > /dev/null; then
+            echo 'Checking every file: this checkout lacks the base to compare with.'
+          elif ! git diff --quiet "$base...HEAD" -- .pre-commit-config.yaml; then
+            # New hooks or a new hook release can change what every file needs.
+            echo 'Checking every file: the branch changes .pre-commit-config.yaml.'
+          else
+            echo "Checking the files changed since $base."
+            echo "from=$base" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run the hooks and collect fixes
         id: hooks
+        env:
+          FROM_REF: \${{ steps.files.outputs.from }}
         shell: bash
         run: |
           # A formatter exits 1 when it edits a file. The final pass below
           # decides whether the configuration is now clean.
-          pre-commit run --all-files --show-diff-on-failure --color=never | tee "$RUNNER_TEMP/pre-commit.log" || true
+          files=(--all-files)
+          [[ -z "$FROM_REF" ]] || files=(--from-ref "$FROM_REF" --to-ref HEAD)
+          pre-commit run "\${files[@]}" --show-diff-on-failure --color=never | tee "$RUNNER_TEMP/pre-commit.log" || true
       - name: Commit fixes or show the fork patch
         id: fixes
         env:
@@ -42393,11 +42434,19 @@ jobs:
             cp "$RUNNER_TEMP/pre-commit-message" "$RUNNER_TEMP/pre-commit-fix/message"
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
-      - name: Check the fixed tree in the same job
+      - name: Check the fixed files in the same job
         id: checks
         if: \${{ !cancelled() && steps.hooks.outcome == 'success' }}
+        env:
+          FROM_REF: \${{ steps.files.outputs.from }}
+        shell: bash
         run: |
-          pre-commit run --all-files --show-diff-on-failure
+          # The first pass fails both for a fix and for a finding only a person
+          # can fix; only this pass tells them apart. The fixing commit touches
+          # only the files of the first pass, so the same range covers it.
+          files=(--all-files)
+          [[ -z "$FROM_REF" ]] || files=(--from-ref "$FROM_REF" --to-ref HEAD)
+          pre-commit run "\${files[@]}" --show-diff-on-failure
           git diff --exit-code
           git diff --cached --exit-code
       - name: Keep the fix for the publish job
@@ -42497,6 +42546,7 @@ jobs:
           HEAD_BRANCH: \${{ github.event.pull_request.head.ref || github.ref_name }}
           WORKFLOWS: \${{ vars.MDBISYNC_CI_WORKFLOWS }}
           WORKFLOW_REF: \${{ github.workflow_ref }}
+          BASE_SHA: \${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           own_workflow=\${WORKFLOW_REF#*/.github/workflows/}
@@ -42510,10 +42560,14 @@ jobs:
             fi
           done
           payload=$(node -e 'console.log(JSON.stringify({ref: process.env.HEAD_BRANCH}))')
+          # This workflow's run checks the same files as the pull request's run.
+          own_payload=$(node -e 'console.log(JSON.stringify({ref: process.env.HEAD_BRANCH, inputs: {base: process.env.BASE_SHA}}))')
           for workflow in "\${workflows[@]}"; do
+            data=$payload
+            [[ "$workflow" != "$own_workflow" ]] || data=$own_payload
             curl --fail-with-body --silent --show-error \\
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \\
-              "https://api.github.com/repos/$REPOSITORY/actions/workflows/$workflow/dispatches" --data "$payload"
+              "https://api.github.com/repos/$REPOSITORY/actions/workflows/$workflow/dispatches" --data "$data"
           done
 
   # The check to require: it passes only when the hooks passed and their fix,
@@ -42596,7 +42650,15 @@ var older_releases_default = {
   d1581273f02614f9fcfedb293f7483182e73ed4b: "v1.0.1",
   "1b965efaf3234aac93267ff7eaf6fc743795db43": "v1.0.2-rc.1",
   "57b71774fd1c763df7066542167f26fa1ba66ca3": "v1.0.2-rc.2",
-  b5d06be46da4b170e0c8a9d4896c427c441f50d9: "v1.0.2-rc.3"
+  b5d06be46da4b170e0c8a9d4896c427c441f50d9: "v1.0.2-rc.3",
+  "14fe5d316319a44156334a8cc228bda23a7a57fa": "v1.0.2",
+  "4a1fda4b4fb9adc4ca41b9f87c0d5d8c44ce7200": "v1.0.3-rc.1",
+  adb2ac0a33bb3648f72c56ba0cd2239a2a441512: "v1.0.3-rc.2",
+  c4ca96e8674bb48e74b8c5d0a59746bb1a31d4a7: "v1.0.3-rc.3",
+  "605517208b716ebcce03fddb10492d43a8624cd7": "v1.0.3-rc.4",
+  "21da9cf4b1b04f23a8366eb3217ca17882623ab1": "v1.0.3-rc.5",
+  "0079717f8dd643f53c7a8ecc9d11eaffa7cf34fe": "v1.0.3-rc.6",
+  e920315715c35f0c53d2ed6b734c7cc04bc69da9: "v1.0.3-rc.7"
 };
 
 // src/init/releases.ts
