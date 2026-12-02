@@ -21,6 +21,146 @@
       "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
       "reason": "Only in E2E harness npm for Node hooks, absent from releases. Bundled node-gyp uses fixed globs. Hook fixtures and outside inputs supply no patterns. Remove once npm bundles patched picomatch.",
       "review": "2027-02-16"
+    },
+    {
+      "advisory": "GHSA-25mm-r35j-6hgm",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-3wwj-8j6r-q339",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-4pf9-5fpx-xmr6",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-6wwr-g865-f46r",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-72fp-85cc-g945",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-7c32-79xj-j3jp",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. Remove once the pinned npm bundles tar 8.0.2 or newer.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-98v3-7xjr-fg83",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-9hmx-4f52-v64x",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-ffhw-4r4q-5cwv",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-gvrf-jx37-rjv5",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-hqgx-p3r3-2cfg",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-jmj2-9c5q-vw73",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-mhqm-9wj8-w7r4",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-mpg7-vg3p-wc3m",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-p96f-8xj2-g85p",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-ph3c-p786-j4rp",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm the end-to-end test harness installs to run Node-based hooks; not in the released action. npm 11.21.2 still bundles tar 7.5.22; remove once the pinned npm bundles tar 7.5.24 or newer.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-qv2w-fc3h-pm27",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-rgjp-p5j7-w36x",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-wpwg-r92p-fjjh",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-xm6h-2993-3ch9",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
     }
   ]
 }
