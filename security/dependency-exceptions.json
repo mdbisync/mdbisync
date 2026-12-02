@@ -9,11 +9,25 @@
       "review": "2027-02-16"
     },
     {
+      "advisory": "GHSA-qxr8-q827-836c",
+      "package": "glob",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm the end-to-end test harness installs to run Node-based hooks; not in the released action. npm 11.21.2 bundles glob 13.0.6; remove once the pinned npm bundles 14.0.6 or newer.",
+      "review": "2027-03-02"
+    },
+    {
       "advisory": "GHSA-g3hv-75wg-m249",
       "package": "minimatch",
       "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
       "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; mdbisync does not ship it. Remove once npm bundles minimatch 11.0.1 or newer.",
       "review": "2027-02-16"
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "package": "minimatch",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm the end-to-end test harness installs to run Node-based hooks; not in the released action. npm 11.21.2 bundles minimatch 10.2.5; remove once the pinned npm bundles 11.0.8 or newer.",
+      "review": "2027-03-02"
     },
     {
       "advisory": "GHSA-fc5q-39xc-vjpf",
