@@ -495,6 +495,7 @@ describe('sync: pull request suspension', () => {
 
   // The episodes in the sync's state are a ref anyone who may push can rewrite: naming a head there as the sync's own
   // push, rebuilt on the tracked branch so no earlier check is below it, does not end the suspended branch's history.
+  // The rebuilt head is not above the one the sync recorded its bases for either: the lane waits for a person.
   it('does not release a head someone else recorded as its own push on the suspended branch', async () => {
     const path = 'eng/notes/plan.md';
     await suspendOne(path);
@@ -514,15 +515,18 @@ describe('sync: pull request suspension', () => {
     const start = await rev('refs/heads/main');
     const checked = { MDBISYNC_MERGE_WITHOUT_CHECKS: 'false' };
     const waiting = await sync(checked);
-    assert.equal(waiting.result.exitCode, 0, waiting.result.stderr);
     assert.equal(waiting.report.pullRequest?.suspended?.released, undefined, 'released a head whose checks never ran');
+    assert.equal(waiting.report.pullRequest?.suspended?.code, 'suspended-bases-unknown');
     assert.equal(await rev('refs/heads/main'), start);
-    // The sync's own commit on top runs the checks again; its record holds from run to run, and once they pass it releases.
-    const again = await rev(SUSPENDED);
-    assert.equal(await h.fixture.remote.text(['show', '-s', '--format=%P%n%s', again]), `${forged}\nRun the checks again on suspended changes`);
-    checksOn(again, [...PASSED, status]);
+    assert.equal(await rev(SUSPENDED), forged);
+    // A person deletes the branch: the next run builds the lane again, and once its checks pass it releases.
+    await h.fixture.remote.run(['update-ref', '-d', SUSPENDED, forged]);
+    await sync(checked);
+    const rebuilt = await rev(SUSPENDED);
+    assert.notEqual(rebuilt, forged);
+    checksOn(rebuilt, [...PASSED, status]);
     const released = await sync(checked);
-    assert.ok(released.report.pullRequest?.suspended?.released, 'did not release the sync\'s own push once its checks passed');
+    assert.ok(released.report.pullRequest?.suspended?.released, 'did not release the rebuilt lane once its checks passed');
   });
 
   it('does not release a suspended batch on a commit status named after the check run its earlier head ran', async () => {

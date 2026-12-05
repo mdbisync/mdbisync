@@ -463,6 +463,15 @@ forward commit on that ref, keeping the other paths and the suspension
 records intact. If the stored state cannot be trusted, see
 [Recovery with initial sync](troubleshooting.md#recovery-with-initial-sync).
 
+The suspended lane works from the merge bases the sync recorded, signed,
+for the branch's head, never from what commits on the branch claim. When
+the branch's head is not one the sync recorded them for (someone reset or
+replaced the branch, or `linear-client-secret` changed), the run reports
+the setup error `suspended-bases-unknown` and the documents stay
+suspended. Delete the suspended branch; the next run builds it again from
+the tracked branch and Linear
+([`suspended-bases-unknown`](troubleshooting.md#the-sync-pull-request)).
+
 Each suspended document shows a red exclamation mark (`Alert`) and one
 comment, for example:
 

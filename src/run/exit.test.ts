@@ -98,6 +98,7 @@ describe('the exit status of each sync pull request code alone', () => {
     'head-unverified': 'failure',
     'merge-misplaced': 'failure',
     'suspended-asset-discovery': 'failure',
+    'suspended-bases-unknown': 'failure',
     'push-rejected': 'failure',
   };
   for (const code of PULL_REQUEST_CODES) {

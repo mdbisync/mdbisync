@@ -10,8 +10,8 @@ import { detectConflicts } from '../merge/index.ts';
 import { MARKS } from './marks.ts';
 import { HOLD_FAILED, MESSAGE_WITHHELD } from './hold.ts';
 import { GITHUB_API, fakeFetch, touch } from '../setup/test-helpers.ts';
-import { commitIds, commitTree, fetchState, PushedKey, readIds, resolveStateConfig } from '../state/index.ts';
-import { IDENTITY, signTip } from '../state/test-helpers.ts';
+import { commitIds, commitTree, fetchState, LANE_BASES_FILE, PushedKey, readIds, resolveStateConfig } from '../state/index.ts';
+import { IDENTITY, signTip, TEST_PUSHED_KEY } from '../state/test-helpers.ts';
 import { describe, it } from 'node:test';
 import { pullRequestFailure, renderPullRequest, syncPullRequest } from './pull-request.ts';
 import { pullRequestHarness, SYNC_BRANCH } from './pull-request-test-helpers.ts';
@@ -100,6 +100,91 @@ describe('sync: pull request release', () => {
     assert.match(await show(`refs/heads/main:${path}`), /A repaired Linear edit/);
   });
 
+  // Someone who may push to the lane and to the state refs claims the lane already took in the Linear tip, while a
+  // Linear edit there waits for its intake: in a commit trailer, in a bases record without a signature, or in both with
+  // a record signed under another key.
+  for (const forge of ['trailer', 'record', 'both'] as const) {
+    it(`reads the lane bases from the signed state, not from a ${forge === 'both' ? 'trailer and a record signed with another key' : forge === 'record' ? 'record without a signature' : forge} that names the Linear tip`, async () => {
+      const path = 'eng/notes/plan.md';
+      const file = 'tools/tidy.sh';
+      await suspendOne();
+      // Someone else's file the sync does not merge by itself holds the lane: the next run captures a Linear edit but
+      // does not push the lane's intake of it.
+      await h.editRef(SUSPENDED, file, 'echo tidy\n', 'Add a tidy script');
+      await editInLinear(path, '# Plan\n\nA later Linear edit.\n');
+      const held = await sync();
+      assert.equal(held.report.pullRequest?.suspended?.code, 'head-unverified');
+      const linearTip = await rev('refs/mdbisync/linear');
+      assert.match(await show(`${linearTip}:${path}`), /A later Linear edit/);
+      assert.doesNotMatch(await show(`${SUSPENDED}:${path}`), /A later Linear edit/);
+      // The same person removes the file, and names the Linear tip as the lane's base.
+      const remote = h.fixture.remote;
+      const lane = await rev(SUSPENDED);
+      const tracked = await rev('refs/heads/main');
+      const trailers = forge === 'record' ? '' : `\n\nTracked-base: ${tracked}\nLinear-base: ${linearTip}\n`;
+      const head = await commitTree(remote, { parents: [lane], base: lane, changes: new Map([[file, null]]), identity: IDENTITY, message: `Remove the tidy script${trailers}` });
+      await remote.run(['update-ref', SUSPENDED, head, lane]);
+      if (forge !== 'trailer') {
+        const idsTip = await rev('refs/mdbisync/ids');
+        const record = forge === 'record' ? { head, bases: { tracked, linear: linearTip } } : new PushedKey('another-secret', 'owner/repo').laneBases(SUSPENDED, head, { tracked, linear: linearTip });
+        const next = await commitTree(remote, { parents: [idsTip], base: idsTip, changes: new Map([[LANE_BASES_FILE, `${JSON.stringify(record)}\n`]]), identity: IDENTITY, message: 'Edit' });
+        await remote.run(['update-ref', 'refs/mdbisync/ids', next, idsTip]);
+      }
+      await sync();
+      await releaseHeld();
+      // The Linear edit survives the release, in Linear and on the tracked branch.
+      assert.match((await documentOf(path)).content ?? '', /A later Linear edit/);
+      assert.match(await show(`refs/heads/main:${path}`), /A later Linear edit/);
+      // The released lane leaves no bases record behind for a later branch to take over.
+      assert.equal((await remote.run(['cat-file', '-e', `refs/mdbisync/ids:${LANE_BASES_FILE}`], { okCodes: [0, 128] })).code, 128);
+    });
+  }
+
+  it('holds a lane reset below the head its bases were recorded for, until a person deletes the branch', async () => {
+    const path = 'eng/notes/plan.md';
+    await suspendOne();
+    const before = await rev(SUSPENDED);
+    await editInLinear(path, '# Plan\n\nA later Linear edit.\n');
+    await sync();
+    const intake = await rev(SUSPENDED);
+    assert.notEqual(intake, before);
+    assert.match(await show(`${intake}:${path}`), /A later Linear edit/);
+    // A person resets the branch below the intake: the bases recorded for the intake no longer describe it.
+    await h.forcePush(SUSPENDED, before);
+    const held = await sync();
+    assert.equal(held.report.pullRequest?.suspended?.code, 'suspended-bases-unknown');
+    assert.equal(pullRequestFailure(held.report.pullRequest)?.code, 'suspended-bases-unknown');
+    assert.equal(await rev(SUSPENDED), before);
+    assert.match((await documentOf(path)).content ?? '', /A later Linear edit/);
+    // Deleting the branch rebuilds the lane from the tracked branch and Linear.
+    await h.fixture.remote.run(['update-ref', '-d', SUSPENDED, before]);
+    const rebuilt = await sync();
+    assert.equal(rebuilt.report.pullRequest?.suspended?.code, undefined);
+    assert.match(await show(`${SUSPENDED}:${path}`), /A later Linear edit/);
+    await releaseHeld();
+    assert.match((await documentOf(path)).content ?? '', /A later Linear edit/);
+    assert.match(await show(`refs/heads/main:${path}`), /A later Linear edit/);
+  });
+
+  it('takes the bases of the sync\'s own last push from state an earlier version wrote, without a bases record', async () => {
+    const path = 'eng/notes/plan.md';
+    await suspendOne();
+    const remote = h.fixture.remote;
+    const exists = async (spec: string) => (await remote.run(['cat-file', '-e', spec], { okCodes: [0, 128] })).code === 0;
+    const idsTip = await rev('refs/mdbisync/ids');
+    assert.ok(await exists(`${idsTip}:${LANE_BASES_FILE}`));
+    const earlier = await commitTree(remote, { parents: [idsTip], base: idsTip, changes: new Map([[LANE_BASES_FILE, null]]), identity: IDENTITY, message: 'Edit' });
+    await remote.run(['update-ref', 'refs/mdbisync/ids', earlier, idsTip]);
+    await editInLinear(path, '# Plan\n\nA later Linear edit.\n');
+    const run = await sync();
+    assert.equal(run.report.pullRequest?.suspended?.conflicts, undefined);
+    assert.match(await show(`${SUSPENDED}:${path}`), /A later Linear edit/);
+    // The lane's push records its bases again, signed.
+    assert.ok(await exists(`refs/mdbisync/ids:${LANE_BASES_FILE}`));
+    await releaseHeld();
+    assert.match((await documentOf(path)).content ?? '', /A later Linear edit/);
+  });
+
   it('keeps newly captured assets with their suspended document through intake and release', async () => {
     const path = 'eng/notes/plan.md';
     await suspendOne();
@@ -166,7 +251,7 @@ describe('sync: pull request release', () => {
       const blobReads = t.mock.method(git, 'readBlobs');
       const result = await syncPullRequest({
         git, fetched, mapping, targets: { teams: new Map(), projects: new Map() },
-        linear: new LinearClient({ token: 'test', fetch }), identity: IDENTITY, pushedKey: new PushedKey('test', 'owner/repo'),
+        linear: new LinearClient({ token: 'test', fetch }), identity: IDENTITY, pushedKey: TEST_PUSHED_KEY,
       }, {
         config, state: fetched.state, github: { repository: 'owner/repo', token: 'test', apiUrl: GITHUB_API, fetch },
         security: { check: async () => [] },

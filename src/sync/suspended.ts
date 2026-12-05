@@ -16,7 +16,7 @@ import { checkpoint } from '../test-hooks.ts';
 import { GitOutputLimitError } from '../state/git.ts';
 import { VERSION } from '../version.ts';
 import { listPaths, readBlobs } from '../state/objects.ts';
-import { branchRef, commitIds, commitTree, isAncestor, listTree, pushAtomic, readIds, readReservedIds, readSupersededIds, readWrittenHashes, readWrittenMacs, showCommit, stateRef, suspendedBranch, type CommitIdentity, type Git, type IdMap, type Oid, type PushedRecord, type StateConfig, type StateSnapshot } from '../state/index.ts';
+import { branchRef, commitIds, commitTree, isAncestor, listTree, pushAtomic, readIds, readLaneBases, readReservedIds, readSupersededIds, readWrittenHashes, readWrittenMacs, showCommit, stateRef, suspendedBranch, type CommitIdentity, type Git, type IdMap, type LaneBases, type LaneBasesRecord, type Oid, type PushedRecord, type StateConfig, type StateSnapshot } from '../state/index.ts';
 import { knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import type { HoldFailure } from './hold.ts';
 import type { CheckFailure, ExpectedCheck } from '../pull-request/index.ts';
@@ -53,7 +53,7 @@ export interface SuspendedResult {
   normalClosePending?: boolean;
   changed?: boolean;
   conflicts?: string[];
-  code?: 'github-failed' | 'merge-refused' | 'merge-blocked' | 'checks-missing' | 'head-unverified' | 'merge-misplaced' | 'suspended-asset-discovery';
+  code?: 'github-failed' | 'merge-refused' | 'merge-blocked' | 'checks-missing' | 'head-unverified' | 'merge-misplaced' | 'suspended-asset-discovery' | 'suspended-bases-unknown';
   /** For `checks-missing`: the expected checks never registered on the head; empty when it has no checks at all. */
   missing?: string[];
   /** For `head-unverified`: the files the merge would change that the sync does not merge by itself. */
@@ -88,12 +88,15 @@ export interface LaneOptions {
 }
 
 const treeOf = (git: Git, commit: Oid) => git.revParse(`${commit}^{tree}`);
+const laneRef = (options: LaneOptions) => branchRef(suspendedBranch(options.config));
 
 export class LaneMoved extends Error {}
 export class LaneConflict extends Error {
   readonly paths: string[];
   constructor(message: string, paths: string[] = []) { super(message); this.paths = paths; }
 }
+/** The suspended branch's head is not one the sync recorded bases for: a person rebuilds the lane (`suspended-bases-unknown`). */
+export class LaneBasesUnknown extends LaneConflict {}
 
 export function suspendedPaths(ids: IdMap): Set<string> {
   return new Set([...ids].flatMap(([path, entry]) => entry.suspended === undefined ? [] : [path, ...entry.suspended.paths]));
@@ -104,7 +107,11 @@ const commit = (context: RunContext, options: LaneOptions, tree: Oid, parents: O
 });
 const note = (tracked: Oid, linear: Oid, view?: Oid) => `\n\nTracked-base: ${tracked}\nLinear-base: ${linear}\n${view === undefined || view === linear ? '' : `Linear-view: ${view}\n`}`;
 
-async function recordedBases(git: Git, head: Oid): Promise<{ tracked: Oid; linear: Oid; view?: Oid }> {
+/**
+ * The bases the trailers of `head`'s first-parent history name. Anyone who may push to the branch can write these: only
+ * for a commit the sync proves it pushed itself (state of an earlier version), or to tell the lane from an unrelated branch.
+ */
+async function recordedBases(git: Git, head: Oid): Promise<LaneBases> {
   // First-parent history ignores the batches joined as second parents and
   // also permits a person's ordinary commit at the tip of this branch.
   const log = await git.text(['log', '--first-parent', '-1', '--all-match', '--grep=^Tracked-base:', '--grep=^Linear-base:', '--format=%B', head]);
@@ -113,6 +120,31 @@ async function recordedBases(git: Git, head: Oid): Promise<{ tracked: Oid; linea
   if (tracked === undefined || linear === undefined) throw new LaneConflict('The suspended branch has no recorded bases');
   const view = /^Linear-view: ([0-9a-f]{40,64})$/m.exec(log)?.[1];
   return { tracked, linear, ...(view === undefined ? {} : {view}) };
+}
+
+/**
+ * The lane's bases as the sync last recorded them, signed, with the head they were recorded for. State of an earlier
+ * version has no such record: the trailers of the sync's own last push stand in, once its signature proves the sync
+ * pushed that commit. None when neither is there.
+ */
+async function laneBases(context: RunContext, options: LaneOptions, ids: IdMap): Promise<{ head: Oid; bases: LaneBases } | undefined> {
+  const signed = context.pushedKey.verifiedLaneBases(laneRef(options), await readLaneBases(context.git, options.state.ids));
+  if (signed !== undefined) return signed;
+  const pushed = lastPushed(context, options, ids);
+  return pushed === undefined ? undefined : { head: pushed, bases: await recordedBases(context.git, pushed) };
+}
+
+/**
+ * The bases of the lane at `lane` (see `laneBases`), when they were recorded for that head or one below it. Bases of a
+ * head the lane no longer holds (a branch reset below a Linear intake) would skip that intake: the lane is then not the
+ * sync's to continue.
+ */
+async function requireLaneBases(context: RunContext, options: LaneOptions, ids: IdMap, lane: Oid): Promise<LaneBases> {
+  const recorded = await laneBases(context, options, ids);
+  if (recorded === undefined || (recorded.head !== lane && !(await isAncestor(context.git, recorded.head, lane)))) {
+    throw new LaneBasesUnknown('The suspended branch has no bases the sync recorded for its head');
+  }
+  return { ...recorded.bases };
 }
 
 async function mergeTree(git: Git, linear: Oid, other: Oid, base: Oid | undefined, ids: IdMap, idsTip: Oid | null): Promise<Oid> {
@@ -166,20 +198,26 @@ async function includeCapturedAssets(git: Git, linear: Oid, ids: IdMap, paths: S
   }
 }
 
-async function persistIds(context: RunContext, options: LaneOptions, ids: IdMap, syncPushed?: PushedRecord): Promise<Oid> {
-  return commitLaneIds(context, options.state.ids, ids, 'Sync: suspended document ids', options.identity, syncPushed);
+async function persistIds(context: RunContext, options: LaneOptions, ids: IdMap, syncPushed?: PushedRecord, laneBases?: LaneBasesRecord | null): Promise<Oid> {
+  return commitLaneIds(context, options.state.ids, ids, 'Sync: suspended document ids', options.identity, syncPushed, laneBases);
 }
 
 /**
  * Commits the id map on `parent`, keeping its other state files (reserved ids and the like); with `syncPushed`, as the
- * head the sync pushes on the sync branch together with this commit, signed.
+ * head the sync pushes on the sync branch together with this commit, signed; with `laneBases`, the suspended lane's
+ * signed bases (see `push`), or null to drop them. Left out, either record `parent` holds is kept.
  */
-export async function commitLaneIds(context: RunContext, parent: Oid | null, ids: IdMap, message: string, identity?: CommitIdentity, syncPushed?: PushedRecord): Promise<Oid> {
+export async function commitLaneIds(context: RunContext, parent: Oid | null, ids: IdMap, message: string, identity?: CommitIdentity, syncPushed?: PushedRecord, laneBases?: LaneBasesRecord | null): Promise<Oid> {
   const {git} = context;
-  return commitIds(git, parent, ids, identity ?? context.identity, { message, reserved: await readReservedIds(git, parent), superseded: await readSupersededIds(git, parent), written: await readWrittenHashes(git, parent), writtenMacs: await readWrittenMacs(git, parent), ...(syncPushed === undefined ? {} : { syncPushed }) });
+  return commitIds(git, parent, ids, identity ?? context.identity, { message, reserved: await readReservedIds(git, parent), superseded: await readSupersededIds(git, parent), written: await readWrittenHashes(git, parent), writtenMacs: await readWrittenMacs(git, parent), ...(syncPushed === undefined ? {} : { syncPushed }), ...(laneBases === undefined ? {} : { laneBases }) });
 }
 
-async function push(context: RunContext, options: LaneOptions, ids: IdMap, head: Oid, expected: Oid | null, normal?: { expected: Oid | null; next: Oid }, updateLane = true, tracked = context.fetched.tracked): Promise<boolean> {
+/**
+ * Pushes the ids state with the lane's `head` and, with `bases`, the bases that head merged from, signed: the lane
+ * reads them from the state on its next run (see `laneBases`). A release passes none, moves the lane no further and
+ * drops the record: its lane is done.
+ */
+async function push(context: RunContext, options: LaneOptions, ids: IdMap, head: Oid, expected: Oid | null, bases: LaneBases | undefined, normal?: { expected: Oid | null; next: Oid }, updateLane = true, tracked = context.fetched.tracked): Promise<boolean> {
   if (updateLane) await checkPushScope(context.git, tracked, head, context.mapping.zones);
   if (normal !== undefined) await checkPushScope(context.git, tracked, normal.next, context.mapping.zones);
   // Keep one copy of the complete lane path set, rather than N copies in a batch of N documents.
@@ -198,7 +236,8 @@ async function push(context: RunContext, options: LaneOptions, ids: IdMap, head:
     first = false;
   }
   // A normal head this push moves the sync branch to is the sync's own, recorded with it.
-  const idsTip = await persistIds(context, options, ids, normal === undefined ? undefined : context.pushedKey.record(branchRef(options.config.syncBranch), normal.next));
+  const idsTip = await persistIds(context, options, ids, normal === undefined ? undefined : context.pushedKey.record(branchRef(options.config.syncBranch), normal.next),
+    !updateLane ? null : bases === undefined ? undefined : context.pushedKey.laneBases(laneRef(options), head, bases));
   const updates = [
     { ref: stateRef(options.config, 'ids'), expected: options.state.ids, next: idsTip },
     { ref: stateRef(options.config, 'linear'), expected: options.state.linear, next: options.state.linear as Oid },
@@ -306,12 +345,13 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
   const view = await checkedPullView(git, linear, ids, context.mapping.zones, options.identity ?? context.identity, options.security, context.pushedKey, previous ?? tracked, paths);
   const intake = view.commit;
   let head = previous;
-  let bases: { tracked: Oid; linear: Oid; view?: Oid };
+  let bases: LaneBases;
   if (head === null) {
-    const releasedHead = [...ids.values()].find((entry) => entry.suspended?.head !== undefined)?.suspended?.head;
-    if (releasedHead !== undefined && await isAncestor(git, releasedHead, tracked)) {
-      const previousBases = await recordedBases(git, releasedHead);
-      return release(context, options, ids, paths, releasedHead, previousBases.linear, tracked);
+    // GitHub may delete the branch once it merged: the sync's own record of the lane, not the episodes' unsigned head,
+    // says what merged and from which Linear base.
+    const recorded = await laneBases(context, options, ids);
+    if (recorded !== undefined && await isAncestor(git, recorded.head, tracked)) {
+      return release(context, options, ids, paths, recorded.head, recorded.bases.linear, tracked);
     }
     const hold = await includeCapturedAssets(git, intake, ids, paths);
     if (hold !== undefined) return hold;
@@ -319,7 +359,7 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
     bases = { tracked, linear, view: intake };
   } else {
     const lane = head;
-    bases = await recordedBases(git, head);
+    bases = await requireLaneBases(context, options, ids, lane);
     // Heal a run that died after GitHub merged but before the atomic state update.
     if (await isAncestor(git, head, tracked)) return release(context, options, ids, paths, head, bases.linear, tracked);
     if (bases.tracked !== tracked) {
@@ -384,7 +424,7 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
     const pr = previous === null ? undefined : (await ensurePullRequest(options.github, {head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body: withUnverifiedNote(open?.body ?? '', pushUnverified)})).pullRequest;
     return {paths: [...paths].sort(), checks: [], code: 'head-unverified', unverified: pushUnverified, ...(pr === undefined ? {} : {pullRequest: {number: pr.number, url: pr.url}})};
   }
-  const changed = await push(context, options, ids, head, previous);
+  const changed = await push(context, options, ids, head, previous, bases);
   const result: SuspendedResult = { paths: [...paths].sort(), checks: [], changed };
   const open = await findOpenPullRequest(options.github, suspendedBranch(options.config), options.config.trackedBranch);
   const old = /^<!-- suspended merge refused: head=([0-9a-f]+) base=([0-9a-f]+) status=(\d+) reason=([^\s]*) -->\r?$/m.exec(open?.body ?? '');
@@ -477,7 +517,7 @@ async function release(context: RunContext, options: LaneOptions, ids: IdMap, pa
     // normal-branch edit prevents publishing a replacement normal head.
     if ((await unverifiedPaths(git, tracked, nextNormal, context.mapping.zones)).length > 0) nextNormal = normal;
   }
-  await push(context, options, ids, head, context.fetched.suspended ?? null,
+  await push(context, options, ids, head, context.fetched.suspended ?? null, undefined,
     normal === null || nextNormal === normal ? undefined : { expected: normal, next: nextNormal as Oid }, false, tracked);
   context.fetched.tracked = tracked;
   const advertised = await git.text(['ls-remote', '--refs', options.config.remote, branchRef(suspendedBranch(options.config))]);
@@ -505,11 +545,12 @@ export async function suspendBatch(context: RunContext, options: LaneOptions, fa
   // Never adopt an unrelated pre-existing branch, even when main contains it.
   if (previous !== null) await recordedBases(git, previous);
   const joins = previous !== null && !(await isAncestor(git, previous, tracked));
+  const bases: LaneBases = { tracked, linear, view: intake };
   if (!joins) {
     head = await commit(context, options, batchTree, previous === null ? [failed, tracked, ...(intake === linear ? [] : [intake])] : [previous, failed, tracked, ...(intake === linear ? [] : [intake])], 'Suspend changes from Linear' + note(tracked, linear, intake));
   } else {
-    const bases = await recordedBases(git, previous);
-    const updated = bases.tracked === tracked ? previous : await commit(context, options, await mergeTree(git, previous, tracked, bases.tracked, ids, options.state.ids), [previous, tracked], 'Merge the tracked branch into suspended changes' + note(tracked, bases.linear, bases.view));
+    const earlier = await requireLaneBases(context, options, ids, previous);
+    const updated = earlier.tracked === tracked ? previous : await commit(context, options, await mergeTree(git, previous, tracked, earlier.tracked, ids, options.state.ids), [previous, tracked], 'Merge the tracked branch into suspended changes' + note(tracked, earlier.linear, earlier.view));
     head = await commit(context, options, await mergeTree(git, updated, batch, tracked, ids, options.state.ids), [updated, failed, ...(intake === linear ? [] : [intake])], 'Join suspended changes from Linear' + note(tracked, linear, intake));
   }
   for (const path of await changedPaths(git, tracked, head)) paths.add(path);
@@ -522,7 +563,7 @@ export async function suspendBatch(context: RunContext, options: LaneOptions, fa
   const normal = await commit(context, options, await git.revParse(`${tracked}^{tree}`), [failed, tracked], SET_ASIDE_MESSAGE);
   // Everything this suspension publishes is decided and nothing of it is published yet: a crash here leaves no trace.
   await checkpoint('before-suspension-push');
-  await push(context, options, ids, head, previous, { expected: failed, next: normal });
+  await push(context, options, ids, head, previous, bases, { expected: failed, next: normal });
   const closed = await closePullRequestAtHead(options.github, normalNumber, normal);
   // The new head joins the failed batch and the earlier suspended head: it expects what both registered.
   const { observed } = await expectedChecks(options.github, head, [], { pushedFrom: previous === null ? [failed] : [previous, failed] });

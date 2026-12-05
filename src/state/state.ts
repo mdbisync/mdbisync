@@ -6,11 +6,11 @@
 
 import { type StateConfig, STORES, type Store, branchRef, localRef, stateRef, suspendedBranch, formatProblemsBranch } from './config.ts';
 import { ancestorWithin, showCommit } from './commit-format.ts';
-import { type Git, GitError, type Oid, mapLimit } from './git.ts';
+import { type Git, GitError, GitOutputLimitError, type Oid, mapLimit } from './git.ts';
 import { type LfsPointer, type LfsReadResult, lfsReader, lfsRemote, parseLfsPointer } from './lfs.ts';
 import { type CommitIdentity, type CommitSpec, type TreeEntry, commitTree, listTree, readBlobs } from './objects.ts';
 import { message } from '../messages.ts';
-import { PUSHED_MAC, type PushedKey, type PushedRecord } from './pushed.ts';
+import { PUSHED_MAC, type LaneBasesRecord, type PushedKey, type PushedRecord } from './pushed.ts';
 
 /** The state refs as last fetched from the remote; null when a ref does not exist. */
 export type StateSnapshot = Record<Store, Oid | null>;
@@ -334,7 +334,10 @@ export interface MarkNotice {
 export interface SuspensionEpisode {
   /** Chosen before the atomic suspension push; the notice writer uses it later. */
   noticeId: string;
-  /** Last durable head, also used if GitHub deletes the branch after merging. */
+  /**
+   * Last durable head, as written. The lane reads its bases, and the head they were recorded for, from the signed
+   * `LANE_BASES_FILE`; that head stands in for the branch only once GitHub deleted it after merging.
+   */
   head?: Oid;
   /**
    * The last head the sync itself pushed on the suspended branch; unlike `head`, a commit someone else pushed there
@@ -679,18 +682,56 @@ export async function readSyncPushed(git: Git, commit: Oid | null): Promise<Push
 }
 
 /**
+ * The suspended lane's merge bases for its head, kept beside `ids.json` with the sync's signature
+ * (`PushedKey.laneBases`). Only the sync's own lane push sets it; the lane reads its bases from here, never from the
+ * trailers of commits on the branch, which anyone who may push there can write.
+ */
+export const LANE_BASES_FILE = 'lane-bases.json';
+
+const STATE_OID = /^[0-9a-f]{40,64}$/;
+const LANE_BASES_BYTES = 4096;
+
+/**
+ * The record `LANE_BASES_FILE` holds, as written: its signature is checked where it is used
+ * (`PushedKey.verifiedLaneBases`). None when the commit does not have the file, or holds it in any other form.
+ */
+export async function readLaneBases(git: Git, commit: Oid | null): Promise<LaneBasesRecord | undefined> {
+  let data: unknown;
+  try {
+    // A record is a few hundred bytes: a larger file is no record, and is never read whole.
+    const read = commit === null ? null : await git.readBlob(`${commit}:${LANE_BASES_FILE}`, LANE_BASES_BYTES);
+    if (read === null) return undefined;
+    data = JSON.parse(read.toString('utf8'));
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof GitOutputLimitError) return undefined;
+    throw error;
+  }
+  const record = data as { head?: unknown; bases?: { tracked?: unknown; linear?: unknown; view?: unknown } | null; mac?: unknown } | null;
+  const oid = (value: unknown): value is Oid => typeof value === 'string' && STATE_OID.test(value);
+  if (record === null || typeof record !== 'object' || !oid(record.head)) return undefined;
+  const bases = record.bases;
+  if (bases === null || typeof bases !== 'object' || !oid(bases.tracked) || !oid(bases.linear) || (bases.view !== undefined && !oid(bases.view))) return undefined;
+  return {
+    head: record.head,
+    bases: { tracked: bases.tracked, linear: bases.linear, ...(bases.view === undefined ? {} : { view: bases.view }) },
+    ...(typeof record.mac === 'string' ? { mac: record.mac } : {}),
+  };
+}
+
+/**
  * Commits the id map (and, when there are any, the reserved ids, the
  * superseded ids, the written hashes and their signatures, and the sync branch's pushed head) on
  * top of `parent`. Returns `parent` when nothing changed, unless `always`.
  * `syncPushed` records the head the sync pushes on the sync branch together
- * with this commit, signed; left out, the record `parent` holds is kept as it is.
+ * with this commit, signed; left out, the record `parent` holds is kept as it is. `laneBases` does the same for the
+ * suspended lane's bases (`LANE_BASES_FILE`); null drops them.
  */
 export async function commitIds(
   git: Git,
   parent: Oid | null,
   ids: IdMap,
   identity: CommitIdentity,
-  options: CommitStateOptions & { sign?: CommitSpec['sign']; reserved?: ReadonlyMap<string, string>; superseded?: ReadonlyMap<string, string>; written?: ReadonlyMap<string, string>; writtenMacs?: ReadonlyMap<string, string>; syncPushed?: PushedRecord } = {},
+  options: CommitStateOptions & { sign?: CommitSpec['sign']; reserved?: ReadonlyMap<string, string>; superseded?: ReadonlyMap<string, string>; written?: ReadonlyMap<string, string>; writtenMacs?: ReadonlyMap<string, string>; syncPushed?: PushedRecord; laneBases?: LaneBasesRecord | null } = {},
 ): Promise<Oid> {
   checkUniqueDocumentIds(ids);
   const entries = [...ids.entries()].sort(([a], [b]) => compareStrings(a, b));
@@ -703,6 +744,8 @@ export async function commitIds(
   if (options.writtenMacs !== undefined && options.writtenMacs.size > 0) files.set(WRITTEN_MACS_FILE, sorted(options.writtenMacs));
   const syncPushed = options.syncPushed ?? await readSyncPushed(git, parent);
   if (syncPushed !== undefined) files.set(SYNC_PUSHED_FILE, syncPushed.mac === undefined ? { head: syncPushed.head } : { head: syncPushed.head, mac: syncPushed.mac });
+  const laneBases = options.laneBases === undefined ? await readLaneBases(git, parent) : options.laneBases;
+  if (laneBases !== undefined && laneBases !== null) files.set(LANE_BASES_FILE, laneBases);
   return commitJsonFiles(git, parent, files, options.message ?? 'Update document ids', identity, options.always === true, options.sign);
 }
 

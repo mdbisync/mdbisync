@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { PushedKey } from './pushed.ts';
-import { commitIds, readSyncPushed, readWrittenMacs } from './state.ts';
+import { commitIds, LANE_BASES_FILE, readLaneBases, readSyncPushed, readWrittenMacs } from './state.ts';
 import { commitTree } from './objects.ts';
 import { type Fixture, IDENTITY, createFixture } from './test-helpers.ts';
 
@@ -76,6 +76,26 @@ describe('state: signed records of the sync\'s own pushes', () => {
     assert.equal(key.verified(ref, { head, mac: 'not hex' }), undefined);
   });
 
+  it('binds the lane bases to their branch, head, bases and repository', () => {
+    const lane = 'refs/heads/mdbisync/suspended';
+    const bases = { tracked: 'b'.repeat(40), linear: 'c'.repeat(40), view: 'd'.repeat(40) };
+    const record = key.laneBases(lane, head, bases);
+    assert.deepEqual(key.verifiedLaneBases(lane, record), { head, bases });
+    assert.deepEqual(new PushedKey('secret', 'owner/repo').verifiedLaneBases(lane, record), { head, bases });
+    const { view: _view, ...plain } = bases;
+    for (const forged of [
+      { ...record, head: 'e'.repeat(40) },
+      { ...record, bases: { ...bases, linear: 'e'.repeat(40) } },
+      { ...record, bases: { ...bases, tracked: 'e'.repeat(40) } },
+      { ...record, bases: plain },
+      { head, bases },
+      { ...record, mac: record.mac.toUpperCase() },
+    ]) assert.equal(key.verifiedLaneBases(lane, forged), undefined);
+    assert.equal(key.verifiedLaneBases(ref, record), undefined);
+    assert.equal(new PushedKey('secret', 'owner/other').verifiedLaneBases(lane, record), undefined);
+    assert.equal(new PushedKey('other', 'owner/repo').verifiedLaneBases(lane, record), undefined);
+  });
+
   it('keeps the secret out of its serialized form', () => {
     assert.equal(JSON.stringify(key), '{}');
   });
@@ -101,6 +121,25 @@ describe('state: signed records of the sync\'s own pushes', () => {
         assert.equal(key.verified(ref, record), undefined);
       }
       assert.deepEqual(await readSyncPushed(fixture.remote, await stored(JSON.stringify({ head }))), { head });
+    });
+
+    it('keeps the lane bases record when the ids change, and reads one in any other form as none', async () => {
+      const record = key.laneBases('refs/heads/mdbisync/suspended', head, { tracked: 'b'.repeat(40), linear: 'c'.repeat(40) });
+      const signed = await commitIds(fixture.remote, null, new Map(), IDENTITY, { laneBases: record });
+      assert.deepEqual(await readLaneBases(fixture.remote, signed), record);
+      const next = await commitIds(fixture.remote, signed, new Map([['docs/a.md', { id: 'doc-a' }]]), IDENTITY);
+      assert.deepEqual(await readLaneBases(fixture.remote, next), record);
+      const read = (text: string) => commitTree(fixture.remote, { parents: [], base: null, changes: new Map([[LANE_BASES_FILE, text]]), message: 'Record', identity: IDENTITY })
+        .then((commit) => readLaneBases(fixture.remote, commit));
+      for (const text of ['not json', 'null', '[]', JSON.stringify({ ...record, head: 'x' }), JSON.stringify({ ...record, bases: { tracked: 'b'.repeat(40) } }), JSON.stringify({ ...record, bases: { ...record.bases, view: 42 } })]) {
+        assert.equal(await read(text), undefined);
+      }
+      assert.deepEqual(await read(JSON.stringify({ ...record, mac: 42 })), { head: record.head, bases: record.bases });
+      // A file far larger than a record is none, and is not read whole.
+      assert.equal(await read(JSON.stringify({ ...record, padding: 'x'.repeat(8192) })), undefined);
+      const dropped = await commitIds(fixture.remote, next, new Map([['docs/a.md', { id: 'doc-a' }]]), IDENTITY, { laneBases: null });
+      assert.equal(await readLaneBases(fixture.remote, dropped), undefined);
+      assert.equal(await readLaneBases(fixture.remote, null), undefined);
     });
 
     it('reads write receipt signatures in any other form as none, so a resume only compares those documents', async () => {
