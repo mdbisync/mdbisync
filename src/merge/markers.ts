@@ -120,12 +120,17 @@ export function markerLines(text: string): Map<number, string> {
   return new Map([...findMarkerLines(text)].map(([number, { value }]) => [number, value]));
 }
 
-/** The text between two marker blocks, without the blank lines next to them. */
-function arm(source: string[], after: number, before: number): string {
-  const content = source.slice(after, before - 1);
-  while (content[0] !== undefined && lineText(content[0]) === '') content.shift();
-  while (content.at(-1) !== undefined && lineText(content.at(-1)!) === '') content.pop();
-  return content.join('').replace(/\r?\n$/, '');
+/**
+ * The text between two marker blocks, without the blank lines next to them:
+ * the lines of `source` strictly between the one-based lines `after` and `before`.
+ */
+export function conflictVersion(source: readonly string[], after: number, before: number): string {
+  // Move both ends past the blank lines and slice once, so a long blank run costs one pass.
+  let start = after;
+  let end = before - 1;
+  while (start < end && lineText(source[start]!) === '') start++;
+  while (end > start && lineText(source[end - 1]!) === '') end--;
+  return source.slice(start, end).join('').replace(/\r?\n$/, '');
 }
 
 /**
@@ -148,7 +153,7 @@ export function detectConflicts(text: string): Conflict[] {
     } else if (marker.value === MARKERS.end && start !== undefined) {
       found.push(middle === undefined
         ? { startLine: start.startLine, endLine: marker.endLine }
-        : { startLine: start.startLine, endLine: marker.endLine, git: arm(source, start.endLine, middle.startLine), linear: arm(source, middle.endLine, marker.startLine) });
+        : { startLine: start.startLine, endLine: marker.endLine, git: conflictVersion(source, start.endLine, middle.startLine), linear: conflictVersion(source, middle.endLine, marker.startLine) });
       start = undefined;
       middle = undefined;
     } else if (start === undefined) {

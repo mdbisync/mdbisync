@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fixText } from '../format/index.ts';
 import { lintText } from '../format/lint.ts';
-import { CALLOUT_COMMENT, detectConflicts, markerCallout, markerLines, MARKERS } from './markers.ts';
+import { CALLOUT_COMMENT, conflictVersion, detectConflicts, markerCallout, markerLines, MARKERS } from './markers.ts';
 import { mergeMarkdown } from './merge.ts';
 
 const callouts = (ours: string, theirs: string) =>
@@ -29,6 +29,32 @@ test('a callout mark is one conflict spanning its callouts, with both versions r
 test('a mark in the earlier form of bare marker paragraphs is still one conflict', () => {
   const text = `Intro.\n\n${bare('One.', 'Two.')}\n\nOutro.\n`;
   assert.deepEqual(detectConflicts(text), [{ startLine: 3, endLine: 11, git: 'One.', linear: 'Two.' }]);
+});
+
+test('a version drops only the blank lines next to its markers, and may be empty', () => {
+  const versions = (text: string) => detectConflicts(text).map(({ git, linear }) => [git, linear]);
+  assert.deepEqual(versions(`${MARKERS.git}\n${MARKERS.linear}\n${MARKERS.end}\n`), [['', '']]);
+  assert.deepEqual(versions(`${MARKERS.git}\n\n\n\n${MARKERS.linear}\n\n${MARKERS.end}\n`), [['', '']]);
+  assert.deepEqual(versions(`${MARKERS.git}\r\n\r\nOne.\r\n\r\nTwo.\r\n\r\n${MARKERS.linear}\r\n\r\n\r\n${MARKERS.end}\r\n`), [['One.\r\n\r\nTwo.', '']]);
+  assert.deepEqual(versions(`${callouts('', '\n\nTwo.\n\n')}\n`), [['', 'Two.']]);
+});
+
+test('a merge conflict reads its versions past long runs of blank lines', async () => {
+  const blank = '\n'.repeat(50_000);
+  const { conflicts } = await mergeMarkdown('Base.\n', `${blank}Git.\n${blank}Kept.\n`, `${blank}Linear.\n`);
+  assert.deepEqual(conflicts.map(({ git, linear }) => [git, linear]), [[`Git.\n${blank}Kept.`, 'Linear.']]);
+});
+
+test('the blank lines around a version are trimmed in linear time', () => {
+  // They were once dropped one array shift at a time, quadratic in the run's length: over a minute for this run.
+  // The run stays small enough for that to end, since a blocking loop cannot be stopped by a test timeout.
+  const run = Array<string>(400_000).fill('\n');
+  const source = [MARKERS.git, ...run, 'Git.\n', ...run, MARKERS.linear].map((line) => line.endsWith('\n') ? line : `${line}\n`);
+  const start = performance.now();
+  assert.equal(conflictVersion(source, 1, source.length), 'Git.');
+  assert.equal(conflictVersion(source.map(() => '\r\n'), 1, source.length), '');
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 5_000, `${Math.round(elapsed)} ms`);
 });
 
 test('a callout without its color comment, or of another alert kind, is still a marker', () => {
