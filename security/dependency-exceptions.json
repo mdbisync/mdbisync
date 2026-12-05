@@ -9,6 +9,13 @@
       "review": "2027-02-16"
     },
     {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "package": "glob",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm the end-to-end test harness installs to run Node-based hooks; not in the released action. npm 11.21.2 bundles glob 13.0.6; remove once the pinned npm bundles 14.0.6 or newer.",
+      "review": "2027-03-02"
+    },
+    {
       "advisory": "GHSA-qxr8-q827-836c",
       "package": "glob",
       "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
@@ -76,6 +83,13 @@
       "package": "tar",
       "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
       "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. Remove once the pinned npm bundles tar 8.0.2 or newer.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-9239-v992-p74f",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
       "review": "2027-03-02"
     },
     {
