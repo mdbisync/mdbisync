@@ -113,6 +113,8 @@ export interface WriteOptions {
   newId?: () => string;
   /** The documents as this run's capture read them, by id: a removed document changed since then is not restored. */
   captured?: ReadonlyMap<string, LinearDocument>;
+  /** Documents capture could not take into Git. */
+  blockedIds?: ReadonlySet<string>;
 }
 
 export type { SkipReason } from '../codes.ts';
@@ -861,6 +863,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   }
 
   async function trash(change: TrashChange): Promise<boolean> {
+    if (options.blockedIds?.has(change.id)) return skip(change.path, 'capture-blocked');
     const document = await linear.getDocument(change.id, { withContent: true });
     const rereadAt = performance.now();
     if (document !== null && !document.trashed && document.archivedAt === null) {

@@ -89,7 +89,9 @@ upload cache is unavailable.
    [file names for titles](usage.md#file-names-for-titles)); a move to
    another project moves the file to that project's folder; a trashed
    document, or one moved out of the synchronized projects, removes the
-   file; a restored one brings it back. Images and files the document
+   file; a restored one brings it back. If capture is blocked, the restored
+   document stays live in Linear with a finding until you fix the problem.
+   Images and files the document
    embeds from Linear are downloaded into the `assets/` folder beside it.
    A document moved to another folder takes copies of the files it linked
    in its old folder's `assets/`.

@@ -1011,6 +1011,7 @@ export const SUBJECTS: Record<string, Compute> = {
   'documents.icon': async (env) => (await target(env)).document?.icon ?? null,
   'documents.color': async (env) => (await target(env)).document?.color ?? null,
   'documents.state': async (env) => stateOf((await target(env)).document),
+  'documents.createdState': async (env) => stateOf(await documentById(env.ctx, observed(env.ctx, 'linear.created') as string)),
   'documents.comments': async (env) => commentsOf(env, (await target(env)).id),
   'documents.location': async (env) => placeOf(env.ctx, (await target(env)).document),
   'documents.bytes': async (env) => new Map([...(await env.view()).documents.values()].map((document) => [document.id, sha256(document.content ?? '')])),
@@ -1132,6 +1133,26 @@ export const SUBJECTS: Record<string, Compute> = {
   'input.unsyncedLinks': async (env) => linkMap(env, 'unsynced-git'),
   'input.relativeLinks': async (env) => linkMap(env, 'relative-git'),
   'capture.relativeLinks': async (env) => linkMap(env, 'relative-capture'),
+  'capture.targetRemoved': async (env) => {
+    const { path } = await target(env);
+    return ownResults(env.ctx).some(({report}) => {
+      const { value } = pathValue(report, ['capture', 'removed']);
+      return Array.isArray(value) && value.includes(path);
+    });
+  },
+  'capture.targetBlockedReasons': async (env) => {
+    const { path } = await target(env);
+    return sorted(new Set(ownResults(env.ctx).flatMap(({report}) => {
+      const { value } = pathValue(report, ['capture', 'blocked']);
+      if (!Array.isArray(value)) return [];
+      return value.filter((entry) => entry.path === path).flatMap((entry) =>
+        (entry.findings as Array<{reason?: string}>).flatMap(({reason}) => reason === undefined ? [] : [reason]));
+    })));
+  },
+  'sync.trashedPaths': async (env) => sorted(new Set(ownResults(env.ctx).flatMap(({report}) => {
+    const { value } = pathValue(report, ['sync', 'trashed']);
+    return Array.isArray(value) ? value as string[] : [];
+  }))),
   // Every link with a fragment to another synchronized document keeps its fragment on the document URL.
   'documents.supportedAnchorsPreserved': async (env) => {
     const view = await env.view();

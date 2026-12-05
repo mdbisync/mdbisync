@@ -16,6 +16,7 @@ import { LINT_RULE_BLOCKS, NOT_IN_LINEAR_EXPORT } from '../../../src/format/rule
 import { sameText } from '../../format/text-and-places.ts';
 import { readKeptAnnotations } from '../../../src/initial-sync/confirm.ts';
 import { UPLOAD_TOO_LARGE, UPLOAD_UNREADABLE } from '../../../src/initial-sync/uploads.ts';
+import type { RunReport } from '../../../src/run/finish.ts';
 import { observedBlobs } from '../../../src/sync/recorded.ts';
 import { IDS_FILE, PushedKey, readIds, readUploads, resolveStateConfig, stateRef, type Git, type IdMap, type Oid } from '../../../src/state/index.ts';
 import type { RunContext } from './context.ts';
@@ -1162,7 +1163,16 @@ export const INVARIANT_CHECKS: Record<InvariantId, Check> = {
         if (place !== null && place !== expected) problems.push(`${path}: its document is in ${place}, not in its folder's ${expected}`);
       }
     }
-    for (const path of s.ids.keys()) if (!s.files.has(path)) problems.push(`${path} is mapped but not a synchronized file`);
+    const withoutFiles = [...s.ids].filter(([path]) => !s.files.has(path));
+    if (withoutFiles.length > 0) {
+      const capture = ctx.engine.results.map(({report}) => report?.['capture'] as RunReport['capture'])
+        .findLast((capture) => capture?.ok === true);
+      const blocked = new Map(capture?.blocked.map(({path, id}) => [path, id]));
+      for (const [path, {id}] of withoutFiles) {
+        // A live blocked document can have an id entry to retain its mark before it has a file.
+        if (blocked.get(path) !== id || !isLive(s.documents.get(id))) problems.push(`${path} is mapped but not a synchronized file`);
+      }
+    }
     return problems.length === 0 ? ok('I7') : bad('I7', `${problems.length} problems: ${problems.slice(0, 10).join('; ')}`);
   },
 

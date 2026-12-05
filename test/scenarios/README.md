@@ -185,7 +185,7 @@ never stands in for it, since a later step could rewrite the documents.
 | I4 | State refs and sync branch move forward; a refused atomic lease changes nothing. |
 | I5 | No canary in logs, summaries, PR text or document comments. |
 | I6 | An additional unchanged run writes no documents, commits or PRs. |
-| I7 | Each synchronized path has one existing document ID with its expected mapped title. |
+| I7 | Each synchronized path has one existing document ID with its expected mapped title. An ID without a file requires a matching capture finding for a live document. |
 | I8 | No duplicate documents in the isolated project and team-zone scope. |
 | I9 | Requests are at most 2.5 per document write plus 5 per invocation. A create, update, trash or restore each counts as a write. |
 

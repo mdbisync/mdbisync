@@ -2045,11 +2045,30 @@ const LINEAR: Record<string, Executor> = {
     const world = live(ctx);
     const trashed = ctx.observations.get('fixture.trashedDocument') as { path: string; id: string } | undefined;
     const path = args.fixture === 'trashed-document' && trashed !== undefined ? trashed.path : targetPath(ctx, args.target);
-    const id = args.fixture === 'trashed-document' && trashed !== undefined ? trashed.id : await documentId(ctx, path);
+    const trashedDocuments = ctx.observations.get('linear.trashedDocuments') as Map<string, string> | undefined;
+    const id = args.fixture === 'trashed-document' && trashed !== undefined ? trashed.id : trashedDocuments?.get(path) ?? await documentId(ctx, path);
     setTarget(ctx, path, id);
     await world.editors[editorOf(args)].restoreDocument(id);
-    (ctx.observations.get('linear.trashedDocuments') as Map<string, string> | undefined)?.delete(path);
+    trashedDocuments?.delete(path);
     (ctx.observations.get('linear.editsBeforeTrash') as Map<string, Set<string>> | undefined)?.delete(path);
+  },
+  'linear.create-page': async (ctx, args) => {
+    const editor = live(ctx).editors[editorOf(args)];
+    const path = targetPath(ctx, args.target);
+    const parentDocumentId = await documentId(ctx, path);
+    const parent = await editor.getDocument(parentDocumentId);
+    if (parent === null) throw new EnvBlockedError('the page needs a live parent document');
+    setTarget(ctx, path, parentDocumentId);
+    // Team-zone documents carry the run prefix so cleanup can archive them.
+    const title = `${parent.projectId === null ? ctx.names.teamZonePrefix : ''}Checklist`;
+    const token = nextToken(ctx);
+    const { documentCreate } = await editor.request<{ documentCreate: { document: { id: string } } }>(
+      'CreatePage', 'mutation',
+      'mutation CreatePage($input: DocumentCreateInput!) { documentCreate(input: $input) { document { id } } }',
+      { input: { id: randomUUID(), parentDocumentId, title, content: noteSentence(token) } },
+    );
+    ctx.observations.set('linear.created', documentCreate.document.id);
+    ctx.edits.push({ side: 'linear', path: title, token });
   },
   'linear.create': async (ctx, args) => {
     const world = live(ctx);

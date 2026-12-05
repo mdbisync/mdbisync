@@ -18,6 +18,7 @@ import { markerCallout, MARKERS } from '../merge/index.ts';
 import { type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, UPLOADS_HOST, fakeFetch, fakeWorld, touch } from '../setup/test-helpers.ts';
 import { type Fixture, IDENTITY, createFixture, fakeLfsServer, mergeOnGitHub, signTip } from '../state/test-helpers.ts';
 import { matchesVerifiedObservedBody, observedDigest } from './recorded.ts';
+import { mergeLocally } from './merge.ts';
 import { MERGE_RECORD_MESSAGE, PARTIAL_RECORD_MESSAGE } from './write.ts';
 import { MARKS } from './marks.ts';
 
@@ -440,6 +441,65 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal(report.sync?.record?.kind, 'merge');
     await assertConverged();
     await assertIdempotent();
+  });
+
+  it('keeps a restored document live when its file removal is already merged and its image blocks capture', async () => {
+    const path = 'eng/notes/figure.md';
+    const document = await documentOf(path);
+    // The setup uploaded fixture bytes under an image name that cannot be captured as a new asset.
+    world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+    document.trashed = true;
+    touch(document);
+    const removal = await sync();
+    assert.equal(removal.result.exitCode, 0, removal.result.stderr);
+    assert.deepEqual(removal.report.capture?.removed, [path]);
+    const merged = await sync();
+    assert.equal(merged.result.exitCode, 0, merged.result.stderr);
+    assert.ok(merged.report.pullRequest?.merged);
+    assert.equal((await ids())[path], undefined);
+
+    document.trashed = false;
+    touch(document);
+    // A separate tracked change makes write plan the merge even though the figure's file is absent.
+    await commit({ 'eng/notes/review.md': '# Review\n\nUpdated findings.\n' });
+    const restored = await sync();
+    assert.equal(restored.result.exitCode, 0, restored.result.stderr);
+    assert.deepEqual(restored.report.capture?.blocked.map((entry) => entry.path), [path]);
+    assert.deepEqual(restored.report.sync?.updated, ['eng/notes/review.md']);
+    assert.deepEqual(restored.report.sync?.trashed, []);
+    assert.deepEqual(restored.report.sync?.skipped, []);
+    assert.equal(restored.report.sync?.complete, true);
+    assert.ok(!restored.writes.includes('TrashDocument'));
+    assert.equal(document.trashed, false);
+    assert.equal((await ids())[path]?.id, document.id);
+  });
+
+  it('keeps a document live when Git deletes its file and capture reports a blocked image', async () => {
+    const path = 'eng/notes/figure.md';
+    const document = await documentOf(path);
+    const image = 'https://uploads.linear.app/diagram.png';
+    const bytes = Buffer.from('unsupported image bytes');
+    world.linear.uploads.push({filename:'diagram.png', assetUrl:image, bytes, size:bytes.length, contentType:'image/png'});
+    document.content = `# Figure\n\n![Diagram](${image})\n`;
+    touch(document);
+    await commit({[path]: null});
+
+    const {report, writes} = await sync();
+    assert.deepEqual(report.capture?.blocked.map((entry) => entry.path), [path]);
+    assert.deepEqual(report.sync?.skipped, [{path, reason:'capture-blocked'}]);
+    assert.deepEqual(report.sync?.trashed, []);
+    assert.ok(!writes.includes('TrashDocument'));
+    assert.notEqual(document.trashed, true);
+  });
+
+  it('still plans to trash documents when Git removes their folder mapping', async () => {
+    const path = 'combined/guide.md';
+    const {id} = await documentOf(path);
+    await commit({'combined/README.md': null});
+    const linearTip = await rev('refs/mdbisync/linear');
+    const trackedTip = await rev('refs/heads/main');
+    const plan = await mergeLocally(fixture.remote, linearTip, trackedTip, new Map(Object.entries(await ids())));
+    assert.ok(plan.changes.some((change) => change.kind === 'trash' && change.path === path && change.id === id));
   });
 
   it('L2-04: a file moved inside its project renames its document; the id stays', async () => {

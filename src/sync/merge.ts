@@ -186,7 +186,9 @@ export async function mergeLocally(git: Git, linear: Oid, tracked: Oid, ids: IdM
     if (to === undefined) {
       // A file the merge result keeps but the sync leaves out: its document stays as it was.
       if (resultSide.leftOutPaths.has(from)) continue;
-      changes.push({ kind: 'trash', id: entry.id, path: from });
+      // Capture can record an id for a blocked document without recording a file.
+      // Only a recorded file can have been removed from the synchronized tree.
+      if (linearSide.mapping.files.has(from)) changes.push({ kind: 'trash', id: entry.id, path: from });
       continue;
     }
     claimed.add(to);

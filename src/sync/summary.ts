@@ -13,6 +13,7 @@ import { type FormatProblemsResult } from './format-problems.ts';
 export const SKIP_REASON_TEXTS: Record<SkipReason, string> = {
   'pull-repair-pending': 'waiting for the pull request carrying its image or link repair to merge',
   'edited-in-linear': 'changed in Linear since it was read; the next run takes that change in and writes again',
+  'capture-blocked': 'capture reported a finding; its document stays live in Linear',
   'missing-in-linear': 'not found in Linear, or in its trash; the next run takes that in',
   conflict: 'changed on both sides in a way git cannot merge; it is written when the conflict is resolved',
   suspended: 'waits for its suspended changes to reach the main branch',

@@ -370,7 +370,7 @@ async function setupLive(ctx: RunContext, deps: RunnerDeps, appName: string, loc
   const trash: Record<string, { before: number; after?: number }> = {};
   const synced = new Set(manifest.files.filter((file) => file.synced && !heldBack(file)).map((file) => file.path));
   const folders = annotatedFolders(readmes);
-  const additions = ctx.scenario.steps.reduce((count, step) => count + (['git.add', 'git.copy', 'linear.create'].includes(`${step.kind}.${step.action}`) ? 1 : 0), 0);
+  const additions = ctx.scenario.steps.filter((step) => ['git.add', 'git.copy', 'linear.create', 'linear.create-page'].includes(`${step.kind}.${step.action}`)).length;
   ctx.observations.set('zone.trash', trash);
   for (const key of tree.teams) {
     const planned = [...tree.paths].filter(([target, source]) => {

@@ -25,7 +25,7 @@ import { fixText } from '../../../src/format/fix.ts';
 import { blockedBySetupStop, classify, EnvBlockedError, HarnessGapError, ProductError } from './results.ts';
 import { finishPersonClone } from './person-git.ts';
 import type { SoakFailureReport } from './soak-evidence.ts';
-import { INVARIANT_CHECKS, bodyOf, compare, editsFound, holdsToken, lostEdits, differingPaths, evaluateAssertion, fileHash, gitLinks, linearLinks, REF_HISTORY_TIMES, sameAsFile } from './checks.ts';
+import { INVARIANT_CHECKS, bodyOf, compare, editsFound, holdsToken, lostEdits, differingPaths, evaluateAssertion, fileHash, gitLinks, linearLinks, REF_HISTORY_TIMES, sameAsFile, type Sides } from './checks.ts';
 import { offlineInput, readInput, runFormatCommand, writeInput } from './offline.ts';
 import { BANK_DIR, engineForm, goldenMarkdownPath, loadBank, probedFixtures, readFixture } from '../../probe/bank.ts';
 import { GraphQLTransport } from '../../../src/linear/transport.ts';
@@ -1455,6 +1455,22 @@ const soakToken = (edits: Record<Actor, number>) => `abcdef-${String(edits['edit
 const SOAK = { durationMs: 86_400_000, scheduleMs: 300_000, invariantIntervalMs: 3_600_000, actors: ['editor-a', 'editor-b', 'git'] as readonly Actor[], seed: '173', lastToken: soakToken };
 
 describe('oracles', () => {
+  it('lets I7 retain an id without a file only for a live document with a current capture block', async () => {
+    const path = 'eng/guide.md';
+    const id = 'guide';
+    const blocked = [{path, id, findings: [{reason: 'unsupported-type'}]}];
+    const results = [{report: {capture: {ok: true, blocked}}}];
+    const ctx = {engine: {results}} as unknown as RunContext;
+    const document = {id, archivedAt: null, trashed: false};
+    const readSides = async () => ({files: new Map(), ids: new Map([[path, {id}]]), documents: new Map([[id, document]])}) as unknown as Sides;
+    assert.equal((await INVARIANT_CHECKS.I7(ctx, readSides)).ok, true);
+    document.trashed = true;
+    assert.equal((await INVARIANT_CHECKS.I7(ctx, readSides)).ok, false);
+    document.trashed = false;
+    results.push({report: {capture: {ok: true, blocked: []}}});
+    assert.equal((await INVARIANT_CHECKS.I7(ctx, readSides)).ok, false);
+  });
+
   it('give an unchanged file its body by the engine\'s rule as its form, in the bank and the corpus alike', () => {
     for (const name of ['bank', 'full'] as const) {
       const input = offlineInput(name);
