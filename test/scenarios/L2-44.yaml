@@ -14,6 +14,7 @@
     { "kind": "linear", "action": "trash", "args": { "actor": "editor-a", "target": "003-rate-limits-per-partner.md" } },
     { "kind": "run", "action": "settle", "args": {} },
     { "kind": "linear", "action": "restore", "args": { "actor": "editor-a", "target": "003-rate-limits-per-partner.md" } },
+    { "kind": "git", "action": "edit", "args": { "target": "0011-idempotent-order-intake.md" } },
     { "kind": "run", "action": "settle", "args": {} }
   ],
   "checks": {
@@ -31,10 +32,11 @@
     "assertions": [
       { "subject": "capture.targetRemoved", "operator": "equal", "expected": true },
       { "subject": "capture.targetBlockedReasons", "operator": "equal", "expected": ["unsupported-type"] },
-      { "subject": "tracked.documentPathExists", "operator": "equal", "expected": false },
+      { "subject": "capture.targetBlockedWhileWritingGitEdit", "operator": "equal", "expected": true },
+      { "subject": "tracked.body", "operator": "equal", "expected": null },
       { "subject": "documents.state", "operator": "equal", "expected": "active" },
       { "subject": "documents.createdState", "operator": "equal", "expected": "active" },
-      { "subject": "sync.trashedPaths", "operator": "equal", "expected": [] }
+      { "subject": "writes.linearTrashRequests", "operator": "equal", "expected": 0 }
     ]
   }
 }

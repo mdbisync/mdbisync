@@ -159,6 +159,7 @@ export async function mergeLocally(git: Git, linear: Oid, tracked: Oid, ids: IdM
   const unchanged: KeepChange[] = [];
   const held: HeldRename[] = [];
   const claimed = new Set<string>();
+  const unsyncedLinearPaths = new Set(linearSide.mapping.unsynced.map(({path}) => path));
   const blobs = await readBlobs(git, [...linearSide.files.values(), ...resultSide.files.values()].map((file) => file.oid));
   const body = (oid: Oid) => splitFile((blobs.get(oid) as Buffer).toString('utf8')).body;
 
@@ -187,8 +188,8 @@ export async function mergeLocally(git: Git, linear: Oid, tracked: Oid, ids: IdM
       // A file the merge result keeps but the sync leaves out: its document stays as it was.
       if (resultSide.leftOutPaths.has(from)) continue;
       // Capture can record an id for a blocked document without recording a file.
-      // Only a recorded file can have been removed from the synchronized tree.
-      if (linearSide.mapping.files.has(from)) changes.push({ kind: 'trash', id: entry.id, path: from });
+      // An earlier record may still hold the path as a symlink or another unsynced entry.
+      if (linearSide.mapping.files.has(from) || unsyncedLinearPaths.has(from)) changes.push({ kind: 'trash', id: entry.id, path: from });
       continue;
     }
     claimed.add(to);

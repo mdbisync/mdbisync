@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { runCli } from '../cli.ts';
@@ -500,6 +500,24 @@ describe('sync: the tracked branch to Linear', () => {
     const trackedTip = await rev('refs/heads/main');
     const plan = await mergeLocally(fixture.remote, linearTip, trackedTip, new Map(Object.entries(await ids())));
     assert.ok(plan.changes.some((change) => change.kind === 'trash' && change.path === path && change.id === id));
+  });
+
+  it('trashes a document when Git deletes its recorded path after substituting a symlink', async () => {
+    const path = 'eng/notes/review.md';
+    const document = await documentOf(path);
+    await rm(join(personDir, path));
+    await symlink('plan.md', join(personDir, path));
+    await commit({});
+    const replaced = await sync();
+    assert.equal(replaced.result.exitCode, 0, replaced.result.stderr);
+    assert.notEqual(document.trashed, true);
+
+    await commit({[path]: null});
+    const deleted = await sync();
+    assert.equal(deleted.result.exitCode, 0, deleted.result.stderr);
+    assert.deepEqual(deleted.report.sync?.trashed, [path]);
+    assert.ok(deleted.writes.includes('TrashDocument'));
+    assert.equal(document.trashed, true);
   });
 
   it('L2-04: a file moved inside its project renames its document; the id stays', async () => {

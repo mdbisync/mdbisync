@@ -1149,10 +1149,16 @@ export const SUBJECTS: Record<string, Compute> = {
         (entry.findings as Array<{reason?: string}>).flatMap(({reason}) => reason === undefined ? [] : [reason]));
     })));
   },
-  'sync.trashedPaths': async (env) => sorted(new Set(ownResults(env.ctx).flatMap(({report}) => {
-    const { value } = pathValue(report, ['sync', 'trashed']);
-    return Array.isArray(value) ? value as string[] : [];
-  }))),
+  'capture.targetBlockedWhileWritingGitEdit': async (env) => {
+    const { path } = await target(env);
+    const edits = new Set(env.ctx.edits.filter((edit) => edit.side === 'git').map((edit) => edit.path));
+    return ownResults(env.ctx).some(({report}) => {
+      const { value: blocked } = pathValue(report, ['capture', 'blocked']);
+      const { value: updated } = pathValue(report, ['sync', 'updated']);
+      return Array.isArray(blocked) && blocked.some((entry) => entry.path === path)
+        && Array.isArray(updated) && updated.some((path) => edits.has(path));
+    });
+  },
   // Every link with a fragment to another synchronized document keeps its fragment on the document URL.
   'documents.supportedAnchorsPreserved': async (env) => {
     const view = await env.view();
@@ -2150,6 +2156,10 @@ export const SUBJECTS: Record<string, Compute> = {
 
   // --- writes and budget ----------------------------------------------------------------------
   'writes.linear': async (env) => documentWrites(env.ctx),
+  'writes.linearTrashRequests': async (env) => {
+    if (env.ctx.proxy === null) throw new EnvBlockedError('trash requests require the local Linear proxy');
+    return proxyRecordsSinceStart(env.ctx).filter((record) => record.operation === 'TrashDocument' && record.kind === 'mutation').length;
+  },
   'writes.git': async (env) => gitWrites(env.ctx),
   'writes.total': async (env) => documentWrites(env.ctx) + (await gitWrites(env.ctx)) + (await pullRequestsSinceStart(env.ctx)).length,
   'proxy.injectedOperations': async (env) => proxyRecordsSinceStart(env.ctx).filter((record) => record.injected).map((record) => record.operation),
