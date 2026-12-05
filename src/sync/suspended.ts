@@ -15,6 +15,7 @@ import { type RunContext } from '../run/preflight.ts';
 import { checkpoint } from '../test-hooks.ts';
 import { GitOutputLimitError } from '../state/git.ts';
 import { VERSION } from '../version.ts';
+import { message } from '../messages.ts';
 import { listPaths, readBlobs } from '../state/objects.ts';
 import { branchRef, commitIds, commitTree, isAncestor, listTree, pushAtomic, readIds, readLaneBases, readReservedIds, readSupersededIds, readWrittenHashes, readWrittenMacs, showCommit, stateRef, suspendedBranch, type CommitIdentity, type Git, type IdMap, type LaneBases, type LaneBasesRecord, type Oid, type PushedRecord, type StateConfig, type StateSnapshot } from '../state/index.ts';
 import { knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
@@ -131,7 +132,26 @@ async function laneBases(context: RunContext, options: LaneOptions, ids: IdMap):
   const signed = context.pushedKey.verifiedLaneBases(laneRef(options), await readLaneBases(context.git, options.state.ids));
   if (signed !== undefined) return signed;
   const pushed = lastPushed(context, options, ids);
-  return pushed === undefined ? undefined : { head: pushed, bases: await recordedBases(context.git, pushed) };
+  return pushed === undefined || !(await present(context.git, pushed)) ? undefined : { head: pushed, bases: await recordedBases(context.git, pushed) };
+}
+
+/**
+ * `commit` is `tip` or below it. A commit this clone does not have, such as the head of a branch someone has since
+ * replaced, is not: the record of it names nothing the lane holds.
+ */
+async function holds(git: Git, tip: Oid, commit: Oid): Promise<boolean> {
+  return commit === tip || (await present(git, commit) && await isAncestor(git, commit, tip));
+}
+
+/**
+ * This clone has `commit`: a record may name one no fetched ref holds. A shallow clone (or one with grafts) may lack it
+ * though the tracked branch holds it, and then nothing tells a merged lane from one never merged: the run stops rather
+ * than rebuild a merged lane over the tracked branch.
+ */
+async function present(git: Git, commit: Oid): Promise<boolean> {
+  if ((await git.objectInfo(commit))?.type === 'commit') return true;
+  if (await git.rewritesHistory()) throw new Error(message('state.shallow-lane-head', { commit }));
+  return false;
 }
 
 /**
@@ -141,7 +161,7 @@ async function laneBases(context: RunContext, options: LaneOptions, ids: IdMap):
  */
 async function requireLaneBases(context: RunContext, options: LaneOptions, ids: IdMap, lane: Oid): Promise<LaneBases> {
   const recorded = await laneBases(context, options, ids);
-  if (recorded === undefined || (recorded.head !== lane && !(await isAncestor(context.git, recorded.head, lane)))) {
+  if (recorded === undefined || !(await holds(context.git, lane, recorded.head))) {
     throw new LaneBasesUnknown('The suspended branch has no bases the sync recorded for its head');
   }
   return { ...recorded.bases };
@@ -350,7 +370,7 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
     // GitHub may delete the branch once it merged: the sync's own record of the lane, not the episodes' unsigned head,
     // says what merged and from which Linear base.
     const recorded = await laneBases(context, options, ids);
-    if (recorded !== undefined && await isAncestor(git, recorded.head, tracked)) {
+    if (recorded !== undefined && await holds(git, tracked, recorded.head)) {
       return release(context, options, ids, paths, recorded.head, recorded.bases.linear, tracked);
     }
     const hold = await includeCapturedAssets(git, intake, ids, paths);

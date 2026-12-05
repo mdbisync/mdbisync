@@ -2,7 +2,8 @@
 
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { MAPPING_BUDGET_BYTES, MAPPING_FILE_BYTES, MAPPING_TREE_BYTES } from '../mapping/blobs.ts';
 import { loadMapping } from '../mapping/index.ts';
 import { LinearClient } from '../linear/index.ts';
@@ -164,6 +165,58 @@ describe('sync: pull request release', () => {
     await releaseHeld();
     assert.match((await documentOf(path)).content ?? '', /A later Linear edit/);
     assert.match(await show(`refs/heads/main:${path}`), /A later Linear edit/);
+  });
+
+  // A head of a branch someone has since replaced: no ref holds it, so a fresh clone never fetches it. The sync's signed
+  // record names it, or, in state an earlier version wrote, the sync's signed last push does.
+  for (const named of ['bases record', 'last push'] as const) it(`holds the lane when its ${named} names a head this clone does not have`, async () => {
+    const path = 'eng/notes/plan.md';
+    await suspendOne();
+    const remote = h.fixture.remote;
+    const gone = 'e'.repeat(40);
+    const idsTip = await rev('refs/mdbisync/ids');
+    let changes: Map<string, string | null>;
+    if (named === 'bases record') {
+      const recorded = JSON.parse(await show(`${idsTip}:${LANE_BASES_FILE}`)) as { bases: { tracked: string; linear: string; view?: string } };
+      changes = new Map([[LANE_BASES_FILE, `${JSON.stringify(TEST_PUSHED_KEY.laneBases(SUSPENDED, gone, recorded.bases))}\n`]]);
+    } else {
+      const recorded = await ids() as Record<string, { suspended?: { pushed?: string; pushedMac?: string } }>;
+      const pushed = TEST_PUSHED_KEY.record(SUSPENDED, gone);
+      for (const entry of Object.values(recorded)) if (entry.suspended?.pushed !== undefined) Object.assign(entry.suspended, { pushed: pushed.head, pushedMac: pushed.mac });
+      changes = new Map([[LANE_BASES_FILE, null], ['ids.json', `${JSON.stringify(recorded, null, 2)}\n`]]);
+    }
+    const next = await commitTree(remote, { parents: [idsTip], base: idsTip, changes, identity: IDENTITY, message: 'Edit' });
+    await remote.run(['update-ref', 'refs/mdbisync/ids', next, idsTip]);
+    const lane = await rev(SUSPENDED);
+    const held = await sync();
+    assert.equal(held.report.pullRequest?.suspended?.code, 'suspended-bases-unknown', held.result.stderr);
+    assert.equal(await rev(SUSPENDED), lane);
+    // With the branch deleted, the record names no merged head either: the lane is built again.
+    await remote.run(['update-ref', '-d', SUSPENDED, lane]);
+    const rebuilt = await sync();
+    assert.equal(rebuilt.report.pullRequest?.suspended?.code, undefined, rebuilt.result.stderr);
+    assert.equal(rebuilt.report.pullRequest?.suspended?.released, undefined);
+    assert.match(await show(`${SUSPENDED}:${path}`), /Held Linear edit/);
+    // The rebuilt lane records its own bases, signed, for its new head.
+    const record = JSON.parse(await show(`refs/mdbisync/ids:${LANE_BASES_FILE}`)) as { head: string };
+    assert.equal(record.head, await rev(SUSPENDED));
+  });
+
+  it('stops rather than rebuild a deleted lane when a shallow clone lacks its recorded head', async (t) => {
+    await suspendOne();
+    const remote = h.fixture.remote;
+    const idsTip = await rev('refs/mdbisync/ids');
+    const recorded = JSON.parse(await show(`${idsTip}:${LANE_BASES_FILE}`)) as { bases: { tracked: string; linear: string; view?: string } };
+    const record = TEST_PUSHED_KEY.laneBases(SUSPENDED, 'e'.repeat(40), recorded.bases);
+    const next = await commitTree(remote, { parents: [idsTip], base: idsTip, changes: new Map([[LANE_BASES_FILE, `${JSON.stringify(record)}\n`]]), identity: IDENTITY, message: 'Edit' });
+    await remote.run(['update-ref', 'refs/mdbisync/ids', next, idsTip]);
+    await remote.run(['update-ref', '-d', SUSPENDED, await rev(SUSPENDED)]);
+    // The engine's clone is shallow: git cannot vouch for the history below its boundary.
+    const shallow = join(h.cwd, '.git', 'shallow');
+    await writeFile(shallow, '');
+    t.after(() => rm(shallow, { force: true }));
+    await assert.rejects(sync(), /not in this clone's shallow history/);
+    assert.equal((await remote.run(['rev-parse', '--verify', '--quiet', SUSPENDED], { okCodes: [0, 1] })).code, 1, 'rebuilt the lane');
   });
 
   it('takes the bases of the sync\'s own last push from state an earlier version wrote, without a bases record', async () => {

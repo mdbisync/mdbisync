@@ -173,6 +173,7 @@ export const MESSAGES = {
   'state.invalid-entry': '{file} has an invalid entry',
   'state.file-missing': '{file} is missing in state commit {commit}',
   'state.invalid-json': '{file} in {commit} is not valid JSON',
+  'state.shallow-lane-head': "the suspended lane's recorded head {commit} is not in this clone's shallow history; check out the full history (fetch-depth: 0)",
   'state.not-object': '{file} in {commit} is not a JSON object',
 
   // Linear and its storage.
