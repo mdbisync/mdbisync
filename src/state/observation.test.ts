@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { commitTree } from './objects.ts';
-import { signObservation, signedObservation, trustedObservation } from './observation.ts';
+import { signIdsTrailers, signObservation, signedObservation, trustedObservation } from './observation.ts';
 import { PushedKey } from './pushed.ts';
 import { IDENTITY, type Fixture, createFixture } from './test-helpers.ts';
+import { runScaleScript } from '../scale-test-helpers.ts';
 
 describe('state: signed linear commits', () => {
   let fixture: Fixture;
@@ -96,5 +97,32 @@ describe('state: signed linear commits', () => {
     const record = await commitTree(fixture.remote, { parents: [planted, main], base: main, changes: new Map(), message: 'Sync: merge', identity: IDENTITY, skipIfUnchanged: false });
     assert.ok(await trustedObservation(fixture.remote, record, merged, key));
     assert.ok(await trustedObservation(fixture.remote, await commit({ 'docs/a.md': '# A\n' }, { sign: key }), main, key));
+  });
+
+  it('drops only the final line breaks of a message it signs', () => {
+    const sign = signObservation(key);
+    const tree = '1'.repeat(40);
+    assert.match(sign(tree, [], 'A\n\nB\n\n\n'), /^A\n\nB\n\nSync-signature: [0-9a-f]{64}\n$/);
+    assert.match(signIdsTrailers(key, tree)(tree, [], 'A\n\n'), /^A\n\nCapture-observation: 1{40}\n\nSync-signature: [0-9a-f]{64}\n$/);
+  });
+
+  // The final line breaks were found by a pattern not anchored at its start,
+  // which rescanned a long run of them inside the message from every one.
+  it('signs a message holding a long run of line breaks in a fraction of a second', { timeout: 160_000 }, () => {
+    const timings = runScaleScript<number[]>({
+      observation: new URL('./observation.ts', import.meta.url), pushed: new URL('./pushed.ts', import.meta.url),
+    }, `
+      const key = new pushed.PushedKey('secret', 'owner/repo');
+      const message = 'a' + '\\n'.repeat(250000) + 'b\\n';
+      const tree = '1'.repeat(40);
+      const timings = [];
+      for (const sign of [observation.signObservation(key), observation.signIdsTrailers(key, tree)]) {
+        const start = performance.now();
+        sign(tree, [], message);
+        timings.push(performance.now() - start);
+      }
+      console.log(JSON.stringify(timings));
+    `, 150_000);
+    for (const ms of timings) assert.ok(ms < 1_000, `signing ${Math.round(ms)} ms`);
   });
 });

@@ -15,7 +15,7 @@ import { fixLinearText, joinFile, linkedFileCheck, lintRecorded, sameAsLinear, s
 import { type LinearDocument, type StopReason, LinearError, LinearStoppedError, describeLinearError, isTransientLinearError } from '../linear/index.ts';
 import { renderStop } from '../run/stop.ts';
 import { documentUrlBase, hasDocumentLinks, linksFromLinear, linksLinearDocuments, linksToLinear, workspaceUrlKey, type LinkSpellings } from '../initial-sync/links.ts';
-import { MarkdownLimitError, linearMarkersAsText, markdownBaseline } from '../format/markdown.ts';
+import { MarkdownLimitError, linearMarkersAsText, markdownBaseline, withoutTrailingNewlines } from '../format/markdown.ts';
 import { annotatedPlaces, placeId } from '../initial-sync/plan.ts';
 import { checkFileTargets, FileTargetsAddedError } from '../initial-sync/uploads.ts';
 import { type RunContext } from '../run/preflight.ts';
@@ -510,7 +510,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       }
     }
     /** Whether a reading of a document read again is what the tracked branch holds there. */
-    const readsAsTracked = (path: string, text: string) => trackedBodies.has(path) && trackedBodies.get(path)!.replace(/\n+$/, '') === splitFile(text).body.replace(/\n+$/, '');
+    const readsAsTracked = (path: string, text: string) => trackedBodies.has(path) && withoutTrailingNewlines(trackedBodies.get(path)!) === withoutTrailingNewlines(splitFile(text).body);
     for (const doc of work.values()) {
       if (!live(doc)) continue;
       try {

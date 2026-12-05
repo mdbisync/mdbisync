@@ -387,6 +387,8 @@ export function pullRequestHarness() {
     get start() { return start; },
     set start(value: typeof start) { start = value; },
     get syncValues() { return syncValues; },
+    /** The engine's own clone, where each run works. */
+    get cwd() { return cwd; },
     get normalValues() { return normalValues; },
     githubRequests,
     cli,

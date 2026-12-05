@@ -22,12 +22,23 @@ export function signObservation(key: PushedKey): (tree: Oid, parents: readonly O
 /** Signs the checkpoints and the `linear` observation they describe. */
 export function signIdsTrailers(key: PushedKey, observation: Oid): (tree: Oid, parents: readonly Oid[], message: string) => string {
   const sign = signMessage(key.idsTrailersMac.bind(key));
-  return (tree, parents, message) => sign(tree, parents, `${message.replace(/\n+$/, '')}\n\nCapture-observation: ${observation}`);
+  return (tree, parents, message) => sign(tree, parents, `${withoutFinalNewlines(message)}\n\nCapture-observation: ${observation}`);
+}
+
+/**
+ * The message without its final line breaks, found from the end: a long run inside costs nothing. The state
+ * modules do not depend on the Markdown ones, so this repeats `withoutTrailingNewlines` there; what the signature
+ * covers must not change, so a change to either is no reason to change the other.
+ */
+function withoutFinalNewlines(message: string): string {
+  let end = message.length;
+  while (end > 0 && message[end - 1] === '\n') end--;
+  return message.slice(0, end);
 }
 
 function signMessage(mac: (tree: Oid, parents: readonly Oid[], text: string) => string): (tree: Oid, parents: readonly Oid[], message: string) => string {
   return (tree, parents, message) => {
-    const text = message.replace(/\n+$/, '');
+    const text = withoutFinalNewlines(message);
     return `${text}\n\n${SIGNATURE}: ${mac(tree, parents, text)}\n`;
   };
 }

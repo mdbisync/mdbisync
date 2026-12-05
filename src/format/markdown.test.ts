@@ -9,9 +9,10 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
 import { EditMap } from 'micromark-util-edit-map';
-import { MarkdownLimitError, MARKDOWN_MAX_DEPTH, MARKDOWN_MAX_NODES, bracketedLabel, codeSpans, decodedDestinationPath, joinFile, linearMarkersAsText, linkDestination, nestedFileBlocksOnItemLine, parse, sameAsLinear, sameMarkdown, splitFile, visit } from './markdown.ts';
+import { MarkdownLimitError, MARKDOWN_MAX_DEPTH, MARKDOWN_MAX_NODES, bracketedLabel, codeSpans, decodedDestinationPath, joinFile, linearMarkersAsText, linkDestination, nestedFileBlocksOnItemLine, parse, sameAsLinear, sameMarkdown, splitFile, visit, withoutTrailingNewlines } from './markdown.ts';
 import { lintText } from './lint.ts';
 import { fixLinearText, fixText } from './fix.ts';
+import { runScaleScript } from '../scale-test-helpers.ts';
 
 describe('Markdown traversal limits', () => {
   it('refuses inline runs that take the parser minutes, counting their work as it goes', () => {
@@ -826,5 +827,30 @@ describe('linkDestination', () => {
       assert.ok(lintMs < 10 * parseMs + 5_000, times);
       assert.ok(fixMs < 10 * parseMs + 5_000, times);
     }
+  });
+});
+
+// The suspended lane and the capture's reread compare a reading with git's file without its final line breaks.
+describe('withoutTrailingNewlines', () => {
+  it('drops the final line breaks and nothing else, as /\\n+$/ did', () => {
+    for (const text of ['', '\n', '\n\n', 'a', 'a\n', 'a\n\n\n', 'a\n\nb', 'a\n\nb\n', 'a\r\n', 'a\n \n', '\na']) {
+      assert.equal(withoutTrailingNewlines(text), text.replace(/\n+$/, ''), JSON.stringify(text));
+    }
+  });
+
+  // The pattern was not anchored at its start, so it rescanned a long run of
+  // line breaks inside the text from every one of them.
+  it('trims a text holding a long run of line breaks in a fraction of a second', { timeout: 160_000 }, () => {
+    const timings = runScaleScript<Array<{ ms: number; length: number }>>({ markdown: new URL('./markdown.ts', import.meta.url) }, `
+      const timings = [];
+      for (const text of ['a' + '\\n'.repeat(250000) + 'b\\n', 'a' + '\\n'.repeat(250000)]) {
+        const start = performance.now();
+        const length = markdown.withoutTrailingNewlines(text).length;
+        timings.push({ ms: performance.now() - start, length });
+      }
+      console.log(JSON.stringify(timings));
+    `, 150_000);
+    assert.deepEqual(timings.map(({ length }) => length), [250002, 1]);
+    for (const { ms } of timings) assert.ok(ms < 1_000, `withoutTrailingNewlines ${Math.round(ms)} ms`);
   });
 });
