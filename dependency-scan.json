@@ -2,8 +2,8 @@
   "schema": 1,
   "release": "v1.0.3",
   "commit": "98373f626235103cef95c16e84818b1d717b8e00",
-  "checked": "2026-12-04T20:59:14Z",
-  "run": "https://github.com/mdbisync/mdbisync/actions/runs/47424047020",
-  "high": 0,
+  "checked": "2026-12-05T08:02:02Z",
+  "run": "https://github.com/mdbisync/mdbisync/actions/runs/47496992336",
+  "high": 1,
   "critical": 0
 }
