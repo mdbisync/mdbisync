@@ -380,9 +380,16 @@ export interface IdEntry {
   capturedWith?: string;
   /** The active hold; retained across renames and captured removals. */
   suspended?: SuspensionEpisode;
-  /** First write after release must use this Linear commit as its base. */
+  /**
+   * First write after release must use this Linear commit as the merge base of `releasePaths`. Used only with
+   * `releaseMac`, the sync's signature of the release (`PushedKey.releaseMac`), while `releaseHead`, the tracked head
+   * the suspended batch merged as, is on the tracked branch (`release-provenance.ts`).
+   */
   releaseBase?: Oid;
   releasePaths?: string[];
+  releaseHead?: Oid;
+  /** A value in any other form than the sync's signature reads as none. */
+  releaseMac?: string;
   /** The document's own decoration while the sync shows a mark. */
   saved?: { icon: string | null; color: string | null; notice?: MarkNotice; hold?: HoldNotice };
 }

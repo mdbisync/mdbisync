@@ -124,7 +124,8 @@ export interface HeldRename {
  * Merges `tracked` into `linear` with git's merge (renames detected) and
  * compares the result with the `linear` tip. `ids` maps the tip's
  * synchronized paths to documents; a path whose document is unknown is
- * created.
+ * created. A release in `ids` chooses the merge base of its paths, so the
+ * caller passes only releases it verified (`dropUnverifiedReleases`).
  */
 export async function mergeLocally(git: Git, linear: Oid, tracked: Oid, ids: IdMap, facts: LinearFacts = LINEAR_FACTS, options: MergeOptions = {}): Promise<LocalMerge> {
   let mergeTracked = tracked;

@@ -31,6 +31,7 @@ import { type Side, lastSynchronized } from './merge.ts';
 import { lengthRefusal } from '../linear/index.ts';
 import { createAssetCapture, uploadAccessProbe, AttachmentBudgetError, ImageBlockedError, DownloadRetryError, type CapturedAssets, withNewUploadUrls } from './assets.ts';
 import { addRecordedPlainFiles, repairSet, signRepair, signedRepair } from './pull-repairs.ts';
+import { dropUnverifiedReleases } from './release-provenance.ts';
 import { checkImageRepairSize, imageLinks, ImageRepairBudgetError } from './image-links.ts';
 import { rebuildIds } from './rebuild.ts';
 import { pendingMove, syncedPlaces } from './tracked-places.ts';
@@ -131,6 +132,8 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
   if (base === null) throw new Error(message('sync.needs-initial-sync'));
   const identity = options.identity ?? context.identity;
   const ids = await readIds(git, state.ids);
+  // A release the sync cannot vouch for keeps no entry and is not carried into the ids this capture writes.
+  await dropUnverifiedReleases(git, ids, context.pushedKey, fetched.tracked);
   const uploads = await readUploads(git, state.uploads, context.pushedKey);
   const reserved = await readReservedIds(git, state.ids);
   // The write step relinks the documents that still name a superseded id; until then a link by it reads back as the

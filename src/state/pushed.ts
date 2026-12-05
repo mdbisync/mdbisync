@@ -121,6 +121,20 @@ export class PushedKey {
     return timingSafeEqual(Buffer.from(this.writtenMac(path, id, hash, observedDigest), 'hex'), Buffer.from(mac, 'hex'));
   }
 
+  /**
+   * The signature of a release the sync recorded when a suspended batch merged: the document's id, the `linear`
+   * commit the released paths take as their merge base, those paths and the tracked head the batch merged as,
+   * bound to this repository (see `release-provenance.ts`).
+   */
+  releaseMac(id: string, base: Oid, paths: readonly string[], head: Oid): string {
+    return createHmac('sha256', this.#key).update(JSON.stringify(['release-v1', this.#repository, id, base, paths, head])).digest('hex');
+  }
+
+  verifiesRelease(id: string, base: Oid, paths: readonly string[], head: Oid, mac: unknown): boolean {
+    if (typeof mac !== 'string' || !PUSHED_MAC.test(mac)) return false;
+    return timingSafeEqual(Buffer.from(this.releaseMac(id, base, paths, head), 'hex'), Buffer.from(mac, 'hex'));
+  }
+
   /** Bind a Linear body digest to its path, document and recorded file version. */
   observedMac(path: string, id: string, blob: Oid, digest: string): string {
     return createHmac('sha256', this.#key).update(JSON.stringify(['observed-v1', this.#repository, path, id, blob, digest])).digest('hex');

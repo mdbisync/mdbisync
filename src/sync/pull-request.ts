@@ -70,6 +70,7 @@ import {
 import { HOLD_MARK_LIMIT, type HoldMarksResult, type HoldWriteFailure, LINEAR_MESSAGE_LENGTH, linkTarget, singleLine } from './hold.ts';
 import { CHECKS_MISSING_ADVICE, DEFAULT_CHECK_DEADLINE_MINUTES, checkExpectation, checksAgain, checksAgainTrailer, checksMissing, codeNames, expectedChecks, headNote, missingText, headSince, pastDeadline, readMainVerdict, readRedMainNote, redMainNote, type RedMainHold, type RequiredCheck } from './deadline.ts';
 import { LaneMoved, LaneConflict, commitLaneIds, maintainSuspended, suspendBatch, suspendedPaths, type SuspendedResult } from './suspended.ts';
+import { dropUnverifiedReleases } from './release-provenance.ts';
 import { cleanMergeAfterHookFixes, knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
 import { checkPushScope, codePath, UnverifiedHead, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
@@ -646,7 +647,13 @@ async function pushSyncBranch(context: RunContext, options: PullRequestOptions, 
   await checkPushScope(git, context.fetched.tracked, next, context.mapping.zones);
   const ids = options.state.ids;
   const updates: RefUpdate[] = [{ ref: branchRef(options.config.syncBranch), expected, next }];
-  const idsTip = ids === null ? null : await commitLaneIds(context, ids, await readIds(git, ids), 'Sync: record the sync branch head', options.identity, context.pushedKey.record(branchRef(options.config.syncBranch), next));
+  let idsTip: Oid | null = null;
+  if (ids !== null) {
+    const entries = await readIds(git, ids);
+    // A release the sync cannot vouch for is not written back with the record of this head.
+    await dropUnverifiedReleases(git, entries, context.pushedKey, context.fetched.tracked);
+    idsTip = await commitLaneIds(context, ids, entries, 'Sync: record the sync branch head', options.identity, context.pushedKey.record(branchRef(options.config.syncBranch), next));
+  }
   if (idsTip !== null) updates.push({ ref: stateRef(options.config, 'ids'), expected: ids, next: idsTip });
   const pushed = await pushAtomic(git, options.config, updates);
   if (pushed.ok && idsTip !== null) options.state.ids = idsTip;

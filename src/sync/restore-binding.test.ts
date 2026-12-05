@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { IdEntry } from '../state/index.ts';
 import { type FakeDocument, touch } from '../setup/test-helpers.ts';
+import { TEST_PUSHED_KEY } from '../state/test-helpers.ts';
 import { pullRequestHarness } from './pull-request-test-helpers.ts';
+import { signRelease } from './release-provenance.ts';
 
 const PATH = 'eng/backend/notes.md';
 const NOTICE = '7d0c1e1a-3b2f-4c5d-8e9f-0a1b2c3d4e5f';
@@ -40,7 +42,11 @@ describe('restores and marks stay inside the configured places', () => {
     let other: string | undefined;
     if (withoutPath) other = await h.commitFile(await h.rev('refs/mdbisync/linear'), PATH, null);
     ids[PATH] = entry('outside-doc');
-    if (other !== undefined) ids[PATH] = { ...ids[PATH]!, releaseBase: other };
+    if (other !== undefined) {
+      // A release the sync signed: a batch merged on the tracked branch that the `linear` tip has not taken in yet.
+      await h.gitEdit('notes.txt', 'Merged batch.\n');
+      signRelease(TEST_PUSHED_KEY, ids[PATH]!, other, [PATH], await h.rev('refs/heads/main'));
+    }
     await h.editRef('refs/mdbisync/ids', 'ids.json', JSON.stringify(ids), 'Edit', other);
   }
 

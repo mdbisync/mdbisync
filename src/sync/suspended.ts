@@ -1,6 +1,7 @@
 // The suspended lane keeps its own merge bases: normal merges carry the
 // failed batch's history with its tree set aside, so topology is insufficient.
 import { checkedPullView, type RepairGate } from './pull-repairs.ts';
+import { clearRelease, dropUnverifiedReleases, signRelease } from './release-provenance.ts';
 import { randomUUID } from 'node:crypto';
 import { splitFile } from '../format/index.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
@@ -266,8 +267,7 @@ async function addEpisodes(context: RunContext, options: LaneOptions, ids: IdMap
     entry.suspended = { noticeId: randomUUID(), paths: [path], checks: [...checks], ...(timedOut.length > 0 ? { timedOut: [...timedOut] } : {}) };
     // The batch was read by the running version: its next run has nothing to read again.
     entry.capturedWith = VERSION;
-    delete entry.releaseBase;
-    delete entry.releasePaths;
+    clearRelease(entry);
   }
 }
 
@@ -277,6 +277,8 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
   const linear = options.state.linear;
   if (linear === null) return undefined;
   const ids = await readIds(git, options.state.ids);
+  // The lane writes these ids back: a release the sync cannot vouch for is not carried along.
+  await dropUnverifiedReleases(git, ids, context.pushedKey, context.fetched.tracked);
   const paths = suspendedPaths(ids);
   // Finish a deferred close (or a crash after the atomic push) before release
   // can replace the set-aside head. The normal lane must preserve it too.
@@ -460,8 +462,8 @@ async function release(context: RunContext, options: LaneOptions, ids: IdMap, pa
   for (const [path, entry] of ids) if (entry.suspended !== undefined) {
     delete entry.suspended;
     delete entry.capturedWith;
-    entry.releaseBase = linearBase;
-    entry.releasePaths = first ? [...paths].sort() : [path];
+    // Signed: the ids ref is taken as any writer left it, and this base decides which side the next merge keeps.
+    signRelease(context.pushedKey, entry, linearBase, first ? [...paths].sort() : [path], tracked);
     first = false;
   }
   const normal = context.fetched.sync;
@@ -490,6 +492,7 @@ export async function suspendBatch(context: RunContext, options: LaneOptions, fa
   const tracked = context.fetched.tracked;
   const linear = options.state.linear as Oid;
   const ids = await readIds(git, options.state.ids);
+  await dropUnverifiedReleases(git, ids, context.pushedKey, tracked);
   const batchTree = await mergeTree(git, failed, tracked, undefined, ids, options.state.ids);
   const batch = await treeCommit(git, batchTree, failed);
   const paths = new Set(await changedPaths(git, tracked, batchTree));

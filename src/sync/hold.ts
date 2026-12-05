@@ -16,6 +16,7 @@ import { type RunContext } from '../run/preflight.ts';
 import { type HoldNotice, type IdEntry, type Oid, type StateConfig, type StateSnapshot, listTree, pushAtomic, readIds, stateRef } from '../state/index.ts';
 import { MARKS, resolveHold } from './marks.ts';
 import { commitLaneIds } from './suspended.ts';
+import { dropUnverifiedReleases } from './release-provenance.ts';
 import { message } from '../messages.ts';
 
 /** The most documents whose suspended mark or comment changes in one run; the rest follow in later runs. */
@@ -207,6 +208,8 @@ export async function reconcileHoldMarks(context: RunContext, options: HoldMarks
   const { git } = context;
   const result: HoldMarksResult = { set: [], updated: [], cleared: [], deferred: 0, removed: [] };
   const ids = await readIds(git, options.state.ids);
+  // A release the sync cannot vouch for keeps no entry here and is not written back with the marks.
+  await dropUnverifiedReleases(git, ids, context.pushedKey, context.fetched.tracked);
   const limit = options.limit ?? HOLD_MARK_LIMIT;
   const failure = options.failure;
   const batchFailure = options.batchFailure;

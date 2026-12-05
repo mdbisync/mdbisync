@@ -68,6 +68,7 @@ import { type Checkpoint, checkpoint as testCheckpoint, testStopAfterDocuments }
 import { nameFixingHooks } from './fix-hooks.ts';
 import { type CreateChange, type Decided, type DocumentChange, type KeepChange, type SideFile, type TrashChange, alreadyMerged, changePath, mergedInitialRecord, filesOf, knownIdLookup, lastSynchronized, tipLeftOut, mergeLocally } from './merge.ts';
 import { addRecordedPlainFiles, signRepair, signedRepair, signedRepairs } from './pull-repairs.ts';
+import { clearRelease, dropUnverifiedReleases } from './release-provenance.ts';
 import { type ConflictNotices, noConflictNotices, reconcileDocumentMark, releasedHold } from './marks.ts';
 import { stableId } from './stable-id.ts';
 import { suspendedPaths } from './suspended.ts';
@@ -235,6 +236,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const ids = await readIds(git, expected.ids);
   // The ids ref is taken as any writer left it: the plain files of the record's history always count.
   await addRecordedPlainFiles(git, ids, linearTip, context.pushedKey);
+  // A release chooses the merge base of its paths: only one the sync signed, for a merge the tracked branch holds,
+  // does, and no other is written back.
+  await dropUnverifiedReleases(git, ids, context.pushedKey, tracked);
   // Only a repair the sync signed is one (`signedRepair`): it alone vouches for a held text or makes its document
   // wait for its merge. Capture, earlier in the run, reads the document of any other again and records its repair anew.
   const signedIds = signedRepairs(ids, context.pushedKey);
@@ -1200,8 +1204,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const commit = await commitTree(git, { parents, base: merge.tree, changes, message, identity, skipIfUnchanged: plainTrailers.length === 0, sign: signObservation(context.pushedKey) });
     if (merged) {
       for (const [path, entry] of nextIds) if (entry.releaseBase !== undefined) {
-        delete entry.releaseBase;
-        delete entry.releasePaths;
+        clearRelease(entry);
         // A suspended Linear delete kept a tombstone until the lane released.
         if (!resultFiles.has(path) && !linearFiles.has(path)) forgetEntry(path);
       }
