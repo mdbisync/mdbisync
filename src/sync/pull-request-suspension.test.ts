@@ -778,12 +778,17 @@ describe('sync: pull request suspension', () => {
       assert.ok(released.report.pullRequest?.suspended?.released, released.summary);
       assert.deepEqual(released.report.pullRequest?.holdMarks?.changed, [path]);
       assert.deepEqual(released.report.pullRequest?.holdMarks?.cleared ?? [], []);
+      assert.deepEqual(released.report.sync?.trashed, []);
+      assert.notEqual(document.trashed, true);
       assert.equal(comment?.resolved, undefined);
       const next = await sync();
       assert.equal(next.result.exitCode, 0, next.result.stderr);
-      // The next run settles the hold from its own read: the release trashed the document again, so Linear refuses.
-      assert.deepEqual(next.report.pullRequest?.holdMarks?.unresolved?.map((item) => item.path), [path]);
+      // The next run reads the restored document and clears the hold.
+      assert.deepEqual(next.report.pullRequest?.holdMarks?.cleared, [path]);
+      assert.equal(next.report.pullRequest?.holdMarks?.unresolved, undefined);
       assert.equal(next.report.pullRequest?.holdMarks?.changed, undefined);
+      assert.equal(comment?.resolved, true);
+      assert.notEqual(document.trashed, true);
     });
 
     it('keeps its mark and comment when it moved out before its release', async () => {
