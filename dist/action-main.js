@@ -29029,7 +29029,7 @@ function notImplementedMessage(command) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION = true ? "1.0.4-rc.2" : packageJson.version;
+var VERSION = true ? "1.0.4-rc.3" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -47064,11 +47064,12 @@ function findMarkerLines(text6) {
   });
   return found;
 }
-function arm(source, after, before) {
-  const content4 = source.slice(after, before - 1);
-  while (content4[0] !== void 0 && lineText(content4[0]) === "") content4.shift();
-  while (content4.at(-1) !== void 0 && lineText(content4.at(-1)) === "") content4.pop();
-  return content4.join("").replace(/\r?\n$/, "");
+function conflictVersion(source, after, before) {
+  let start3 = after;
+  let end2 = before - 1;
+  while (start3 < end2 && lineText(source[start3]) === "") start3++;
+  while (end2 > start3 && lineText(source[end2 - 1]) === "") end2--;
+  return source.slice(start3, end2).join("").replace(/\r?\n$/, "");
 }
 function detectConflicts(text6) {
   const source = lines(text6);
@@ -47083,7 +47084,7 @@ function detectConflicts(text6) {
     } else if (marker.value === MARKERS.linear && start3 !== void 0 && middle === void 0) {
       middle = marker;
     } else if (marker.value === MARKERS.end && start3 !== void 0) {
-      found.push(middle === void 0 ? { startLine: start3.startLine, endLine: marker.endLine } : { startLine: start3.startLine, endLine: marker.endLine, git: arm(source, start3.endLine, middle.startLine), linear: arm(source, middle.endLine, marker.startLine) });
+      found.push(middle === void 0 ? { startLine: start3.startLine, endLine: marker.endLine } : { startLine: start3.startLine, endLine: marker.endLine, git: conflictVersion(source, start3.endLine, middle.startLine), linear: conflictVersion(source, middle.endLine, marker.startLine) });
       start3 = void 0;
       middle = void 0;
     } else if (start3 === void 0) {
@@ -55105,6 +55106,7 @@ async function mergeLocally(git, linear, tracked, ids, facts = LINEAR_FACTS, opt
   const unchanged = [];
   const held = [];
   const claimed = /* @__PURE__ */ new Set();
+  const unsyncedLinearPaths = new Set(linearSide.mapping.unsynced.map(({ path: path7 }) => path7));
   const blobs = await readBlobs(git, [...linearSide.files.values(), ...resultSide.files.values()].map((file) => file.oid));
   const body2 = (oid) => splitFile(blobs.get(oid).toString("utf8")).body;
   for (const [from, entry] of [...ids].sort(([a], [b]) => compare3(a, b))) {
@@ -55129,7 +55131,7 @@ async function mergeLocally(git, linear, tracked, ids, facts = LINEAR_FACTS, opt
     }
     if (to === void 0) {
       if (resultSide.leftOutPaths.has(from)) continue;
-      changes.push({ kind: "trash", id: entry.id, path: from });
+      if (linearSide.mapping.files.has(from) || unsyncedLinearPaths.has(from)) changes.push({ kind: "trash", id: entry.id, path: from });
       continue;
     }
     claimed.add(to);
@@ -57395,6 +57397,7 @@ async function writeTrackedToLinear(context, options) {
     return create(change);
   }
   async function trash(change) {
+    if (options.blockedIds?.has(change.id)) return skip(change.path, "capture-blocked");
     const document3 = await linear.getDocument(change.id, { withContent: true });
     const rereadAt = performance.now();
     if (document3 !== null && !document3.trashed && document3.archivedAt === null) {
@@ -62432,7 +62435,7 @@ async function runSyncCycle(context, options) {
   const marksDone = pullRequest.holdMarks === void 0 || pullRequest.holdMarks.code === void 0 && pullRequest.holdMarks.deferred === 0 && pullRequest.holdMarks.changed === void 0;
   const moved = holdChanges(pullRequest.holdMarks) > 0 || pullRequest.suspended?.changed === true || pullRequest.branchMoved || pullRequest.merged !== null || pullRequest.pullRequest?.opened === true;
   const createSyncBranch = context.fetched.sync === null && !pullRequest.branchMoved;
-  const write = await writeTrackedToLinear(context, { config: options.config, documentCap: options.documentCap, containers: captured.containers, createSyncBranch, state: captured.state, captured: captured.documents, ...options.transforms ? { transforms: options.transforms } : {} });
+  const write = await writeTrackedToLinear(context, { config: options.config, documentCap: options.documentCap, containers: captured.containers, createSyncBranch, state: captured.state, captured: captured.documents, blockedIds: new Set(captured.blocked.map(({ id }) => id)), ...options.transforms ? { transforms: options.transforms } : {} });
   const formatProblems2 = await formatProblemsPullRequest(context, { config: options.config, github: options.github, ...context.fetched.tracked === trackedTip ? { mapping: context.mapping } : {} });
   const formatMoved = formatProblems2.branchMoved || formatProblems2.closed !== null || formatProblems2.pullRequest?.opened === true || formatProblems2.pullRequest?.updated === true;
   return { complete: write.complete && marksDone && pullRequest.code === void 0 && captured.heldRemovals.length === 0 && formatProblems2.code === void 0, changed: changed2 || moved || write.changed || formatMoved, trackedTip, capture: captured, pullRequest, write, formatProblems: formatProblems2 };
@@ -62442,6 +62445,7 @@ async function runSyncCycle(context, options) {
 var SKIP_REASON_TEXTS = {
   "pull-repair-pending": "waiting for the pull request carrying its image or link repair to merge",
   "edited-in-linear": "changed in Linear since it was read; the next run takes that change in and writes again",
+  "capture-blocked": "capture reported a finding; its document stays live in Linear",
   "missing-in-linear": "not found in Linear, or in its trash; the next run takes that in",
   conflict: "changed on both sides in a way git cannot merge; it is written when the conflict is resolved",
   suspended: "waits for its suspended changes to reach the main branch",
