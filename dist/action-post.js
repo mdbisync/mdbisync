@@ -19684,6 +19684,7 @@ var MESSAGES = {
   "pull-request.push-rejected": "setup error ({code}): GitHub refused the push to the sync branch ({reason}); let the sync's GitHub App push to it",
   "pull-request.github-refused": "setup error ({code}): GitHub refused a request for the sync pull request (HTTP {status}); the job summary names it",
   "pull-request.suspended-asset-discovery": "the batch stays suspended ({code}). {reason}",
+  "pull-request.suspended-bases-unknown": "waits for a person ({code}): the suspended branch's head is not one the sync recorded its merge bases for; delete the suspended branch and the next run builds it again",
   // The setup check.
   "setup.left-out": "{count} files left out, not synced: {files}{more}",
   "setup.left-out-more": ", and {count} more",
@@ -19766,6 +19767,7 @@ var MESSAGES = {
   "state.invalid-entry": "{file} has an invalid entry",
   "state.file-missing": "{file} is missing in state commit {commit}",
   "state.invalid-json": "{file} in {commit} is not valid JSON",
+  "state.shallow-lane-head": "the suspended lane's recorded head {commit} is not in this clone's shallow history; check out the full history (fetch-depth: 0)",
   "state.not-object": "{file} in {commit} is not a JSON object",
   // Linear and its storage.
   "linear.cleanup-not-exclusive": "token cleanup requires exclusive use of the Linear app",

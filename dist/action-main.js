@@ -23822,15 +23822,15 @@ var require_resolve_flow_scalar = __commonJS({
       let match = line2.exec(source);
       if (!match)
         return source;
-      let trimEnd, trimBoth;
+      let trimEnd2, trimBoth;
       try {
-        trimEnd = new RegExp("(?<![ 	])[ 	]+$");
+        trimEnd2 = new RegExp("(?<![ 	])[ 	]+$");
         trimBoth = new RegExp("^[ 	]+|(?<![ 	])[ 	]+$", "g");
       } catch {
-        trimEnd = /[ \t]+$/;
+        trimEnd2 = /[ \t]+$/;
         trimBoth = /^[ \t]+|[ \t]+$/g;
       }
-      let res = match[1].replace(trimEnd, "");
+      let res = match[1].replace(trimEnd2, "");
       let sep6 = " ";
       let pos = line2.lastIndex;
       while (match = line2.exec(source)) {
@@ -28837,6 +28837,7 @@ var MESSAGES = {
   "pull-request.push-rejected": "setup error ({code}): GitHub refused the push to the sync branch ({reason}); let the sync's GitHub App push to it",
   "pull-request.github-refused": "setup error ({code}): GitHub refused a request for the sync pull request (HTTP {status}); the job summary names it",
   "pull-request.suspended-asset-discovery": "the batch stays suspended ({code}). {reason}",
+  "pull-request.suspended-bases-unknown": "waits for a person ({code}): the suspended branch's head is not one the sync recorded its merge bases for; delete the suspended branch and the next run builds it again",
   // The setup check.
   "setup.left-out": "{count} files left out, not synced: {files}{more}",
   "setup.left-out-more": ", and {count} more",
@@ -28919,6 +28920,7 @@ var MESSAGES = {
   "state.invalid-entry": "{file} has an invalid entry",
   "state.file-missing": "{file} is missing in state commit {commit}",
   "state.invalid-json": "{file} in {commit} is not valid JSON",
+  "state.shallow-lane-head": "the suspended lane's recorded head {commit} is not in this clone's shallow history; check out the full history (fetch-depth: 0)",
   "state.not-object": "{file} in {commit} is not a JSON object",
   // Linear and its storage.
   "linear.cleanup-not-exclusive": "token cleanup requires exclusive use of the Linear app",
@@ -29027,7 +29029,7 @@ function notImplementedMessage(command) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION = true ? "1.0.4-rc.1" : packageJson.version;
+var VERSION = true ? "1.0.4-rc.2" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -43590,7 +43592,11 @@ function decodedDestinationPath(url) {
   }
 }
 function urlParserReading(value) {
-  return value.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\n\r]/g, "");
+  let start3 = 0;
+  let end2 = value.length;
+  while (start3 < end2 && value.charCodeAt(start3) <= 32) start3++;
+  while (end2 > start3 && value.charCodeAt(end2 - 1) <= 32) end2--;
+  return value.slice(start3, end2).replace(/[\t\n\r]/g, "");
 }
 var SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 function readsWithScheme(url) {
@@ -44672,8 +44678,8 @@ async function rebuild(git, content4, node2, context) {
     return oid === null ? null : { mode: "040000", type: "tree", oid, name: bytes };
   }));
   const kept = [...entries.entries()].filter(([key2]) => !changedKeys.has(key2)).map(([, entry]) => entry);
-  const holds = await Promise.all(kept.map((entry) => entry.type === "tree" ? holdsFile(git, entry.oid, context) : true));
-  const result = [...kept.filter((_, index2) => holds[index2]), ...changed2.filter((entry) => entry !== null)];
+  const holds2 = await Promise.all(kept.map((entry) => entry.type === "tree" ? holdsFile(git, entry.oid, context) : true));
+  const result = [...kept.filter((_, index2) => holds2[index2]), ...changed2.filter((entry) => entry !== null)];
   if (result.length === 0) return null;
   return git.objectWriter().tree(result);
 }
@@ -52333,10 +52339,15 @@ function email(line2) {
   const close = line2.indexOf(">", open4 + 1);
   return open4 < 0 || close < 0 ? void 0 : line2.slice(open4 + 1, close);
 }
+function trimEnd(line2) {
+  let end2 = line2.length;
+  while (end2 > 0 && " 	\n\r".includes(line2[end2 - 1])) end2--;
+  return line2.slice(0, end2);
+}
 function subject(message2) {
   const lines3 = message2.split("\n");
   if (lines3.at(-1) === "") lines3.pop();
-  const trimmed2 = lines3.map((line2) => line2.replace(/[ \t\n\r]+$/, ""));
+  const trimmed2 = lines3.map(trimEnd);
   let first = 0;
   while (first < trimmed2.length && trimmed2[first] === "") first++;
   const taken = [];
@@ -52418,6 +52429,32 @@ var PushedKey = class {
     if (typeof mac !== "string" || !PUSHED_MAC.test(mac)) return false;
     return timingSafeEqual(Buffer.from(this.writtenMac(path7, id, hash, observedDigest2), "hex"), Buffer.from(mac, "hex"));
   }
+  /**
+   * The signature of a release the sync recorded when a suspended batch merged: the document's id, the `linear`
+   * commit the released paths take as their merge base, those paths and the tracked head the batch merged as,
+   * bound to this repository (see `release-provenance.ts`).
+   */
+  releaseMac(id, base, paths, head) {
+    return createHmac("sha256", this.#key).update(JSON.stringify(["release-v1", this.#repository, id, base, paths, head])).digest("hex");
+  }
+  verifiesRelease(id, base, paths, head, mac) {
+    if (typeof mac !== "string" || !PUSHED_MAC.test(mac)) return false;
+    return timingSafeEqual(Buffer.from(this.releaseMac(id, base, paths, head), "hex"), Buffer.from(mac, "hex"));
+  }
+  /**
+   * The signed record of the suspended lane's bases for `head` on `ref`: the merge bases decide which Linear edits the
+   * lane still has to take in, and the release signs the Linear one (see `suspended.ts`).
+   */
+  laneBases(ref, head, bases) {
+    const copy = { tracked: bases.tracked, linear: bases.linear, ...bases.view === void 0 ? {} : { view: bases.view } };
+    return { head, bases: copy, mac: this.#laneBasesMac(ref, head, copy) };
+  }
+  /** The record, when the sync signed it for `ref`; none for a record without a valid signature. */
+  verifiedLaneBases(ref, record) {
+    if (record?.mac === void 0 || !PUSHED_MAC.test(record.mac)) return void 0;
+    const expected = Buffer.from(this.#laneBasesMac(ref, record.head, record.bases), "hex");
+    return timingSafeEqual(expected, Buffer.from(record.mac, "hex")) ? { head: record.head, bases: record.bases } : void 0;
+  }
   /** Bind a Linear body digest to its path, document and recorded file version. */
   observedMac(path7, id, blob, digest) {
     return createHmac("sha256", this.#key).update(JSON.stringify(["observed-v1", this.#repository, path7, id, blob, digest])).digest("hex");
@@ -52425,6 +52462,9 @@ var PushedKey = class {
   verifiesObserved(path7, id, blob, digest, mac) {
     if (typeof mac !== "string" || !PUSHED_MAC.test(mac)) return false;
     return timingSafeEqual(Buffer.from(this.observedMac(path7, id, blob, digest), "hex"), Buffer.from(mac, "hex"));
+  }
+  #laneBasesMac(ref, head, bases) {
+    return createHmac("sha256", this.#key).update(JSON.stringify(["lane-bases-v1", this.#repository, ref, head, bases.tracked, bases.linear, bases.view ?? null])).digest("hex");
   }
   #mac(ref, head) {
     return createHmac("sha256", this.#key).update(`${this.#repository}
@@ -52442,13 +52482,18 @@ function signObservation(key2) {
 }
 function signIdsTrailers(key2, observation) {
   const sign = signMessage(key2.idsTrailersMac.bind(key2));
-  return (tree, parents, message2) => sign(tree, parents, `${message2.replace(/\n+$/, "")}
+  return (tree, parents, message2) => sign(tree, parents, `${withoutFinalNewlines(message2)}
 
 Capture-observation: ${observation}`);
 }
+function withoutFinalNewlines(message2) {
+  let end2 = message2.length;
+  while (end2 > 0 && message2[end2 - 1] === "\n") end2--;
+  return message2.slice(0, end2);
+}
 function signMessage(mac) {
   return (tree, parents, message2) => {
-    const text6 = message2.replace(/\n+$/, "");
+    const text6 = withoutFinalNewlines(message2);
     return `${text6}
 
 ${SIGNATURE}: ${mac(tree, parents, text6)}
@@ -52494,8 +52539,8 @@ async function fetchState(git, config) {
   if (!advertised.has(tracked)) {
     throw new Error(message("state.tracked-missing", { branch: config.trackedBranch, remote: config.remote }));
   }
-  const present = [...advertised.keys()];
-  const refspecs = present.map((ref) => `+${ref}:${localRef(config, ref)}`);
+  const present2 = [...advertised.keys()];
+  const refspecs = present2.map((ref) => `+${ref}:${localRef(config, ref)}`);
   await git.run(["fetch", "--no-tags", "--no-write-fetch-head", "--quiet", config.remote, ...refspecs]);
   const read = async (ref) => {
     const local = localRef(config, ref);
@@ -52783,6 +52828,30 @@ async function readSyncPushed(git, commit2) {
   const mac = data?.mac;
   return typeof mac === "string" && PUSHED_MAC.test(mac) ? { head, mac } : { head };
 }
+var LANE_BASES_FILE = "lane-bases.json";
+var STATE_OID = /^[0-9a-f]{40,64}$/;
+var LANE_BASES_BYTES = 4096;
+async function readLaneBases(git, commit2) {
+  let data;
+  try {
+    const read = commit2 === null ? null : await git.readBlob(`${commit2}:${LANE_BASES_FILE}`, LANE_BASES_BYTES);
+    if (read === null) return void 0;
+    data = JSON.parse(read.toString("utf8"));
+  } catch (error2) {
+    if (error2 instanceof SyntaxError || error2 instanceof GitOutputLimitError) return void 0;
+    throw error2;
+  }
+  const record = data;
+  const oid = (value) => typeof value === "string" && STATE_OID.test(value);
+  if (record === null || typeof record !== "object" || !oid(record.head)) return void 0;
+  const bases = record.bases;
+  if (bases === null || typeof bases !== "object" || !oid(bases.tracked) || !oid(bases.linear) || bases.view !== void 0 && !oid(bases.view)) return void 0;
+  return {
+    head: record.head,
+    bases: { tracked: bases.tracked, linear: bases.linear, ...bases.view === void 0 ? {} : { view: bases.view } },
+    ...typeof record.mac === "string" ? { mac: record.mac } : {}
+  };
+}
 async function commitIds(git, parent, ids, identity, options = {}) {
   checkUniqueDocumentIds(ids);
   const entries = [...ids.entries()].sort(([a], [b]) => compareStrings(a, b));
@@ -52795,6 +52864,8 @@ async function commitIds(git, parent, ids, identity, options = {}) {
   if (options.writtenMacs !== void 0 && options.writtenMacs.size > 0) files.set(WRITTEN_MACS_FILE, sorted(options.writtenMacs));
   const syncPushed = options.syncPushed ?? await readSyncPushed(git, parent);
   if (syncPushed !== void 0) files.set(SYNC_PUSHED_FILE, syncPushed.mac === void 0 ? { head: syncPushed.head } : { head: syncPushed.head, mac: syncPushed.mac });
+  const laneBases2 = options.laneBases === void 0 ? await readLaneBases(git, parent) : options.laneBases;
+  if (laneBases2 !== void 0 && laneBases2 !== null) files.set(LANE_BASES_FILE, laneBases2);
   return commitJsonFiles(git, parent, files, options.message ?? "Update document ids", identity, options.always === true, options.sign);
 }
 var UPLOADS_REBUILDING = "Upload cache lost: uploading again";
@@ -55614,7 +55685,9 @@ function titlePath(title) {
   return title.normalize("NFC").split("/").map((part) => {
     let safe2 = part.replace(/[%\\\u0000-\u001f\u007f:*?"<>|]/g, (char) => char === "*" ? "%2A" : encodeURIComponent(char));
     if (safe2 === "" || safe2 === "." || safe2 === ".." || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe2)) safe2 = escapeFirst(safe2);
-    safe2 = safe2.replace(/[. ]+$/, (suffix) => [...suffix].map((char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`).join(""));
+    let end2 = safe2.length;
+    while (end2 > 0 && (safe2[end2 - 1] === "." || safe2[end2 - 1] === " ")) end2--;
+    safe2 = safe2.slice(0, end2) + [...safe2.slice(end2)].map((char) => char === "." ? "%2E" : "%20").join("");
     if (isGitDirectoryName(safe2) || safe2.toLowerCase() === ".github") safe2 = escapeFirst(safe2);
     return shorten(safe2, part);
   }).join("/");
@@ -55884,6 +55957,33 @@ function documentLinks() {
       return linksFromLinear(body2, path7, map4, kept ? entry.asWritten : entry.inLinearForm);
     }
   };
+}
+
+// src/sync/release-provenance.ts
+var OID = /^[0-9a-f]{40,64}$/;
+function signRelease(key2, entry, base, paths, head) {
+  entry.releaseBase = base;
+  entry.releasePaths = [...paths];
+  entry.releaseHead = head;
+  entry.releaseMac = key2.releaseMac(entry.id, base, entry.releasePaths, head);
+}
+function clearRelease(entry) {
+  delete entry.releaseBase;
+  delete entry.releasePaths;
+  delete entry.releaseHead;
+  delete entry.releaseMac;
+}
+var hasRelease = (entry) => entry.releaseBase !== void 0 || entry.releasePaths !== void 0 || entry.releaseHead !== void 0 || entry.releaseMac !== void 0;
+async function dropUnverifiedReleases(git, ids, key2, tracked) {
+  for (const entry of ids.values()) {
+    if (!hasRelease(entry)) continue;
+    const { releaseBase: base, releasePaths: paths, releaseHead: head, releaseMac: mac } = entry;
+    const signed = typeof base === "string" && OID.test(base) && typeof head === "string" && OID.test(head) && Array.isArray(paths) && paths.every((path7) => typeof path7 === "string") && key2.verifiesRelease(entry.id, base, paths, head, mac);
+    if (!signed || !await holdsCommit(git, tracked, head)) clearRelease(entry);
+  }
+}
+async function holdsCommit(git, tip, head) {
+  return (await git.run(["merge-base", "--is-ancestor", head, tip], { okCodes: [0, 1, 128] })).code === 0;
 }
 
 // src/sync/marks.ts
@@ -56235,6 +56335,7 @@ var SET_ASIDE_MESSAGE = "Set aside suspended changes";
 var LINEAR_INTAKE_MESSAGE = "Take Linear's changes to suspended documents";
 var SUSPENDED_CHECKS_AGAIN_MESSAGE = "Run the checks again on suspended changes";
 var treeOf = (git, commit2) => git.revParse(`${commit2}^{tree}`);
+var laneRef = (options) => branchRef(suspendedBranch(options.config));
 var LaneMoved = class extends Error {
 };
 var LaneConflict = class extends Error {
@@ -56243,6 +56344,8 @@ var LaneConflict = class extends Error {
     super(message2);
     this.paths = paths;
   }
+};
+var LaneBasesUnknown = class extends LaneConflict {
 };
 function suspendedPaths(ids) {
   return new Set([...ids].flatMap(([path7, entry]) => entry.suspended === void 0 ? [] : [path7, ...entry.suspended.paths]));
@@ -56269,6 +56372,27 @@ async function recordedBases(git, head) {
   const view = /^Linear-view: ([0-9a-f]{40,64})$/m.exec(log)?.[1];
   return { tracked, linear, ...view === void 0 ? {} : { view } };
 }
+async function laneBases(context, options, ids) {
+  const signed = context.pushedKey.verifiedLaneBases(laneRef(options), await readLaneBases(context.git, options.state.ids));
+  if (signed !== void 0) return signed;
+  const pushed = lastPushed(context, options, ids);
+  return pushed === void 0 || !await present(context.git, pushed) ? void 0 : { head: pushed, bases: await recordedBases(context.git, pushed) };
+}
+async function holds(git, tip, commit2) {
+  return commit2 === tip || await present(git, commit2) && await isAncestor(git, commit2, tip);
+}
+async function present(git, commit2) {
+  if ((await git.objectInfo(commit2))?.type === "commit") return true;
+  if (await git.rewritesHistory()) throw new Error(message("state.shallow-lane-head", { commit: commit2 }));
+  return false;
+}
+async function requireLaneBases(context, options, ids, lane) {
+  const recorded = await laneBases(context, options, ids);
+  if (recorded === void 0 || !await holds(context.git, lane, recorded.head)) {
+    throw new LaneBasesUnknown("The suspended branch has no bases the sync recorded for its head");
+  }
+  return { ...recorded.bases };
+}
 async function mergeTree(git, linear, other, base, ids, idsTip) {
   const merged = await mergeWithMarkers(git, linear, other, ids, knownIdLookup(git, idsTip, ids), base);
   if (merged.resolved.unresolved.length > 0) throw new LaneConflict("A suspended file needs a manual merge", merged.resolved.unresolved);
@@ -56280,7 +56404,7 @@ async function convergedPaths(git, intake, base, tracked, paths, reread) {
   const [read, before, held] = await Promise.all([intake, base, tracked].map(async (commit2) => new Map((await listPaths(git, commit2, list4)).filter((entry) => entry.type === "blob").map((entry) => [entry.path, entry.oid]))));
   const candidates2 = list4.filter((path7) => read.has(path7) && held.has(path7) && (read.get(path7) !== before.get(path7) || reread.has(path7)));
   const blobs = await readBlobs(git, [...new Set(candidates2.flatMap((path7) => [read.get(path7), held.get(path7)]))]);
-  const body2 = (oid) => splitFile(blobs.get(oid).toString("utf8")).body.replace(/\n+$/, "");
+  const body2 = (oid) => withoutTrailingNewlines(splitFile(blobs.get(oid).toString("utf8")).body);
   return new Set(candidates2.filter((path7) => body2(read.get(path7)) === body2(held.get(path7))));
 }
 async function changedPaths(git, before, after) {
@@ -56311,14 +56435,14 @@ async function includeCapturedAssets(git, linear, ids, paths) {
     return hold3("The recorded tree or its document links could not be read safely.");
   }
 }
-async function persistIds(context, options, ids, syncPushed) {
-  return commitLaneIds(context, options.state.ids, ids, "Sync: suspended document ids", options.identity, syncPushed);
+async function persistIds(context, options, ids, syncPushed, laneBases2) {
+  return commitLaneIds(context, options.state.ids, ids, "Sync: suspended document ids", options.identity, syncPushed, laneBases2);
 }
-async function commitLaneIds(context, parent, ids, message2, identity, syncPushed) {
+async function commitLaneIds(context, parent, ids, message2, identity, syncPushed, laneBases2) {
   const { git } = context;
-  return commitIds(git, parent, ids, identity ?? context.identity, { message: message2, reserved: await readReservedIds(git, parent), superseded: await readSupersededIds(git, parent), written: await readWrittenHashes(git, parent), writtenMacs: await readWrittenMacs(git, parent), ...syncPushed === void 0 ? {} : { syncPushed } });
+  return commitIds(git, parent, ids, identity ?? context.identity, { message: message2, reserved: await readReservedIds(git, parent), superseded: await readSupersededIds(git, parent), written: await readWrittenHashes(git, parent), writtenMacs: await readWrittenMacs(git, parent), ...syncPushed === void 0 ? {} : { syncPushed }, ...laneBases2 === void 0 ? {} : { laneBases: laneBases2 } });
 }
-async function push2(context, options, ids, head, expected, normal, updateLane = true, tracked = context.fetched.tracked) {
+async function push2(context, options, ids, head, expected, bases, normal, updateLane = true, tracked = context.fetched.tracked) {
   if (updateLane) await checkPushScope(context.git, tracked, head, context.mapping.zones);
   if (normal !== void 0) await checkPushScope(context.git, tracked, normal.next, context.mapping.zones);
   const paths = suspendedPaths(ids);
@@ -56333,7 +56457,13 @@ async function push2(context, options, ids, head, expected, normal, updateLane =
     if (own6?.mac !== void 0) entry.suspended.pushedMac = own6.mac;
     first = false;
   }
-  const idsTip = await persistIds(context, options, ids, normal === void 0 ? void 0 : context.pushedKey.record(branchRef(options.config.syncBranch), normal.next));
+  const idsTip = await persistIds(
+    context,
+    options,
+    ids,
+    normal === void 0 ? void 0 : context.pushedKey.record(branchRef(options.config.syncBranch), normal.next),
+    !updateLane ? null : bases === void 0 ? void 0 : context.pushedKey.laneBases(laneRef(options), head, bases)
+  );
   const updates = [
     { ref: stateRef(options.config, "ids"), expected: options.state.ids, next: idsTip },
     { ref: stateRef(options.config, "linear"), expected: options.state.linear, next: options.state.linear }
@@ -56381,8 +56511,7 @@ async function addEpisodes(context, options, ids, paths, checks, timedOut = []) 
   for (const [path7, entry] of ids) if (paths.has(path7) && entry.suspended === void 0) {
     entry.suspended = { noticeId: randomUUID4(), paths: [path7], checks: [...checks], ...timedOut.length > 0 ? { timedOut: [...timedOut] } : {} };
     entry.capturedWith = VERSION;
-    delete entry.releaseBase;
-    delete entry.releasePaths;
+    clearRelease(entry);
   }
 }
 async function maintainSuspended(context, options) {
@@ -56390,6 +56519,7 @@ async function maintainSuspended(context, options) {
   const linear = options.state.linear;
   if (linear === null) return void 0;
   const ids = await readIds(git, options.state.ids);
+  await dropUnverifiedReleases(git, ids, context.pushedKey, context.fetched.tracked);
   const paths = suspendedPaths(ids);
   if (context.fetched.sync !== null && await showCommit(git, "%s", context.fetched.sync) === SET_ASIDE_MESSAGE) {
     const pending2 = { paths: [...paths].sort(), checks: [], normalClosePending: true };
@@ -56416,10 +56546,9 @@ async function maintainSuspended(context, options) {
   let head = previous3;
   let bases;
   if (head === null) {
-    const releasedHead = [...ids.values()].find((entry) => entry.suspended?.head !== void 0)?.suspended?.head;
-    if (releasedHead !== void 0 && await isAncestor(git, releasedHead, tracked)) {
-      const previousBases = await recordedBases(git, releasedHead);
-      return release(context, options, ids, paths, releasedHead, previousBases.linear, tracked);
+    const recorded = await laneBases(context, options, ids);
+    if (recorded !== void 0 && await holds(git, tracked, recorded.head)) {
+      return release(context, options, ids, paths, recorded.head, recorded.bases.linear, tracked);
     }
     const hold3 = await includeCapturedAssets(git, intake, ids, paths);
     if (hold3 !== void 0) return hold3;
@@ -56427,7 +56556,7 @@ async function maintainSuspended(context, options) {
     bases = { tracked, linear, view: intake };
   } else {
     const lane = head;
-    bases = await recordedBases(git, head);
+    bases = await requireLaneBases(context, options, ids, lane);
     if (await isAncestor(git, head, tracked)) return release(context, options, ids, paths, head, bases.linear, tracked);
     if (bases.tracked !== tracked) {
       head = await commit(context, options, await mergeTree(git, head, tracked, bases.tracked, ids, options.state.ids), [head, tracked], "Merge the tracked branch into suspended changes" + note(tracked, bases.linear, bases.view));
@@ -56483,7 +56612,7 @@ async function maintainSuspended(context, options) {
     const pr = previous3 === null ? void 0 : (await ensurePullRequest(options.github, { head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body: withUnverifiedNote(open5?.body ?? "", pushUnverified) })).pullRequest;
     return { paths: [...paths].sort(), checks: [], code: "head-unverified", unverified: pushUnverified, ...pr === void 0 ? {} : { pullRequest: { number: pr.number, url: pr.url } } };
   }
-  const changed2 = await push2(context, options, ids, head, previous3);
+  const changed2 = await push2(context, options, ids, head, previous3, bases);
   const result = { paths: [...paths].sort(), checks: [], changed: changed2 };
   const open4 = await findOpenPullRequest(options.github, suspendedBranch(options.config), options.config.trackedBranch);
   const old = /^<!-- suspended merge refused: head=([0-9a-f]+) base=([0-9a-f]+) status=(\d+) reason=([^\s]*) -->\r?$/m.exec(open4?.body ?? "");
@@ -56560,8 +56689,7 @@ async function release(context, options, ids, paths, head, linearBase, tracked) 
   for (const [path7, entry] of ids) if (entry.suspended !== void 0) {
     delete entry.suspended;
     delete entry.capturedWith;
-    entry.releaseBase = linearBase;
-    entry.releasePaths = first ? [...paths].sort() : [path7];
+    signRelease(context.pushedKey, entry, linearBase, first ? [...paths].sort() : [path7], tracked);
     first = false;
   }
   const normal = context.fetched.sync;
@@ -56578,6 +56706,7 @@ async function release(context, options, ids, paths, head, linearBase, tracked) 
     ids,
     head,
     context.fetched.suspended ?? null,
+    void 0,
     normal === null || nextNormal === normal ? void 0 : { expected: normal, next: nextNormal },
     false,
     tracked
@@ -56593,6 +56722,7 @@ async function suspendBatch(context, options, failed2, normalNumber, failures, t
   const tracked = context.fetched.tracked;
   const linear = options.state.linear;
   const ids = await readIds(git, options.state.ids);
+  await dropUnverifiedReleases(git, ids, context.pushedKey, tracked);
   const batchTree = await mergeTree(git, failed2, tracked, void 0, ids, options.state.ids);
   const batch = await treeCommit(git, batchTree, failed2);
   const paths = new Set(await changedPaths(git, tracked, batchTree));
@@ -56603,11 +56733,12 @@ async function suspendBatch(context, options, failed2, normalNumber, failures, t
   let head;
   if (previous3 !== null) await recordedBases(git, previous3);
   const joins = previous3 !== null && !await isAncestor(git, previous3, tracked);
+  const bases = { tracked, linear, view: intake };
   if (!joins) {
     head = await commit(context, options, batchTree, previous3 === null ? [failed2, tracked, ...intake === linear ? [] : [intake]] : [previous3, failed2, tracked, ...intake === linear ? [] : [intake]], "Suspend changes from Linear" + note(tracked, linear, intake));
   } else {
-    const bases = await recordedBases(git, previous3);
-    const updated = bases.tracked === tracked ? previous3 : await commit(context, options, await mergeTree(git, previous3, tracked, bases.tracked, ids, options.state.ids), [previous3, tracked], "Merge the tracked branch into suspended changes" + note(tracked, bases.linear, bases.view));
+    const earlier = await requireLaneBases(context, options, ids, previous3);
+    const updated = earlier.tracked === tracked ? previous3 : await commit(context, options, await mergeTree(git, previous3, tracked, earlier.tracked, ids, options.state.ids), [previous3, tracked], "Merge the tracked branch into suspended changes" + note(tracked, earlier.linear, earlier.view));
     head = await commit(context, options, await mergeTree(git, updated, batch, tracked, ids, options.state.ids), [updated, failed2, ...intake === linear ? [] : [intake]], "Join suspended changes from Linear" + note(tracked, linear, intake));
   }
   for (const path7 of await changedPaths(git, tracked, head)) paths.add(path7);
@@ -56617,7 +56748,7 @@ async function suspendBatch(context, options, failed2, normalNumber, failures, t
   if (anchor?.suspended !== void 0) anchor.suspended.paths = [...paths].sort();
   const normal = await commit(context, options, await git.revParse(`${tracked}^{tree}`), [failed2, tracked], SET_ASIDE_MESSAGE);
   await checkpoint("before-suspension-push");
-  await push2(context, options, ids, head, previous3, { expected: failed2, next: normal });
+  await push2(context, options, ids, head, previous3, bases, { expected: failed2, next: normal });
   const closed = await closePullRequestAtHead(options.github, normalNumber, normal);
   const { observed } = await expectedChecks(options.github, head, [], { pushedFrom: previous3 === null ? [failed2] : [previous3, failed2] });
   const unverified = await isAncestor(git, tracked, head) ? await unverifiedPaths(git, tracked, head, context.mapping.zones) : [];
@@ -56809,6 +56940,7 @@ async function writeTrackedToLinear(context, options) {
   const cacheLost = await uploadsRebuilding(git, expected.uploads);
   const ids = await readIds(git, expected.ids);
   await addRecordedPlainFiles(git, ids, linearTip, context.pushedKey);
+  await dropUnverifiedReleases(git, ids, context.pushedKey, tracked);
   const signedIds = signedRepairs(ids, context.pushedKey);
   const frozen = suspendedPaths(ids);
   const plainFiles = new Map([...ids].map(([path7, entry]) => [path7, new Set(entry.plainFiles ?? [])]));
@@ -56879,8 +57011,8 @@ async function writeTrackedToLinear(context, options) {
   for (const change of merge.changes) {
     if (change.kind !== "keep" || !change.place) continue;
     const destination2 = merge.result.get(change.to);
-    const present = containers.get(containerKey(context, destination2.place))?.some((document3) => document3.id === change.id);
-    if (!present) additions.push(destination2);
+    const present2 = containers.get(containerKey(context, destination2.place))?.some((document3) => document3.id === change.id);
+    if (!present2) additions.push(destination2);
   }
   result.capacity = assessCapacity(context, containers, additions, options.documentCap);
   if (capacityBlocked(result.capacity)) {
@@ -57286,8 +57418,8 @@ async function writeTrackedToLinear(context, options) {
     const rereadAt = performance.now();
     if (document3 === null || document3.trashed || document3.archivedAt !== null) return skip(change.to, "missing-in-linear");
     if (movedSinceCapture(document3)) return skip(change.to, "edited-in-linear");
-    const holds = (patch.content === void 0 || document3.content != null && storedAs(document3.content, patch.content)) && (patch.title === void 0 || document3.title.normalize("NFC") === patch.title) && (!resolves(file.place) || inPlace(document3, file.place));
-    if (holds) {
+    const holds2 = (patch.content === void 0 || document3.content != null && storedAs(document3.content, patch.content)) && (patch.title === void 0 || document3.title.normalize("NFC") === patch.title) && (!resolves(file.place) || inPlace(document3, file.place));
+    if (holds2) {
       if (patch.content !== void 0) {
         stored.set(change.to, { content: document3.content ?? "", sent: patch.content, document: document3 });
         readBack = document3;
@@ -57418,10 +57550,10 @@ async function writeTrackedToLinear(context, options) {
       if (!(error2 instanceof LinearError)) throw error2;
       return;
     }
-    const present = new Set(found.map((document3) => document3.id));
+    const present2 = new Set(found.map((document3) => document3.id));
     for (const change of restoring) {
       const restore2 = change.restore;
-      if (present.has(restore2.id)) continue;
+      if (present2.has(restore2.id)) continue;
       change.restore = { ...restore2, recreate: stableId("recreated", restore2.id) };
       const entry = merge.decided.find((decided) => decided.path === change.path);
       if (entry !== void 0) entry.summary = restore2.gone;
@@ -57514,8 +57646,7 @@ ${plainTrailers.join("\n")}`);
     const commit2 = await commitTree(git, { parents, base: merge.tree, changes, message: message2, identity, skipIfUnchanged: plainTrailers.length === 0, sign: signObservation(context.pushedKey) });
     if (merged) {
       for (const [path7, entry] of nextIds) if (entry.releaseBase !== void 0) {
-        delete entry.releaseBase;
-        delete entry.releasePaths;
+        clearRelease(entry);
         if (!resultFiles.has(path7) && !linearFiles.has(path7)) forgetEntry(path7);
       }
     }
@@ -57679,6 +57810,7 @@ async function reconcileHoldMarks(context, options) {
   const { git } = context;
   const result = { set: [], updated: [], cleared: [], deferred: 0, removed: [] };
   const ids = await readIds(git, options.state.ids);
+  await dropUnverifiedReleases(git, ids, context.pushedKey, context.fetched.tracked);
   const limit = options.limit ?? HOLD_MARK_LIMIT;
   const failure = options.failure;
   const batchFailure = options.batchFailure;
@@ -58152,6 +58284,7 @@ var TRACKED_MERGE_MESSAGE = "Merge the tracked branch into the sync branch";
 var CHECKS_AGAIN_MESSAGE = "Run the checks again on the sync branch";
 var CONFLICT_REFUSAL = /merge conflict/i;
 var LISTED_PATHS = 200;
+var BASES_UNKNOWN_ADVICE = "The suspended branch's head is not one the sync recorded its merge bases for: someone reset or replaced the branch, the state was written by a version before the sync signed its pushes, or `linear-client-secret` changed. Its documents stay suspended. Delete the suspended branch; the next run builds it again from the tracked branch and Linear.";
 function pullRequestFailure(result) {
   const misplaced = result?.misplaced ?? result?.suspended?.misplaced;
   if (misplaced !== void 0) return { kind: "setup", code: "merge-misplaced", message: message("pull-request.merge-misplaced", { code: "merge-misplaced", where: misplacedText(misplaced) }) };
@@ -58162,6 +58295,7 @@ function pullRequestFailure(result) {
   if (result?.code === "initial-pull-request-pending") return { kind: "no-state", code: result.code, message: message("pull-request.initial-pending", { code: result.code }) };
   const unverified = result?.unverified ?? result?.suspended?.unverified;
   if (unverified !== void 0) return { kind: "setup", code: "head-unverified", message: message("pull-request.head-unverified", { code: "head-unverified", files: unverifiedList(unverified) }) };
+  if (result?.code === "suspended-bases-unknown" || result?.suspended?.code === "suspended-bases-unknown") return { kind: "setup", code: "suspended-bases-unknown", message: message("pull-request.suspended-bases-unknown", { code: "suspended-bases-unknown" }) };
   if (result?.code === "push-rejected") return { kind: "setup", code: result.code, message: message("pull-request.push-rejected", { code: result.code, reason: result.reason ?? "" }) };
   if (result?.code === "github-failed" && !transientGitHubFailure(result)) {
     return { kind: "setup", code: result.code, message: message("pull-request.github-refused", { code: result.code, status: String(result.status) }) };
@@ -58197,6 +58331,7 @@ async function pullRequestStep(context, options) {
     if (error2 instanceof UnverifiedHead) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: "head-unverified", unverified: error2.paths };
     const code4 = error2 instanceof LaneMoved ? "state-moved" : error2 instanceof LaneConflict ? "conflict" : error2 instanceof PullRequestError ? "github-failed" : void 0;
     if (error2 instanceof PullRequestError) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: "github-failed", ...error2.status === void 0 ? {} : { status: error2.status }, ...error2.rateLimited ? { rateLimited: true } : {} };
+    else if (error2 instanceof LaneBasesUnknown) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: "suspended-bases-unknown" };
     else if (error2 instanceof LaneConflict) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], conflicts: error2.paths };
     else if (code4 === void 0 && !(error2 instanceof UnverifiedHead)) throw error2;
     else if (code4 !== void 0) return { needed: false, pullRequest: null, branchMoved: false, checks: null, merged: null, paths: [], marked: [], decided: [], code: code4 };
@@ -58415,6 +58550,7 @@ ${checksAgainTrailer(again.from)}`;
   } catch (error2) {
     if (error2 instanceof UnverifiedHead) return { ...result, code: "head-unverified", unverified: error2.paths, ...result.suspended === void 0 ? {} : { suspended: { ...result.suspended, code: "head-unverified", unverified: error2.paths } } };
     if (error2 instanceof LaneMoved) return { ...result, code: "state-moved" };
+    if (error2 instanceof LaneBasesUnknown) return { ...result, code: "suspended-bases-unknown" };
     if (error2 instanceof LaneConflict) return { ...result, code: "conflict" };
     if (error2 instanceof PullRequestError) return { ...result, code: "github-failed", ...error2.status === void 0 ? {} : { status: error2.status }, ...error2.rateLimited ? { rateLimited: true } : {} };
     throw error2;
@@ -58467,7 +58603,12 @@ async function pushSyncBranch(context, options, expected, next) {
   await checkPushScope(git, context.fetched.tracked, next, context.mapping.zones);
   const ids = options.state.ids;
   const updates = [{ ref: branchRef(options.config.syncBranch), expected, next }];
-  const idsTip = ids === null ? null : await commitLaneIds(context, ids, await readIds(git, ids), "Sync: record the sync branch head", options.identity, context.pushedKey.record(branchRef(options.config.syncBranch), next));
+  let idsTip = null;
+  if (ids !== null) {
+    const entries = await readIds(git, ids);
+    await dropUnverifiedReleases(git, entries, context.pushedKey, context.fetched.tracked);
+    idsTip = await commitLaneIds(context, ids, entries, "Sync: record the sync branch head", options.identity, context.pushedKey.record(branchRef(options.config.syncBranch), next));
+  }
   if (idsTip !== null) updates.push({ ref: stateRef(options.config, "ids"), expected: ids, next: idsTip });
   const pushed = await pushAtomic(git, options.config, updates);
   if (pushed.ok && idsTip !== null) options.state.ids = idsTip;
@@ -58576,6 +58717,7 @@ function renderPullRequest(result) {
     if (hold3.code === "merge-misplaced") lines3.push(`Setup error: ${misplacedSummary("the suspended pull request", link3, hold3.misplaced)} Its documents stay suspended.`, MISPLACED_ADVICE, "");
     if (hold3.code === "checks-missing") lines3.push(`Setup error: the suspended pull request has waited past the check deadline for checks that never started on its head (${missingText(hold3.missing ?? [])}).`, CHECKS_MISSING_ADVICE, "");
     if (hold3.code === "suspended-asset-discovery") lines3.push(`The batch stays suspended (${hold3.code}). ${hold3.reason ?? ""}`, "");
+    if (hold3.code === "suspended-bases-unknown") lines3.push(`Setup error: ${BASES_UNKNOWN_ADVICE}`, "");
     if (hold3.normalClosePending === true) lines3.push("The normal pull request is waiting for GitHub to show its empty head before closing; a later run retries. New normal batches and suspended release wait for that close.", "");
     if (hold3.code === "github-failed" && hold3.normalClosePending !== true) lines3.push("A GitHub request for the suspended lane failed; the normal lane still runs.", "");
     if (hold3.conflicts !== void 0) lines3.push(`Suspended files waiting for a manual merge: ${hold3.conflicts.map(codePath).join(", ")}.`, "");
@@ -58611,6 +58753,9 @@ function renderPullRequest(result) {
     case "suspended-asset-discovery":
       break;
     // The suspended section describes the hold.
+    case "suspended-bases-unknown":
+      if (result.suspended?.code !== "suspended-bases-unknown") lines3.push(`Setup error: ${BASES_UNKNOWN_ADVICE}`);
+      break;
     case "conflict":
       lines3.push("Linear's latest changes and the tracked branch, or the sync pull request's branch, change the same lines. The sync branch is left as it is this run. When the conflicting files are documents, the sync merges them with conflict markers: this run into Linear's state, a later run into the sync branch. A conflicting file that is not a document waits: merge the tracked branch and Linear's state ref into the sync branch and resolve it there; the sync keeps those commits.");
       break;
@@ -59105,9 +59250,9 @@ async function confirmInitialSync(context, options) {
         sent.set(path7, body2);
         const holdsText = (content4) => holdsBody(content4, body2) || sameLinkDestinations(content4, body2) && holdsBody(fixText(restoreBody(transforms, path7, content4, body2, sources.input.mapping.files), { linearExport: true }), source);
         let held;
-        const holds = () => held ??= document3 !== void 0 && holdsText(document3.content ?? "");
+        const holds2 = () => held ??= document3 !== void 0 && holdsText(document3.content ?? "");
         const before = previous3.get(path7);
-        if (document3 !== void 0 && resumed && before?.id === document3.id && writtenBefore.get(path7) === hash && (signedBefore(path7) && observedDigest(document3) === before.observedDigest || holds())) {
+        if (document3 !== void 0 && resumed && before?.id === document3.id && writtenBefore.get(path7) === hash && (signedBefore(path7) && observedDigest(document3) === before.observedDigest || holds2())) {
           result.skippedCompleted.push(path7);
           sentHashes.set(path7, hash);
           vouched.add(path7);
@@ -59115,7 +59260,7 @@ async function confirmInitialSync(context, options) {
           if (!unmarked) await reconcileMark(path7, document3, hash);
           continue;
         }
-        if (document3 !== void 0 && holds()) {
+        if (document3 !== void 0 && holds2()) {
           result.unchanged.push(path7);
           sentHashes.delete(path7);
           vouched.delete(path7);
@@ -61204,6 +61349,7 @@ async function capture(context, options) {
   if (base === null) throw new Error(message("sync.needs-initial-sync"));
   const identity = options.identity ?? context.identity;
   const ids = await readIds(git, state.ids);
+  await dropUnverifiedReleases(git, ids, context.pushedKey, fetched.tracked);
   const uploads = await readUploads(git, state.uploads, context.pushedKey);
   const reserved = await readReservedIds(git, state.ids);
   const superseded = await readSupersededIds(git, state.ids);
@@ -61509,7 +61655,7 @@ async function capture(context, options) {
         trackedBodies.set(entry.path, splitFile(bytes.toString("utf8")).body);
       }
     }
-    const readsAsTracked = (path7, text6) => trackedBodies.has(path7) && trackedBodies.get(path7).replace(/\n+$/, "") === splitFile(text6).body.replace(/\n+$/, "");
+    const readsAsTracked = (path7, text6) => trackedBodies.has(path7) && withoutTrailingNewlines(trackedBodies.get(path7)) === withoutTrailingNewlines(splitFile(text6).body);
     for (const doc of work.values()) {
       if (!live(doc)) continue;
       try {
