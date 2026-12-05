@@ -4,7 +4,7 @@ import { checkedPullView, type RepairGate } from './pull-repairs.ts';
 import { clearRelease, dropUnverifiedReleases, signRelease } from './release-provenance.ts';
 import { randomUUID } from 'node:crypto';
 import { splitFile } from '../format/index.ts';
-import { MarkdownLimitError } from '../format/markdown.ts';
+import { MarkdownLimitError, withoutTrailingNewlines } from '../format/markdown.ts';
 import { findFileLinks } from '../initial-sync/uploads.ts';
 import { MARKDOWN_EXTENSION, isRegularFile } from '../mapping/index.ts';
 import { MAPPING_BUDGET_BYTES, MAPPING_FILE_BYTES, MAPPING_TREE_BYTES, MappingBlobBudget, MappingBlobBudgetError, readableBlob } from '../mapping/blobs.ts';
@@ -183,7 +183,7 @@ async function convergedPaths(git: Git, intake: Oid, base: Oid, tracked: Oid, pa
   const [read, before, held] = await Promise.all([intake, base, tracked].map(async (commit) => new Map((await listPaths(git, commit, list)).filter((entry) => entry.type === 'blob').map((entry) => [entry.path, entry.oid]))));
   const candidates = list.filter((path) => read!.has(path) && held!.has(path) && (read!.get(path) !== before!.get(path) || reread.has(path)));
   const blobs = await readBlobs(git, [...new Set(candidates.flatMap((path) => [read!.get(path)!, held!.get(path)!]))]);
-  const body = (oid: Oid) => splitFile(blobs.get(oid)!.toString('utf8')).body.replace(/\n+$/, '');
+  const body = (oid: Oid) => withoutTrailingNewlines(splitFile(blobs.get(oid)!.toString('utf8')).body);
   return new Set(candidates.filter((path) => body(read!.get(path)!) === body(held!.get(path)!)));
 }
 
