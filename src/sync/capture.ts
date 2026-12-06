@@ -260,12 +260,13 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     const heldBefore = await readHeld(context, state);
     const gone = new Set<string>();
     const held = new Set<string>();
-    // A text-less parent Linear no longer has leaves the folders store, under the same rule as a file: only when its
-    // place listed documents in this run. A blank answer keeps it.
+    // A text-less parent Linear no longer has leaves the folders store under the same rule as a file: at once when its
+    // place listed documents in this run, else held and confirmed by the next run that any place answers. One whose
+    // folder no place holds any more leaves at once: no run could confirm it.
     const goneFolders = new Set(notFound.filter((id) => {
       if (byId.has(id)) return false;
       const place = recordedPlace(`${folderById.get(id)!}/${ANNOTATION_FILE}`);
-      return place !== undefined && answered.has(place);
+      return place === undefined || answered.has(place) || (heldBefore.has(id) && answered.size > 0);
     }));
     const keptFolders = new Set(notFound.filter((id) => !byId.has(id) && !goneFolders.has(id)));
     for (const id of notFound) {
@@ -1092,7 +1093,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // Capture also writes a cursor after its first complete read of legacy state,
     // even when the content is unchanged.
     const recordsChange = linearCommit !== base || uploadsCommit !== state.uploads;
-    const recordsRemovals = held.size > 0 || heldBefore.size > 0;
+    const recordsRemovals = held.size > 0 || keptFolders.size > 0 || heldBefore.size > 0;
     const writeCursor = through !== null && (needsCursor || recordsChange || recordsRemovals);
     // During a partial upgrade, keep the progress of bodies accepted by this capture.
     const checkpoints = new Map<string, string>();
@@ -1104,7 +1105,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       ...(writeCursor ? [captureCursorTrailer(through)] : []),
       ...recordedTrailers(checkpoints),
       ...(refreshMarker === undefined ? [] : [`Digest-refresh-after: ${refreshMarker}`]),
-      ...[...held].filter((id) => /^\S+$/.test(id)).sort().map((id) => `Removal-held: ${id}`),
+      ...[...held, ...keptFolders].filter((id) => /^\S+$/.test(id)).sort().map((id) => `Removal-held: ${id}`),
     ];
     const commitMessage = trailers.length === 0 ? 'Capture document ids' : `Capture document ids\n\n${trailers.join('\n')}`;
     const always = recordsRemovals || checkpoints.size > 0 || refreshMarker !== undefined || (writeCursor && through !== cursor);
