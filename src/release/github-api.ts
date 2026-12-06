@@ -2,7 +2,7 @@
 // a list, a token sent only to the API it was given for, and one error type
 // for anything that cannot be read.
 
-import { trimTrailingSlashes } from '../url.ts';
+import { trimTrailingSlashes } from '../strings.ts';
 
 export class ReadError extends Error {}
 

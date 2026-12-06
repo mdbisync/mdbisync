@@ -13,7 +13,7 @@ import { setTimeout } from 'node:timers/promises';
 import { type CommitIdentity, NEUTRAL_IDENTITY } from '../state/index.ts';
 import { type CheckResult, failed, notChecked, passed, warning } from './report.ts';
 import { message } from '../messages.ts';
-import { trimTrailingSlashes } from '../url.ts';
+import { trimTrailingSlashes } from '../strings.ts';
 
 export const DEFAULT_GITHUB_API_URL = 'https://api.github.com';
 

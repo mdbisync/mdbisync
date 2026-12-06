@@ -11,7 +11,7 @@ import { LinearTokenError } from './errors.ts';
 import { RequestStats } from './stats.ts';
 import { DEFAULT_BASE_URL, defaultFetch, type LinearHooks, type LogEntry } from './transport.ts';
 import { message } from '../messages.ts';
-import { trimTrailingSlashes } from '../url.ts';
+import { trimTrailingSlashes } from '../strings.ts';
 
 export interface AppCredentials {
   clientId: string;

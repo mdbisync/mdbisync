@@ -38,7 +38,7 @@ import { authMetadata, emitLog, requestTiming, type AuthContext } from './diagno
 import { RequestStats } from './stats.ts';
 import { type LinearReads, graphqlReadKey } from './reads.ts';
 import { message } from '../messages.ts';
-import { trimTrailingSlashes } from '../url.ts';
+import { trimTrailingSlashes } from '../strings.ts';
 import { isUploadUrl } from './upload-url.ts';
 
 export const DEFAULT_BASE_URL = 'https://api.linear.app';

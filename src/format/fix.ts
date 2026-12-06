@@ -2723,8 +2723,15 @@ export function relativeFileBlocksAsLinks(body: string): string {
     const [paragraph] = node.children;
     if (paragraph?.type !== 'paragraph' || attachmentLink(paragraph) === undefined) return;
     // A file block: the marker alone on its line, and the link on the next.
-    const gap = /[ \t]*\r?\n[ \t>]*$/.exec(body.slice(start(node), start(paragraph)));
-    if (gap !== null) joins.push({ from: start(paragraph) - gap[0].length, to: start(paragraph) });
+    const itemStart = start(node);
+    const paragraphStart = start(paragraph);
+    let from = paragraphStart;
+    while (from > itemStart && (body[from - 1] === ' ' || body[from - 1] === '\t' || body[from - 1] === '>')) from--;
+    if (from === itemStart || body[from - 1] !== '\n') return;
+    from--;
+    if (from > itemStart && body[from - 1] === '\r') from--;
+    while (from > itemStart && (body[from - 1] === ' ' || body[from - 1] === '\t')) from--;
+    joins.push({ from, to: paragraphStart });
   });
   // One pass over the joins, in text order: cutting each out of the whole
   // result would copy the text once per file block.

@@ -4,7 +4,7 @@
 
 import { DEFAULT_GITHUB_API_URL, isRateLimited } from '../setup/github.ts';
 import { message } from '../messages.ts';
-import { trimTrailingSlashes } from '../url.ts';
+import { trimTrailingSlashes } from '../strings.ts';
 import { setTimeout } from 'node:timers/promises';
 
 export interface GitHubRepository {

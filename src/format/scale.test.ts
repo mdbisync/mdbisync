@@ -162,6 +162,15 @@ describe('space references at the inner edge of marks', () => {
 describe('file blocks', () => {
   it('join each file block onto its item line', () => {
     assert.equal(relativeFileBlocksAsLinks('-\n  [a](a.pdf)\n-\n  [b](b.pdf)\n\ntext\n'), '- [a](a.pdf)\n- [b](b.pdf)\n\ntext\n');
+    assert.equal(relativeFileBlocksAsLinks('> - \t\r\n>   [a](a.pdf)'), '> - [a](a.pdf)');
+  });
+
+  it('leaves a file block after a bare carriage return with long padding as written', () => {
+    const unchanged = runScaleScript<boolean>({ fix: modules.fix }, `
+      const text = '-' + ' '.repeat(100_000) + '\\r  [a](a.pdf)';
+      console.log(JSON.stringify(fix.relativeFileBlocksAsLinks(text) === text));
+    `, 10_000);
+    assert.equal(unchanged, true);
   });
 });
 

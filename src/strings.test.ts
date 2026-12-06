@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runScaleScript } from './scale-test-helpers.ts';
-import { trimTrailingSlashes } from './url.ts';
+import { trimTrailingSlashes } from './strings.ts';
 
 test('trimTrailingSlashes removes only final slashes', () => {
   assert.equal(trimTrailingSlashes('https://example.test/a//b///'), 'https://example.test/a//b');
@@ -12,10 +12,10 @@ test('trimTrailingSlashes removes only final slashes', () => {
 });
 
 test('trimTrailingSlashes handles a long internal slash run within one second', () => {
-  const result = runScaleScript<{ unchanged: boolean; elapsedMs: number }>({ url: new URL('./url.ts', import.meta.url) }, `
+  const result = runScaleScript<{ unchanged: boolean; elapsedMs: number }>({ strings: new URL('./strings.ts', import.meta.url) }, `
     const base = 'https://example.test/' + '/'.repeat(100_000) + 'path';
     const start = performance.now();
-    const trimmed = url.trimTrailingSlashes(base);
+    const trimmed = strings.trimTrailingSlashes(base);
     const elapsedMs = performance.now() - start;
     console.log(JSON.stringify({ unchanged: trimmed === base, elapsedMs }));
   `, 10_000);
