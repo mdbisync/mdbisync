@@ -5,7 +5,18 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { VERSION } from '../version.ts';
 import { Git } from '../state/index.ts';
-import { IDENTITY, TEST_PUSHED_KEY, signTip } from '../state/test-helpers.ts';
+import { IDENTITY, TEST_PUSHED_KEY, signEpisodes, signTip } from '../state/test-helpers.ts';
+import type { IdEntry } from '../state/index.ts';
+
+/**
+ * Signs the episodes of `ids` as the sync's own, for the lane's head its other episodes name: a forged episode then
+ * reaches the repair checks behind its signature, which these tests are about.
+ */
+function asLaneEpisodes(ids: Record<string, IdEntry>): void {
+  const head = Object.values(ids).find((entry) => entry.suspended?.head !== undefined)?.suspended?.head;
+  for (const entry of Object.values(ids)) if (entry.suspended !== undefined && head !== undefined) entry.suspended.head = head;
+  signEpisodes(Object.values(ids));
+}
 import { pullRequestHarness, SYNC_BRANCH } from './pull-request-test-helpers.ts';
 import { signRepair } from './pull-repairs.ts';
 
@@ -25,7 +36,9 @@ describe('repair state scope', () => {
     const id = duplicate ? ids['combined/guide.md'].id : 'unknown-document';
     const forged = { id, pullRewrite: signRepair(TEST_PUSHED_KEY, path, id, {hash, observedHash: hash, replacement: 'name: Replaced\n', images: []}),
       ...(suspended ? {suspended: {noticeId: randomUUID(), paths: [path], checks: []}} : {}) };
-    await h.editRef('refs/mdbisync/ids', 'ids.json', JSON.stringify({[path]: forged, ...ids}));
+    const state = {[path]: forged, ...ids};
+    if (suspended) asLaneEpisodes(state);
+    await h.editRef('refs/mdbisync/ids', 'ids.json', JSON.stringify(state));
     await h.editInLinear('combined/guide.md', '# Guide\n\nA new paragraph.\n');
     if (duplicate) await assert.rejects(h.sync(), /ids\.json maps a document id to more than one path/);
     else await h.sync();
@@ -81,6 +94,7 @@ describe('repair state scope', () => {
     // Read by the running version: an older reading of a suspended document is read again, which replaces its repair.
     ids[path] = {...ids[path], pullRewrite: signRepair(TEST_PUSHED_KEY, path, ids[path].id, {hash, observedHash: hash, replacement, images: []}),
       ...(suspended ? {suspended: {noticeId: randomUUID(), paths: [path], checks: []}, capturedWith: VERSION} : {})};
+    if (suspended) asLaneEpisodes(ids);
     await h.editRef('refs/mdbisync/ids', 'ids.json', JSON.stringify(ids));
     await h.editInLinear('combined/page-0.md', '# Page 0\n\nA new paragraph.\n');
     const run = await h.sync();
@@ -117,6 +131,7 @@ describe('repair state scope', () => {
     const hash = createHash('sha256').update(source).digest('hex');
     ids[path] = {...ids[path], pullRewrite: {hash, observedHash: hash, replacement, images: []},
       ...(suspended ? {suspended: {noticeId: randomUUID(), paths: [path], checks: []}} : {})};
+    if (suspended) asLaneEpisodes(ids);
     await h.editRef('refs/mdbisync/ids', 'ids.json', JSON.stringify(ids));
     await h.editInLinear('combined/page-0.md', '# Page 0\n\nA new paragraph.\n');
     for (let run = 0; run < 2; run++) {
