@@ -74,6 +74,15 @@ const namesTitle = (name: string, title: string, id: string, held: boolean): boo
 const unsafeName = (name: string): boolean => name === '.' || name === '..' || isGitDirectoryName(name) || name.toLowerCase() === 'assets';
 /** The folder name a parent gets when another parent took its title's name first. */
 const suffixed = (folder: string, id: string): string => `${folder}~${createHash('sha256').update(id).digest('hex').slice(0, 12)}`;
+/**
+ * Whether a recorded folder is a title path of an earlier version: a title with `/` read as folders (`a/b` at
+ * `a/b.md` gets its pages in `a/b/`), so an upgrade moves nothing in git.
+ */
+const readsAsTitlePath = (recorded: string, title: string): boolean => {
+  const path = titlePath(fileTitle(title));
+  // Only names a folder of pages may have: never `assets`, `.git` or one the folder encoding changes.
+  return title.includes('/') && recorded.endsWith(`/${path}`) && path.split('/').every((part) => childFolder(null, part) === part);
+};
 const segmentCount = (folder: string): number => folder === '' ? 0 : folder.split('/').length;
 
 /** Places the documents of a run's places by their parent chains. */
@@ -108,8 +117,9 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       return null;
     }
     const recorded = recordedFolderOf(doc);
-    let folder = recorded !== undefined && dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title, id, inputs.folderInRecord(recorded))
-      ? recorded : join(doc.zone, childFolder(under, doc.title));
+    const keeps = recorded !== undefined && ((dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title, id, inputs.folderInRecord(recorded)))
+      || (readsAsTitlePath(recorded, doc.title) && recorded === join(parent, titlePath(fileTitle(doc.title)))));
+    let folder = keeps ? recorded! : join(doc.zone, childFolder(under, doc.title));
     const owner = ownerOf(pathKey(folder));
     if (owner !== undefined && owner !== id) folder = suffixed(folder, id);
     const allowed = segmentCount(relative(doc.zone, folder)) <= 4 && inputs.allowsFolder?.(id, folder) !== false && (ownerOf(pathKey(folder)) ?? id) === id;
@@ -151,7 +161,8 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
     .map((doc) => {
       // A recorded folder that still names the title (its own suffixed spelling included) keeps it before any new one.
       const recorded = recordedFolderOf(doc);
-      return {id: doc.id, rank: recorded !== undefined && namesTitle(posix.basename(recorded), doc.title, doc.id, inputs.folderInRecord(recorded)) ? 0 : 1};
+      const kept = recorded !== undefined && (namesTitle(posix.basename(recorded), doc.title, doc.id, inputs.folderInRecord(recorded)) || readsAsTitlePath(recorded, doc.title));
+      return {id: doc.id, rank: kept ? 0 : 1};
     })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const {id, rank} of order) {
