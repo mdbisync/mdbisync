@@ -14,6 +14,8 @@
 //
 // MDBISYNC_TEST_STOP_AFTER_DOCUMENTS makes the engine stop writing after that
 // many documents, as if Linear's budget had run low.
+// MDBISYNC_TEST_PLACEMENT_LIMIT cuts the placement pass at that many steps, as
+// its limit per run cuts a large migration.
 
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -45,6 +47,7 @@ export type Checkpoint = (typeof CHECKPOINTS)[number];
 export const HOOKS_ENV = 'MDBISYNC_TEST_HOOKS';
 export const HOOKS_DIR_ENV = 'MDBISYNC_TEST_HOOKS_DIR';
 export const STOP_AFTER_ENV = 'MDBISYNC_TEST_STOP_AFTER_DOCUMENTS';
+export const PLACEMENT_LIMIT_ENV = 'MDBISYNC_TEST_PLACEMENT_LIMIT';
 export const POLL_MS = 50;
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -75,6 +78,16 @@ export function testStopAfterDocuments(env: Env = process.env): number | undefin
   if (value === undefined || value === '') return undefined;
   const count = Number(value);
   if (!Number.isInteger(count) || count < 0) throw new TestHookError(`${STOP_AFTER_ENV} must be a whole number`);
+  return count;
+}
+
+/** The placement pass's steps per run a test sets, if any. */
+export function testPlacementLimit(env: Env = process.env): number | undefined {
+  if (!hooksEnabled(env)) return undefined;
+  const value = env[PLACEMENT_LIMIT_ENV];
+  if (value === undefined || value === '') return undefined;
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < 1) throw new TestHookError(`${PLACEMENT_LIMIT_ENV} must be a whole number above 0`);
   return count;
 }
 

@@ -167,6 +167,20 @@ describe('planInitialSync', () => {
     for (const kept of [guide, sources, big]) assert.ok(!touched.includes(kept.id), kept.title);
   });
 
+  it('keeps the page of a folder whose README is left out, by its title path as by its 1.0.x title', () => {
+    const tree = mapTree({
+      'eng/README.md': `---\nlinear-team: ENG\n---\n\n# Engineering\n\n${CANARY}\n`,
+      'eng/guides/README.md': `# Guides\n\nA claim.[^1]\n\n[^1]: A source. ${CANARY}\n`,
+    });
+    const page = doc('guides', { teamId: 'team-eng' });
+    const flat = doc('guides/README', { teamId: 'team-eng' });
+    const kept = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [page, flat] }] });
+    assert.deepEqual(kept.leftOut.map((entry) => [entry.path, entry.rules]), [['eng/guides/README.md', ['footnote']]]);
+    // The nested page is the left-out file's document and stays; the newer 1.0.x title is a duplicate of it.
+    assert.ok(!kept.trash.some((entry) => entry.documentId === page.id), JSON.stringify(kept.trash));
+    assert.deepEqual(kept.overwrite, []);
+  });
+
   it('reports paths and rules only: no content in the summary or the report', () => {
     const report = toPlanReport(plan, 'git-to-linear', false);
     assert.deepEqual(report.collisionPaths, ['combined/Guide.md', 'combined/guide.md']);

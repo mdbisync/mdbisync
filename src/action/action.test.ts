@@ -138,8 +138,11 @@ describe('the action entry points', () => {
     await writeFile(file('state'), '');
     const confirmed = await runInitialSync(world, 'true');
     assert.equal(process.exitCode ?? 0, 0, confirmed.printed);
-    const titles = world.linear.documents.filter((d) => d.trashed !== true).map((d) => d.title).sort();
-    assert.deepEqual(titles, ['README', 'backend/notes']);
+    // `backend/notes.md` is the page `notes` under the page of its folder `backend`.
+    const live = world.linear.documents.filter((d) => d.trashed !== true);
+    assert.deepEqual(live.map((d) => d.title).sort(), ['README', 'backend', 'notes']);
+    const backend = live.find((d) => d.title === 'backend');
+    assert.equal(live.find((d) => d.title === 'notes')?.parentDocumentId, backend?.id);
     assert.notEqual(await fixture.remote.text(['rev-parse', '--verify', '--quiet', 'refs/mdbisync/linear']).catch(() => ''), '');
     // The action's commits name the App's bot account, read by the App slug.
     const identities = await fixture.remote.text(['log', '--format=%an <%ae>%n%cn <%ce>', 'refs/mdbisync/linear', 'refs/mdbisync/ids', '--not', 'refs/heads/main']);

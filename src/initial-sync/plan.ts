@@ -164,33 +164,6 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     if (lengthRefusal({ title }, facts) !== undefined) leaveOut(path, ['title-too-long']);
   };
 
-  // Titles of left-out files, by place: their documents stay untouched.
-  const leftOutTitles = new Map<string, string>();
-  for (const file of mapping.leftOut) {
-    leaveOut(file.path, [file.rule], [], file.collidesWith, file.collidesWithMore);
-    lint(file.path, file.title);
-    leftOutTitles.set(titleIn(file.place, file.title), file.path);
-  }
-  // A Markdown file under an annotation that git does not store as text (in LFS, binary, a link).
-  for (const file of mapping.unsynced) {
-    if (file.place === undefined || file.title === undefined) continue;
-    leaveOut(file.path, [file.reason]);
-    leftOutTitles.set(titleIn(file.place, file.title), file.path);
-  }
-  const changed = input.changed ?? new Map<string, LinearDocument | null>();
-  const touched = touchedTitles(input);
-  const live = (document: LinearDocument) => !document.trashed && document.archivedAt === null;
-  const synced: MappedDocument[] = [];
-  for (const document of mapping.documents) {
-    lint(document.path, document.title);
-    if (touched(document.place, document.title)) leaveOut(document.path, ['changed-during-run']);
-    if (leftOut.has(document.path)) leftOutTitles.set(titleIn(document.place, document.title), document.path);
-    else synced.push(document);
-  }
-
-  const pages: PageEntry[] = [];
-  const plan: InitialSyncPlan = { create: [], overwrite: [], trash: [], leftOut: [], pages };
-  const folders = new Map(annotatedPlaces(mapping.zones).map(({ place, folder }) => [placeKey(place), folder]));
   // A document is matched by its title path: the titles of its parents and its own, joined by `/`. A file
   // nested under its folders' pages has the title path of its 1.0.x title, which a document at the top level still
   // has; a folder's text has its folder's title path, and so has the page of a folder without a text.
@@ -221,6 +194,44 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       if (!titlePaths.has(inZone(relative))) titlePaths.set(inZone(relative), own.parent === null ? own.title : `${folderPath(own.parent)}/${own.title}`);
     }
   }
+  const changed = input.changed ?? new Map<string, LinearDocument | null>();
+  const touched = touchedTitles(input);
+  // Titles of left-out files, by place: their documents stay untouched. A file's nested title path and its 1.0.x
+  // title both name it, as both match a file that is synchronized.
+  const leftOutTitles = new Map<string, string>();
+  const holdTitles = (place: Place, title: string, path: string) => {
+    const nested = titlePaths.get(path);
+    if (nested !== undefined && !leftOutTitles.has(titleIn(place, nested))) leftOutTitles.set(titleIn(place, nested), path);
+    leftOutTitles.set(titleIn(place, title), path);
+  };
+  /** Whether a file's document changed during the run, by either title that names it. */
+  const touchedFile = (place: Place, title: string, path: string) => {
+    const nested = titlePaths.get(path);
+    return touched(place, title) || (nested !== undefined && touched(place, nested));
+  };
+  for (const file of mapping.leftOut) {
+    leaveOut(file.path, [file.rule], [], file.collidesWith, file.collidesWithMore);
+    lint(file.path, file.title);
+    holdTitles(file.place, file.title, file.path);
+  }
+  // A Markdown file under an annotation that git does not store as text (in LFS, binary, a link).
+  for (const file of mapping.unsynced) {
+    if (file.place === undefined || file.title === undefined) continue;
+    leaveOut(file.path, [file.reason]);
+    holdTitles(file.place, file.title, file.path);
+  }
+  const live = (document: LinearDocument) => !document.trashed && document.archivedAt === null;
+  const synced: MappedDocument[] = [];
+  for (const document of mapping.documents) {
+    lint(document.path, document.title);
+    if (touchedFile(document.place, document.title, document.path)) leaveOut(document.path, ['changed-during-run']);
+    if (leftOut.has(document.path)) holdTitles(document.place, document.title, document.path);
+    else synced.push(document);
+  }
+
+  const pages: PageEntry[] = [];
+  const plan: InitialSyncPlan = { create: [], overwrite: [], trash: [], leftOut: [], pages };
+  const folders = new Map(annotatedPlaces(mapping.zones).map(({ place, folder }) => [placeKey(place), folder]));
   const filesByTitle = new Map<string, MappedDocument>();
   for (const document of synced) {
     const nested = titlePaths.get(document.path);

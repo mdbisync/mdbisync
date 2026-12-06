@@ -66,7 +66,7 @@ import {
   signIdsTrailers,
   signObservation,
 } from '../state/index.ts';
-import { type Checkpoint, checkpoint as testCheckpoint, testStopAfterDocuments } from '../test-hooks.ts';
+import { type Checkpoint, checkpoint as testCheckpoint, testPlacementLimit, testStopAfterDocuments } from '../test-hooks.ts';
 import { nameFixingHooks } from './fix-hooks.ts';
 import { type CreateChange, type Decided, type DocumentChange, type KeepChange, type SideFile, type TrashChange, alreadyMerged, changePath, mergedInitialRecord, filesOf, knownIdLookup, lastSynchronized, renamesBetween, tipLeftOut, mergeLocally } from './merge.ts';
 import { addRecordedPlainFiles, provenanceKnownTrailers, provenanceUnknownPathTrailer, readProvenanceHolds, signRepair, signedRepair, signedRepairs } from './pull-repairs.ts';
@@ -78,7 +78,7 @@ import { pathLinks } from '../initial-sync/provenance.ts';
 import { suspendedPaths } from './suspended.ts';
 import { matchesObservedBody, matchesVerifiedObservedBody, observedBlobs, observedFields, recordedTrailers, verifiedObservedDigest } from './recorded.ts';
 import { message } from '../messages.ts';
-import { type MigrationCounts, migrationCounts } from './nesting-migration.ts';
+import { MIGRATION_STEPS_PER_RUN, type MigrationCounts, migrationCounts } from './nesting-migration.ts';
 import { type PlacementRun, planPlacement, runPlacement, suffixedFolder } from './placement.ts';
 import { type FileLeftOutRule, type SkipReason, type WriteCode } from '../codes.ts';
 
@@ -193,6 +193,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const stopAfter = 'stopAfterDocuments' in options ? options.stopAfterDocuments : testStopAfterDocuments();
   const checkpoint = options.checkpoint ?? ((name: Checkpoint) => testCheckpoint(name));
   const newId = options.newId ?? randomUUID;
+  const placementLimit = testPlacementLimit() ?? MIGRATION_STEPS_PER_RUN;
   const expected: StateSnapshot = { ...options.state };
   const tracked = fetched.tracked;
   const linearTip = expected.linear;
@@ -328,6 +329,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const resultFolders = parentFolders(merge.resultNesting);
   /** The `linear` tip's folder text files, by path, with their folders. */
   const tipTexts = new Map([...parentFolders(merge.linearNesting)].flatMap(([folder, text]) => (text === undefined ? [] : [[text, folder] as const])));
+  /** Folders whose `folders.json` entry followed git's rename, by new folder, with the old one. */
+  const followed = new Map<string, string>();
   followMovedFolders();
   /**
    * Folder text files git removed while their folders still hold files: the page stays, with the generated heading,
@@ -357,6 +360,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     ...(options.captured === undefined ? {} : { captured: options.captured }),
     reservedIds: new Set(reserved.values()),
     newId,
+    limit: placementLimit,
   });
   for (const [folder, id] of placement.reserve) nextFolders.set(folder, { id });
   /** Folder text files whose document is their folder's page, made by the pass or kept from `folders.json`. */
@@ -371,6 +375,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const madeIds = new Set<string>();
   /** Documents this run moved to another place. */
   const movedPlaces = new Set<string>();
+  /** Folders whose page the pass did not make, rename or move this run. */
+  const unplacedFolders = new Set<string>();
   await findGoneRestores();
   for (const path of merge.conflicts) if (merge.result.has(path) || merge.linear.has(path) || ids.has(path)) result.skipped.push({ path, reason: 'conflict' });
   for (const entry of merge.held) result.skipped.push({ path: entry.from, reason: 'renamed-to-unwritable' });
@@ -619,6 +625,19 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       result.failed.push(...placed.failed);
       if (placed.done.size > 0) result.changed = true;
     }
+    // A folder whose page the pass did not make, rename or move: the files git put in it wait, so the record does
+    // not name a place Linear does not have yet (the next capture would read the old page back as a Linear rename).
+    for (const step of placement.steps) {
+      const folder = step.kind === 'create' ? step.folder : step.path;
+      if (placed?.done.has(step.id) === true || !resultFolders.has(folder)) continue;
+      unplacedFolders.add(folder);
+      const old = followed.get(folder);
+      const entry = nextFolders.get(folder);
+      if (old !== undefined && entry !== undefined && entry.id === step.id) {
+        nextFolders.delete(folder);
+        nextFolders.set(old, entry);
+      }
+    }
 
     // A folder's text is removed after the folder's other files, deepest folders first: trashing a page takes its
     // pages with it, and each of them is trashed on its own first.
@@ -714,7 +733,10 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   result.decided = merge.decided.filter((entry) => !undone.has(entry.path));
 
   await checkpoint('after-write-before-record');
-  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === 0 && pendingRepairs.size === 0;
+  // Placement left for the next run (a step that failed or did not run, or a pass cut by its limit) keeps the record
+  // partial, so the next run plans the pass again though git has nothing new.
+  const placementLeft = placement.steps.length >= placementLimit || placement.steps.some((step) => placed?.done.has(step.id) !== true);
+  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === 0 && pendingRepairs.size === 0 && !placementLeft;
   const recorded = await record(allDone);
   if (recorded === null) {
     result.code = 'state-moved';
@@ -1057,6 +1079,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   /** Makes one change in Linear. False when it was skipped. */
   async function apply(change: DocumentChange): Promise<boolean> {
     if (change.kind === 'trash') return trash(change);
+    const to = changePath(change);
+    if ((change.kind === 'create' || change.from !== change.to) && [...unplacedFolders].some((folder) => to.startsWith(`${folder}/`))) return skip(to, 'parent-waiting');
     if (change.kind === 'keep') return keep(change);
     return create(change);
   }
@@ -1410,6 +1434,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       if (targets.size !== 1 || target === undefined || !resultFolders.has(target) || resultFolders.get(target) !== undefined || nextFolders.has(target)) continue;
       nextFolders.delete(folder);
       nextFolders.set(target, entry);
+      followed.set(target, folder);
     }
   }
 

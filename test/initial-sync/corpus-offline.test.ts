@@ -164,13 +164,18 @@ describe('confirmed initial sync over the generated corpus (offline)', () => {
           const recorded = await fixture.remote.run(['show', `refs/mdbisync/linear:${path}`]);
           assert.deepEqual(recorded.stdout, Buffer.from(head + (document.content === linksToLinear(withUploadUrls(path, body), path, linkMap) ? restored : fixText(restored))), `${path}: recorded git bytes differ (I1)`);
         }
-        assert.equal(live.length, Object.keys(ids).length, 'documents without a path, or duplicates (I8)');
-        const keys = live.map((d) => `${d.projectId ?? d.teamId}\0${d.title}`);
-        assert.equal(new Set(keys).size, keys.length, 'duplicate titles in one place (I8)');
+        // A folder without a README has a page of its own, recorded in folders.json.
+        const folderPages = JSON.parse((await fixture.remote.run(['show', 'refs/mdbisync/ids:folders.json'], { okCodes: [0, 128] })).stdout.toString('utf8') || '{}') as Record<string, { id: string }>;
+        assert.equal(live.length, Object.keys(ids).length + Object.keys(folderPages).length, 'documents without a path, or duplicates (I8)');
+        // Titles are unique under one parent: a page and a document in another folder may share one.
+        const keys = live.map((d) => `${d.projectId ?? d.teamId}\0${d.parentDocumentId ?? ''}\0${d.title}`);
+        assert.equal(new Set(keys).size, keys.length, 'duplicate titles under one parent (I8)');
 
         const written = first.report.writtenCount;
         process.stdout.write(`# ${slice}: ${written} documents, ${first.graphql} GraphQL requests, ${first.report.summary?.leftOut.length ?? 0} left out\n`);
-        assert.ok(first.graphql <= 1.5 * written + 5, `${first.graphql} requests for ${written} documents (I9)`);
+        // Each folder page is a document the run creates too.
+        const madeInLinear = written + Object.keys(folderPages).length;
+        assert.ok(first.graphql <= 1.5 * madeInLinear + 5, `${first.graphql} requests for ${madeInLinear} documents (I9)`);
 
         const before = await refs();
         const writes = world.linear.writes.count;
@@ -278,7 +283,9 @@ describe('confirmed initial sync from Linear over the generated corpus (offline)
         // The pull request's head: every live document is a file holding its text (I1, I7).
         const ids = JSON.parse(await show('refs/mdbisync/ids:ids.json')) as Record<string, { id: string }>;
         const live = world.linear.documents.filter((d) => d.trashed !== true);
-        assert.equal(Object.keys(ids).length, live.length, `a live document has no id (I7): ${JSON.stringify(confirmed.report.linearToGit?.leftOutAtRecord)}`);
+        // A page whose text is only its generated heading is a folder, recorded in folders.json.
+        const folderPages = JSON.parse((await fixture.remote.run(['show', 'refs/mdbisync/ids:folders.json'], { okCodes: [0, 128] })).stdout.toString('utf8') || '{}') as Record<string, { id: string }>;
+        assert.equal(Object.keys(ids).length + Object.keys(folderPages).length, live.length, `a live document has no id (I7): ${JSON.stringify(confirmed.report.linearToGit?.leftOutAtRecord)}`);
         const tree = (await fixture.remote.text(['ls-tree', '-r', '--name-only', 'refs/heads/mdbisync/linear'])).split('\n');
         // Files a document embeds are downloaded and linked relatively (L1R-04): put back their Linear URLs, by content hash, to compare.
         const cached = JSON.parse(await show('refs/mdbisync/uploads:uploads.json')) as Record<string, string>;

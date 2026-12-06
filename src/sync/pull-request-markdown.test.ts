@@ -111,7 +111,7 @@ describe('sync: names in pull request descriptions and the summary', () => {
   });
 
   it("lists removed files as code in the initial sync's pull request", () => {
-    const plan: ReversePlan = { overwrite: [], create: [], remove: [LIVE, BROKEN], kept: [], leftOut: [] };
+    const plan: ReversePlan = { overwrite: [], create: [], remove: [LIVE, BROKEN], kept: [], leftOut: [], pages: [] };
     const body = initialSyncBody(plan, { leftOutAtRecord: [] } as unknown as ReverseResult).split('\n');
     assert.ok(body.includes(`- \`${LIVE}\``), body.join('\n'));
     assert.ok(body.includes('- `eng/notes/a?b%0Ac%E2%80%A8d.md`'), body.join('\n'));

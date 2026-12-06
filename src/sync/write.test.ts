@@ -919,6 +919,54 @@ describe('sync: the tracked branch to Linear', () => {
     assert.deepEqual([install.title, install.parentDocumentId], ['install', undefined]);
   });
 
+  it('a placement pass cut by its limit keeps the record partial; the next run goes on though git has nothing new', async () => {
+    await commit({
+      'eng/notes/alpha/one.md': `# One\n\nThe first. ${CANARY}\n`,
+      'eng/notes/beta/two.md': `# Two\n\nThe second. ${CANARY}\n`,
+    });
+    const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_PLACEMENT_LIMIT: '1' };
+    Object.assign(process.env, hooks);
+    let first;
+    try {
+      first = await sync();
+    } finally {
+      for (const name of Object.keys(hooks)) delete process.env[name];
+    }
+    assert.deepEqual(first.writes, ['CreateDocument', 'CreateDocument']);
+    assert.equal(first.result.exitCode, 0, first.result.stderr);
+    assert.equal(first.report.complete, false);
+    assert.deepEqual(first.report.sync?.skipped, [{ path: 'eng/notes/beta/two.md', reason: 'parent-waiting' }]);
+    const second = await sync();
+    assert.equal(second.result.exitCode, 0, second.result.stderr);
+    assert.equal(second.report.complete, true);
+    const beta = await pageOf('eng/notes/beta');
+    assert.equal((await documentOf('eng/notes/beta/two.md')).parentDocumentId, beta.id);
+    await assertConverged();
+  });
+
+  it('a folder page whose rename failed keeps its files where the record had them; the next run renames it', async () => {
+    await commit({ 'eng/notes/topics/one.md': `# One\n\nThe first topic. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const page = await pageOf('eng/notes/topics');
+    const one = await documentOf('eng/notes/topics/one.md');
+    world.linear.writes.reject = (operation, variables) => operation === 'UpdateDocument' && (variables.input as { title?: string }).title === 'subjects';
+    await commit({}, [['eng/notes/topics', 'eng/notes/subjects']]);
+    const failed = await sync();
+    delete world.linear.writes.reject;
+    // The record keeps the old folder: the next capture does not read the old page title as a rename in Linear.
+    assert.equal(failed.report.complete, false);
+    assert.deepEqual(failed.report.sync?.skipped, [{ path: 'eng/notes/subjects/one.md', reason: 'parent-waiting' }]);
+    assert.equal((await ids())['eng/notes/topics/one.md']?.id, one.id);
+    assert.equal((await folderPages())['eng/notes/topics']?.id, page.id);
+    const retried = await sync();
+    assert.equal(retried.result.exitCode, 0, retried.result.stderr);
+    assert.deepEqual(retried.writes, ['UpdateDocument']);
+    assert.equal(page.title, 'subjects');
+    assert.equal((await ids())['eng/notes/subjects/one.md']?.id, one.id);
+    assert.equal((await folderPages())['eng/notes/subjects']?.id, page.id);
+    assert.deepEqual([one.title, one.parentDocumentId], ['one', page.id]);
+  });
+
   it('a document edited in Linear since the capture is not overwritten; the record is an ordinary commit', async () => {
     const document = await documentOf('eng/notes/review.md');
     afterCapture(() => { document.content = `# Review\n\nTyped in Linear meanwhile. ${CANARY}`; touch(document); });
@@ -1224,7 +1272,7 @@ describe('sync: the tracked branch to Linear', () => {
         };
       }
       const first = await sync();
-      assert.equal(first.result.exitCode, INCOMPLETE_EXIT_CODE, first.result.stderr);
+    assert.equal(first.result.exitCode, INCOMPLETE_EXIT_CODE, first.result.stderr);
       assert.equal(first.report.exitStatus, 'warning');
       assert.equal(first.writes.filter(isUpload).length, 1, 'only the write loop attempts the upload');
       assert.deepEqual(first.report.sync?.failed.map((entry) => entry.path), ['eng/notes/figure.md']);
@@ -1276,7 +1324,7 @@ describe('sync: the tracked branch to Linear', () => {
       await commit({ [path]: text, 'eng/media/new.png': 'new image bytes' });
       world.linear.writes.reject = (operation) => isUpload(operation);
       const first = await sync();
-      assert.equal(first.result.exitCode, INCOMPLETE_EXIT_CODE, first.result.stderr);
+    assert.equal(first.result.exitCode, INCOMPLETE_EXIT_CODE, first.result.stderr);
       assert.deepEqual(first.report.sync?.failed.map((entry) => entry.path), [path]);
       if (create) assert.equal((await ids())[path], undefined);
       else assert.equal((await documentOf(path)).content, before);

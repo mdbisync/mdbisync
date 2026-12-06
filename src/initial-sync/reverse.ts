@@ -55,6 +55,7 @@ import {
   parseLfsPointer,
   isAncestor,
   commitIds,
+  readFolders,
   commitTree,
   commitUploads,
   initialSyncProgressMessage,
@@ -78,7 +79,7 @@ import { type SecurityFinding, type SecurityGate, checkTitle, securityGate } fro
 import { documentPath, titleFile } from '../sync/paths.ts';
 import { testStopAfterDocuments } from '../test-hooks.ts';
 import { FINAL_IDS_MESSAGE, PROGRESS_BATCH, type WriteStop, keptAnnotationTrailer, readKeptAnnotations } from './confirm.ts';
-import { type LeftOutEntry, type PlanInput, annotatedPlaces, placeKey, planInitialSync, touchedTitles } from './plan.ts';
+import { type LeftOutEntry, type PageEntry, type PlanInput, annotatedPlaces, placeKey, planInitialSync, touchedTitles } from './plan.ts';
 import { linksTakenInFromLinear, pathLinks, readPlainLinkProvenance } from './provenance.ts';
 import { readPlanSources } from './run.ts';
 import { checkFileTargets, FileTargetsAddedError } from './uploads.ts';
@@ -124,6 +125,8 @@ export interface ReversePlan {
   kept: Array<{ path: string; reason: 'annotation' }>;
   /** Files left out on the git side, and documents left out on the Linear side (`path` is where their file would be). */
   leftOut: LeftOutEntry[];
+  /** Pages of folders without a text: they keep no file, and their ids go to `folders.json`. */
+  pages: PageEntry[];
 }
 
 export interface ReversePlanInput extends PlanInput {
@@ -142,7 +145,7 @@ export interface ReversePlanInput extends PlanInput {
 export function planLinearToGit(input: ReversePlanInput): ReversePlan {
   const plan = planInitialSync(input);
   const annotations = new Set(input.mapping.annotations.map((annotation) => annotation.readme));
-  const result: ReversePlan = { overwrite: plan.overwrite.map(entryOf), create: [], remove: [], kept: [], leftOut: [...plan.leftOut] };
+  const result: ReversePlan = { overwrite: plan.overwrite.map(entryOf), create: [], remove: [], kept: [], leftOut: [...plan.leftOut], pages: plan.pages ?? [] };
   const folders = new Map(annotatedPlaces(input.mapping.zones).map(({ place, folder }) => [placeKey(place), folder]));
   const invalid = (place: Place) => (candidate: string) => !landsInPlace(input.mapping, candidate, place);
 
@@ -914,7 +917,11 @@ async function confirmWithGate(context: RunContext, options: ReverseOptions, gat
     const previousKept = await readKeptAnnotations(git, expected.ids);
     const markersMoved =
       (through !== null && through !== (await readCaptureCursor(git, expected.ids, commit, context.pushedKey))) || previousKept.size !== kept.length || kept.some((path) => !previousKept.has(path));
+    // The pages of folders without a text are recorded as the folders' pages, as the other direction records them.
+    const folders = await readFolders(git, expected.ids);
+    for (const page of plan.pages) if (![...folders.values()].some((entry) => entry.id === page.documentId)) folders.set(page.folder, { id: page.documentId });
     const idsCommit = await commitIds(git, expected.ids, finalIds, identity, {
+      folders,
       message: trailers.length === 0 ? FINAL_IDS_MESSAGE : `${FINAL_IDS_MESSAGE}\n\n${trailers.join('\n')}`,
       ...(through === null ? {} : { sign: signIdsTrailers(context.pushedKey, commit) }),
       always: markersMoved || (await readInitialSyncProgress(git, expected.ids)) !== null,
