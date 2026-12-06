@@ -86,6 +86,14 @@ repos:
     assert.equal(config.securityBatchable, true);
   });
 
+  it('never batches a security hook that selects files, since it may check only some files of a batch', () => {
+    const config = (options: string) => readHookConfig(`repos:\n  - repo: local\n    hooks:\n      - { id: keys, alias: security, language: pygrep, entry: KEY${options} }\n`);
+    assert.equal(config('').securityBatchable, true);
+    for (const options of [', files: ^docs/', ', exclude: ^notes/', ', types: [markdown]', ', types_or: [markdown]', ', exclude_types: [json]']) {
+      assert.equal(config(options).securityBatchable, false, options);
+    }
+  });
+
   it('warns about a Gitleaks security hook that honours inline gitleaks:allow comments', () => {
     const config = (hook: string) => readHookConfig(`repos:\n  - repo: local\n    hooks:\n      - ${hook}\n`);
     const image = 'ghcr.io/gitleaks/gitleaks:v8.30.1';

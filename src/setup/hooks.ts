@@ -66,8 +66,10 @@ export function readHookConfig(text: string | null): HookConfig {
 }
 
 function fileLocalHook(repo: string, pinned: boolean, hook: Record<string, unknown>): boolean {
-  // These options can select files and stages, but cannot change how a hook checks a file.
-  const selection = ['id', 'name', 'alias', 'description', 'files', 'exclude', 'types', 'types_or', 'exclude_types', 'stages', 'require_serial', 'verbose', 'pass_filenames', 'always_run'];
+  // These options cannot change how a hook checks a file. Options that select files (`files`, `exclude`, `types`,
+  // `types_or`, `exclude_types`) are left out: a hook that checks only some files of a batch still reports the whole
+  // batch as passed, so another set's file in it would pass without any security hook checking it.
+  const selection = ['id', 'name', 'alias', 'description', 'stages', 'require_serial', 'verbose', 'pass_filenames', 'always_run'];
   if (hook.pass_filenames !== undefined && hook.pass_filenames !== true) return false;
   if (hook.always_run !== undefined && hook.always_run !== false) return false;
   if (repo === 'local' && hook.language === 'pygrep') {

@@ -253,6 +253,7 @@ export const MESSAGES = {
   'sync.security-link-outside': 'a tracked symbolic link leads outside the tree the security hooks check',
   'sync.security-scratch-tree': 'security-scratch-tree: the scratch repository of the security hooks differs from the tracked tree, most often because this file system ignores case or Unicode normalization',
   'sync.security-scratch-budget': 'security-scratch-budget: the tracked files the security hooks need exceed the {bytes}-byte scratch budget',
+  'sync.security-scratch-listing': 'security-scratch-listing: the listing of the tracked tree the security hooks need exceeds {bytes} bytes',
   'sync.no-runner-temp': 'RUNNER_TEMP is not set; the staged security steps run in a GitHub Actions job',
   'sync.staged-version': 'the staged candidates come from another version of the action',
   'sync.staged-hash': 'the staged manifest names a file that is not a content hash',
