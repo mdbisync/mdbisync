@@ -332,8 +332,11 @@ export async function recoverOwned(
   if (foreign.length > 0) throw new OwnershipRefusal(`refusing to recover run ${runId}: ${foreign.join('; ')}`);
   for (const document of named) {
     if ((document.runId ?? runOfTeamTitle(document.title)) !== runId || document.projectId !== null) throw new OwnershipRefusal(`refusing to recover run ${runId}: document ${document.id} is not a team-zone document of the run`);
-    if (!zone.some((known) => known.id === document.id) && !owned.documents.has(document.id)) zone.push(document);
   }
+  // The listed documents go first, in their parents-first order, recorded or not: a recorded page archived under
+  // a trashed run page reads as already archived, yet restoring that page brings it back, so it is moved too.
+  const inListing = new Set(named.map((document) => document.id));
+  zone.splice(0, zone.length, ...named, ...zone.filter((document) => !inListing.has(document.id)));
 
   for (const document of toRestore) {
     try {

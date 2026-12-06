@@ -16,7 +16,7 @@ import { startFaultProxy } from './fault-proxy.ts';
 import { runNames } from './isolation.ts';
 import { LinearWorld, editorClient } from './linear-world.ts';
 import { registerRun } from './locks.ts';
-import { OwnershipLedger, readOwnership } from './ownership.ts';
+import { OwnershipLedger, readOwnership, recoverOwned } from './ownership.ts';
 import { runTeamZones } from './runner.ts';
 import { sweep, type SweepTargets } from './sweeper.ts';
 
@@ -503,5 +503,34 @@ describe('ownership record', () => {
     assert.ok(linear.documents.get(readme)?.archivedAt !== null);
     assert.equal([...linear.projects.values()].filter((project) => !project.deleted).length, 0);
     assert.equal(readOwnership(dir, runId), null);
+  });
+});
+
+describe('recovery of nested team-zone pages', () => {
+  it('moves a recorded page archived under a trashed run page, after that page', async () => {
+    const dir = stateDir();
+    const runId = 'eee666';
+    const ledger = new OwnershipLedger(dir, runId);
+    ledger.scope(['team-eng']);
+    for (const id of ['root', 'child']) ledger.record({ kind: 'document', id, confirmed: true });
+    const stamp = new Date().toISOString();
+    // The run page was trashed, so Linear archived the recorded page below it.
+    const state = new Map([
+      ['root', { id: 'root', title: runId, content: '', projectId: null, teamId: 'team-eng', trashed: true, archivedAt: stamp }],
+      ['child', { id: 'child', title: 'notes', content: '', projectId: null, teamId: 'team-eng', trashed: false, archivedAt: stamp }],
+    ]);
+    const moved: string[] = [];
+    const world = {
+      projects: async () => [],
+      deleteProject: async () => {},
+      archiveRunTeamDocuments: async (documents: ReadonlyArray<{ id: string }>) => {
+        for (const document of documents) moved.push(document.id);
+        return documents.length;
+      },
+      client: { getDocuments: async (ids: readonly string[]) => ids.flatMap((id) => (state.has(id) ? [{ ...state.get(id)! }] : [])), restoreDocument: async () => {} },
+    };
+    const named = [{ ...state.get('root')!, runId }, { ...state.get('child')!, runId }];
+    await recoverOwned(world as never, readOwnership(dir, runId)!, ledger, named as never);
+    assert.deepEqual(moved, ['root', 'child']);
   });
 });
