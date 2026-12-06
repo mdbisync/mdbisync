@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
 import { childFolder, isParentFolder } from '../mapping/nesting.ts';
+import { isGitDirectoryName } from '../state/objects.ts';
 import { fileTitle, pathKey, titlePath } from './paths.ts';
 
 /** A parent folder's text file; the folder is a repository path, so its depth is the zone's business. */
@@ -63,12 +64,14 @@ function textFolder(zone: string, path: string, sibling: boolean): string | unde
 }
 
 /**
- * Whether a recorded folder name still reads as the title: its own spelling, or the one a title gets. A name the
- * title encoding would change (`assets`, `.git`, `..`) is never kept, whatever spelling recorded it.
+ * Whether a recorded folder name still reads as the title: its own spelling, or the one a title gets. A spelling the
+ * title encoding would change is kept only for a folder git holds files in (a tracked `.github` stays where git has
+ * it, as files there do), and never one no document may sit in (`.`, `..`, the Git directory, `assets`).
  */
-const namesTitle = (name: string, title: string, id: string): boolean => name === childFolder(null, title)
+const namesTitle = (name: string, title: string, id: string, held: boolean): boolean => name === childFolder(null, title)
   || name === suffixed(childFolder(null, title), id)
-  || (name.normalize('NFC') === title.normalize('NFC') && childFolder(null, name) === name);
+  || (name.normalize('NFC') === title.normalize('NFC') && (childFolder(null, name) === name || (held && !unsafeName(name))));
+const unsafeName = (name: string): boolean => name === '.' || name === '..' || isGitDirectoryName(name) || name.toLowerCase() === 'assets';
 /** The folder name a parent gets when another parent took its title's name first. */
 const suffixed = (folder: string, id: string): string => `${folder}~${createHash('sha256').update(id).digest('hex').slice(0, 12)}`;
 const segmentCount = (folder: string): number => folder === '' ? 0 : folder.split('/').length;
@@ -105,7 +108,7 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       return null;
     }
     const recorded = recordedFolderOf(doc);
-    let folder = recorded !== undefined && dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title, id)
+    let folder = recorded !== undefined && dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title, id, inputs.folderInRecord(recorded))
       ? recorded : join(doc.zone, childFolder(under, doc.title));
     const owner = ownerOf(pathKey(folder));
     if (owner !== undefined && owner !== id) folder = suffixed(folder, id);
@@ -148,7 +151,7 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
     .map((doc) => {
       // A recorded folder that still names the title (its own suffixed spelling included) keeps it before any new one.
       const recorded = recordedFolderOf(doc);
-      return {id: doc.id, rank: recorded !== undefined && namesTitle(posix.basename(recorded), doc.title, doc.id) ? 0 : 1};
+      return {id: doc.id, rank: recorded !== undefined && namesTitle(posix.basename(recorded), doc.title, doc.id, inputs.folderInRecord(recorded)) ? 0 : 1};
     })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const {id, rank} of order) {

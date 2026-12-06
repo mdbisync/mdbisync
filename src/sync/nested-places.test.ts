@@ -131,6 +131,18 @@ describe('nestedPlaces', () => {
     assert.notEqual(dot('p')?.folder, 'docs/..');
   });
 
+  it('keeps a recorded folder git holds in its own spelling while it reads as the title', () => {
+    const docs = [{id: 'g', title: '.github', parentId: null}, {id: 't', title: 'pull_request_template', parentId: 'g'}];
+    const tracked = place({docs, folders: {g: 'docs/.github'}, paths: {t: 'docs/.github/pull_request_template.md'}, record: ['docs/.github/pull_request_template.md']});
+    assert.equal(tracked('t')?.folder, 'docs/.github');
+    // Not a folder git holds: the title's encoded name.
+    const untracked = place({docs, folders: {g: 'docs/.github'}});
+    assert.equal(untracked('t')?.folder, 'docs/%2Egithub');
+    // Never `assets`, whatever git holds.
+    const assets = place({docs: [{id: 'a', title: 'assets', parentId: null}, {id: 'p', title: 'p', parentId: 'a'}], folders: {a: 'docs/assets'}, record: ['docs/assets/p.md']});
+    assert.equal(assets('p')?.folder, 'docs/%61ssets');
+  });
+
   it('gives two parents with one title under one parent their own folders', () => {
     const docs = [
       {id: 'g1', title: 'guides', parentId: null}, {id: 'p1', title: 'one', parentId: 'g1'},
