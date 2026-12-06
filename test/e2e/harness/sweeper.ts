@@ -87,12 +87,61 @@ export async function sweep(targets: SweepTargets, stateDir: string, now = Date.
     }
   });
 
+  // Evidence first. A run's refs and projects are what tie its top-level team-zone page, titled with the bare run
+  // id, to the run (`runZoneDocuments`): they are read before anything is removed, and removed only once the
+  // run's team-zone documents are archived, so a failed archive leaves the next sweep what it needs.
   // Git: group refs by run; a run's age is its tracked branch's (or any ref's) newest commit time.
   const refs = await targets.sandbox.runRefs();
   const byRun = new Map<string, Array<{ ref: string; oid: string }>>();
   for (const ref of refs) byRun.set(ref.runId, [...(byRun.get(ref.runId) ?? []), ref]);
+  const projects: Awaited<ReturnType<typeof targets.world.runProjects>> = [];
+  await attempt('projects', async () => {
+    projects.push(...(await targets.world.runProjects()));
+  });
+  // Runs known by their refs, projects or records: only these can own a top-level team-zone page titled with
+  // the bare run id.
+  const known = new Set<string>([...byRun.keys(), ...recorded, ...dead, ...projects.map((project) => project.runId)]);
+
+  // Leftover team-zone documents are archived through a run project, never trashed: trashed documents count
+  // against a team zone's cap and cannot be purged.
+  let zonesRead = true;
+  const unarchived = new Set<string>();
+  for (const teamId of targets.teamIds) {
+    let listed: Awaited<ReturnType<typeof targets.world.runTeamDocuments>>;
+    try {
+      listed = await targets.world.runTeamDocuments(teamId, { roots: known });
+    } catch (error) {
+      zonesRead = false;
+      report.errors.push(`team-zone documents: ${(error as Error).message}`);
+      continue;
+    }
+    const zoneByRun = new Map<string, typeof listed>();
+    for (const document of listed) {
+      if (!canSweep(document.runId, Date.parse(document.createdAt))) continue;
+      // A recorded run's documents found by name (an engine that ran outside the proxy, in Actions) go to its
+      // recovery, which checks its record first.
+      if (recorded.has(document.runId)) {
+        named.set(document.runId, [...(named.get(document.runId) ?? []), document]);
+        continue;
+      }
+      zoneByRun.set(document.runId, [...(zoneByRun.get(document.runId) ?? []), document]);
+    }
+    for (const [runId, documents] of zoneByRun) {
+      await attempt(`team-zone documents of run ${runId}`, async () => {
+        try {
+          report.archivedDocuments += await targets.world.archiveRunTeamDocuments(documents, runId, runNames(runId).helperProject('archive'));
+        } catch (error) {
+          unarchived.add(runId);
+          throw error;
+        }
+      });
+    }
+  }
+  // A zone that could not be read may hold any run's pages: every run keeps its evidence until a later sweep.
+  const keepEvidence = (runId: string) => !zonesRead || unarchived.has(runId);
+
   for (const [runId, runRefs] of byRun) {
-    if (live.has(runId) || (recovering !== undefined && recovering !== runId)) continue;
+    if (live.has(runId) || (recovering !== undefined && recovering !== runId) || keepEvidence(runId)) continue;
     let newest: number | null = null;
     if (!dead.has(runId)) {
       for (const ref of runRefs) {
@@ -107,38 +156,13 @@ export async function sweep(targets: SweepTargets, stateDir: string, now = Date.
     });
   }
 
-  // Runs known by their refs, projects or records: only these can own a top-level team-zone page titled with
-  // the bare run id (`runZoneDocuments`).
-  const known = new Set<string>([...byRun.keys(), ...recorded, ...dead]);
   await attempt('projects', async () => {
-    for (const project of await targets.world.runProjects()) {
-      known.add(project.runId);
-      if (recorded.has(project.runId) || !canSweep(project.runId, Date.parse(project.createdAt))) continue;
+    for (const project of projects) {
+      if (recorded.has(project.runId) || keepEvidence(project.runId) || !canSweep(project.runId, Date.parse(project.createdAt))) continue;
       await targets.world.deleteProject(project, project.runId);
       report.deletedProjects.push(project.name);
     }
   });
-
-  // Leftover team-zone documents are archived through a run project, never trashed: trashed documents count
-  // against a team zone's cap and cannot be purged.
-  for (const teamId of targets.teamIds) {
-    await attempt('team-zone documents', async () => {
-      const byRun = new Map<string, Awaited<ReturnType<typeof targets.world.runTeamDocuments>>>();
-      for (const document of await targets.world.runTeamDocuments(teamId, { roots: known })) {
-        if (!canSweep(document.runId, Date.parse(document.createdAt))) continue;
-        // A recorded run's documents found by name (an engine that ran outside the proxy, in Actions) go to its
-        // recovery, which checks its record first.
-        if (recorded.has(document.runId)) {
-          named.set(document.runId, [...(named.get(document.runId) ?? []), document]);
-          continue;
-        }
-        byRun.set(document.runId, [...(byRun.get(document.runId) ?? []), document]);
-      }
-      for (const [runId, documents] of byRun) {
-        report.archivedDocuments += await targets.world.archiveRunTeamDocuments(documents, runId, runNames(runId).helperProject('archive'));
-      }
-    });
-  }
 
   for (const runId of [...recorded].sort()) {
     await attempt(`recovery of run ${runId}`, async () => {

@@ -654,6 +654,45 @@ describe('sweeper', () => {
     live.done();
   });
 
+  it('keeps a run\'s refs and projects when its team-zone pages could not be archived or listed', async () => {
+    const root = fresh('sweep-');
+    const remote = join(root, 'sandbox.git');
+    const identity = { GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
+    await new Git(root, identity).run(['init', '--quiet', '--bare', '--initial-branch=main', remote]);
+    const bare = new Git(remote, identity);
+    const tree = (await bare.text(['hash-object', '-t', 'tree', '-w', '--stdin'], { input: '' })).trim();
+    const commit = (await bare.text(['commit-tree', tree, '-m', 'x'])).trim();
+    for (const ref of ['refs/heads/main', 'refs/heads/t/111111/main']) await bare.run(['update-ref', ref, commit]);
+    const stateDir = join(root, 'state');
+    // A run of this host whose process died, and whose bare-id run page is only known through its refs and project.
+    registerRun(stateDir, '111111');
+    writeFileSync(join(stateDir, 'runs', '111111.json'), JSON.stringify({ pid: 2 ** 22 + 12345, host: (await import('node:os')).hostname(), runId: '111111', since: '', heartbeatAt: new Date().toISOString() }));
+    for (const failure of ['archive', 'list'] as const) {
+      const sandbox = new Sandbox({ url: remote, token: 'unused', stateDir, runId: 'sweep0' });
+      await sandbox.refreshCache();
+      const deleted: string[] = [];
+      const report = await sweep({
+        sandbox,
+        rest: { pullRequests: async () => [], closePullRequest: async () => {} } as never,
+        world: {
+          runProjects: async () => [{ id: 'p1', name: 'Field notes 111111', createdAt: new Date().toISOString(), runId: '111111' }],
+          deleteProject: async (project: { name: string }) => void deleted.push(project.name),
+          runTeamDocuments: async () => {
+            if (failure === 'list') throw new Error('zone unreadable');
+            return [{ id: 'd1', title: '111111', projectId: null, createdAt: new Date().toISOString(), runId: '111111' }];
+          },
+          archiveRunTeamDocuments: async () => { throw new Error('archive failed'); },
+        } as never,
+        teamIds: ['team-1'],
+      }, stateDir);
+      assert.equal(report.errors.length > 0, true, failure);
+      assert.deepEqual(report.removedRefs, [], failure);
+      assert.deepEqual(deleted, [], failure);
+      const left = (await bare.text(['for-each-ref', '--format=%(refname)'])).split('\n').sort();
+      assert.deepEqual(left, ['refs/heads/main', 'refs/heads/t/111111/main'], failure);
+    }
+  });
+
 });
 
 describe('run cleanup on GitHub', () => {
