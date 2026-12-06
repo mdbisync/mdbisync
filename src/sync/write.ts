@@ -619,7 +619,15 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       placed = await runPlacement(placement, {
         linear,
         where: (place) => placeId(targets, place),
-        textBody: async (path) => transformBody(transforms, path, splitFile(textOf(merge.result.get(path) as SideFile)).body),
+        textBody: async (path) => {
+          try {
+            return await transformBody(transforms, path, splitFile(textOf(merge.result.get(path) as SideFile)).body);
+          } catch (error) {
+            // Left out at write: the page holds its heading, and the text's own write reports it (see `fillPage`).
+            if (error instanceof LeaveOutError || error instanceof MarkdownLimitError) return undefined;
+            throw error;
+          }
+        },
         describe: describeLinearError,
       });
       result.failed.push(...placed.failed);
@@ -1039,11 +1047,21 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     return place.kind === 'project' ? targets.projects.has(projectKey(place.team, place.project)) : targets.teams.has(place.team);
   }
 
+  /**
+   * The parent this run gave a document (an update, or the placement pass's move; `null` is the top level), or
+   * `otherwise` when the run gave it none.
+   */
+  function givenParent(id: string, otherwise: string | null | undefined): string | null | undefined {
+    if (parentsGiven.has(id)) return parentsGiven.get(id);
+    const moved = placed?.moved.get(id);
+    return moved === undefined ? otherwise : moved.parentId;
+  }
+
   /** Whether Linear moved a document since capture: to another place, or under another parent than this run gave it. */
   function movedSinceCapture(document: LinearDocument): boolean {
     const captured = options.captured?.get(document.id);
     if (captured === undefined) return false;
-    const parentId = parentsGiven.has(document.id) ? parentsGiven.get(document.id) : placed?.moved.get(document.id)?.parentId ?? captured.parentId;
+    const parentId = givenParent(document.id, captured.parentId);
     if (parentId !== undefined && document.parentId !== parentId) return true;
     // A page goes with its parent: a parent this run moved to another place took it there.
     const carried = document.parentId !== null && carriedBy(document.parentId);
@@ -1065,7 +1083,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    * trashing it would take them along.
    */
   function pagesRemain(id: string): boolean {
-    const parentOf = (document: LinearDocument) => (parentsGiven.has(document.id) ? parentsGiven.get(document.id) : placed?.moved.get(document.id)?.parentId ?? document.parentId);
+    const parentOf = (document: LinearDocument) => givenParent(document.id, document.parentId);
     return [...inPlaces.values()].some((document) => !document.trashed && document.archivedAt === null && !trashedIds.has(document.id) && parentOf(document) === id)
       || [...parentsGiven].some(([child, parent]) => parent === id && !trashedIds.has(child));
   }

@@ -919,6 +919,26 @@ describe('sync: the tracked branch to Linear', () => {
     assert.deepEqual([install.title, install.parentDocumentId], ['install', undefined]);
   });
 
+  /** Enough text that git still sees the changed README as moved. */
+  const INNER_TEXT = 'Every page about the inner workings lives here, with the steps to follow and the reasons behind them.';
+
+  it('a folder with a README moved to the top of its zone moves its page there, and takes the README\'s new text', async () => {
+    await commit({
+      'eng/notes/outer/inner/README.md': `# Inner\n\n${INNER_TEXT}\n\nThe inner folder. ${CANARY}\n`,
+      'eng/notes/outer/inner/one.md': `# One\n\nThe first. ${CANARY}\n`,
+    });
+    assert.equal((await sync()).result.exitCode, 0);
+    const inner = await documentOf('eng/notes/outer/inner/README.md');
+    await commit({ 'eng/notes/inner/README.md': `# Inner\n\n${INNER_TEXT}\n\nThe inner folder, moved up. ${CANARY}\n` }, [['eng/notes/outer/inner', 'eng/notes/inner']]);
+    const moved = await sync();
+    assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+    assert.deepEqual(moved.report.sync?.skipped, []);
+    assert.equal(inner.parentDocumentId ?? null, null);
+    assert.match(inner.content ?? '', /moved up/);
+    assert.equal((await ids())['eng/notes/inner/README.md']?.id, inner.id);
+    await assertConverged();
+  });
+
   it('a placement pass cut by its limit keeps the record partial; the next run goes on though git has nothing new', async () => {
     await commit({
       'eng/notes/alpha/one.md': `# One\n\nThe first. ${CANARY}\n`,
@@ -1447,6 +1467,33 @@ describe('sync: the tracked branch to Linear', () => {
     assert.deepEqual(fixed.report.sync?.leftOutAtWrite, []);
     assert.equal((await documentOf(path)).id, reserved);
     await assertIdempotent();
+  });
+
+  it('a new folder whose README links a file over the upload limit gets a heading page; its files are written, and the README waits', async () => {
+    const readme = 'eng/notes/scans/README.md';
+    const oversize = `version https://git-lfs.github.com/spec/v1\noid sha256:${'ce'.repeat(32)}\nsize ${11 * 1024 * 1024}\n`;
+    await commit({
+      [readme]: `# Scans\n\n![Scan](../../media/big.png)\n\n${CANARY}\n`,
+      'eng/notes/scans/one.md': `# One\n\nThe first scan. ${CANARY}\n`,
+      'eng/media/big.png': oversize,
+    });
+    const first = await sync();
+    assert.equal(first.result.exitCode, 0, first.result.stderr);
+    assert.deepEqual(first.report.sync?.leftOutAtWrite, [{ path: readme, rule: 'upload-too-large', files: ['eng/media/big.png'] }]);
+    assert.equal(first.writes.filter(isUpload).length, 0, 'nothing over the limit is uploaded');
+    const page = live().find((document) => document.title === 'scans');
+    assert.ok(page !== undefined, 'the folder has its page');
+    assert.equal(page.content, '# scans\n');
+    assert.equal((await documentOf('eng/notes/scans/one.md')).parentDocumentId, page.id);
+
+    // Fixed in git, the README becomes the page's text.
+    await commit({ 'eng/media/big.png': 'scan bytes within the limit' });
+    const fixed = await sync();
+    assert.equal(fixed.result.exitCode, 0, fixed.result.stderr);
+    assert.deepEqual(fixed.report.sync?.leftOutAtWrite, []);
+    assert.equal((await documentOf(readme)).id, page.id);
+    assert.match(page.content ?? '', /Scan/);
+    await assertConverged();
   });
 
   it('a partial record keeps a new document over the upload limit as the tip has it', async () => {

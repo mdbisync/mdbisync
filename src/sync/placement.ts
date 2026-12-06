@@ -139,8 +139,12 @@ export interface PlacementRun {
 export interface PlacementDeps {
   linear: LinearClient;
   where: (place: Place) => DocumentPlace;
-  /** The body to create a folder's text file's parent with, in Linear's form. */
-  textBody: (path: string) => Promise<string>;
+  /**
+   * The body to create a folder's text file's parent with, in Linear's form; `undefined` when the text is left out
+   * at write (a linked file over the upload limit, an unreadable one, past the Markdown limits). The page is then
+   * created with its generated heading, and the writer reports the text when it writes it.
+   */
+  textBody: (path: string) => Promise<string | undefined>;
   describe: (error: LinearError) => string;
 }
 
@@ -184,10 +188,10 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps): P
         return;
       }
     }
-    const content = step.textPath === undefined ? step.text : await deps.textBody(step.textPath);
-    const input = { id: step.id, title: step.title, content, ...(step.parentId === null ? {} : { parentDocumentId: step.parentId }) };
+    const text = step.textPath === undefined ? undefined : await deps.textBody(step.textPath);
+    const input = { id: step.id, title: step.title, content: text ?? step.text, ...(step.parentId === null ? {} : { parentDocumentId: step.parentId }) };
     const document = await deps.linear.createDocument(deps.where(step.place), input);
-    if (step.textPath !== undefined) run.createdTexts.set(step.textPath, document);
+    if (step.textPath !== undefined && text !== undefined) run.createdTexts.set(step.textPath, document);
   }
 
   async function move(step: Extract<PlacementStep, { kind: 'move' }>): Promise<void> {
