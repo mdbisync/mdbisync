@@ -8,6 +8,7 @@ import { type CycleResult } from './cycle.ts';
 import { renderPullRequest } from './pull-request.ts';
 import { type SkipReason } from './write.ts';
 import { type FormatProblemsResult } from './format-problems.ts';
+import { migrationSummaryLine } from './nesting-migration.ts';
 
 /** Why a document was skipped, as the "Skipped" table says it. */
 export const SKIP_REASON_TEXTS: Record<SkipReason, string> = {
@@ -18,6 +19,7 @@ export const SKIP_REASON_TEXTS: Record<SkipReason, string> = {
   conflict: 'changed on both sides in a way git cannot merge; it is written when the conflict is resolved',
   suspended: 'waits for its suspended changes to reach the main branch',
   'renamed-to-unwritable': 'its file was renamed to one that is in conflict or left out; the document stays as it is until that is fixed',
+  'parent-waiting': "its folder's page in Linear is not in place yet; a later run writes it once the page is",
 };
 
 export function renderSync(result: CycleResult): string {
@@ -51,8 +53,10 @@ export function renderSync(result: CycleResult): string {
       `- moved ${count(write.trashed.length, 'document')} of removed files to Linear's trash, from which they can be restored;`,
       `- skipped ${count(write.skipped.length, 'document')};`,
       `- left out ${count(write.leftOut.length + write.leftOutAtWrite.length, 'file')}, which stay in git only until they are fixed.`,
-      '',
     );
+    const placed = write.placement === undefined ? undefined : migrationSummaryLine(write.placement);
+    if (placed !== undefined) lines.push(placed);
+    lines.push('');
   }
   if (write.code === 'state-moved') lines.push(`This run is ${PARTIAL}: the next run writes again what is still missing.`, '');
   else if (write.code !== undefined && write.code !== 'container-cap') lines.push(`This run is ${PARTIAL}: it recorded what it finished, and the next run goes on from there.`, '');

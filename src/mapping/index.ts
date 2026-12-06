@@ -27,6 +27,7 @@ export {
   loadMapping,
   mapFiles,
   placeOf,
+  zoneFolder,
   titleKey,
 } from './mapping.ts';
 export {

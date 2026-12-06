@@ -65,7 +65,7 @@
       {
         "subject": "documents.title",
         "operator": "equal",
-        "expected": "guides/renamed"
+        "expected": "renamed"
       },
       {
         "subject": "tracked.body",

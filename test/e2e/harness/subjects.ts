@@ -44,6 +44,7 @@ import { resolveTarget } from '../../../src/format/markdown.ts';
 import { imageRepairComparison } from './comparison-evidence.ts';
 import { DEFAULT_STATE_CONFIG, listTree, readBlobs, readIds, readUploads, lfsReader, lfsRemote, parseLfsPointer, type Git, resolveStateConfig, suspendedBranch } from '../../../src/state/index.ts';
 import { findFrontMatter } from '../../../src/mapping/front-matter.ts';
+import { nestingOf } from '../../../src/mapping/nesting.ts';
 import { INVALID_DIAGRAM_NOTE } from '../../corpus/documents.ts';
 import { BANK_HOME } from '../../corpus/tree.ts';
 import { BANK_DIR, engineForm, loadBank, readFixture } from '../../probe/bank.ts';
@@ -1344,7 +1345,9 @@ export const SUBJECTS: Record<string, Compute> = {
   'documents.deletedRestorable': async (env) => restorable(env.ctx, beforeId(env.ctx, observed(env.ctx, 'git.deleted') as string)),
   'expected.pathTitle': async (env) => {
     const moved = observed(env.ctx, 'git.moved') as { to: string };
-    return expectedPlace((await env.view()).folders, moved.to)?.title ?? null;
+    const title = expectedPlace((await env.view()).folders, moved.to)?.title;
+    // Its title under its folder's page, from its path in its zone.
+    return title === undefined ? null : nestingOf(`${title}.md`).title;
   },
   'expected.destination': async (env) => {
     const annotation = env.ctx.observations.get('git.annotation') as { project: string } | undefined;

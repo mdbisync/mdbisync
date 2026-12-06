@@ -153,6 +153,11 @@ describe('sync: lost state and deleted branches', () => {
     }
     return entries;
   };
+  /** `folders.json`: the pages of folders without a text, which have no file of their own. */
+  const folderPages = async (): Promise<Record<string, { id: string }>> => {
+    const text = await fixture.remote.run(['show', `${STATE('ids')}:folders.json`]).then((shown) => shown.stdout.toString('utf8'), () => '{}');
+    return JSON.parse(text) as Record<string, { id: string }>;
+  };
   const live = () => world.linear.documents.filter((document) => document.trashed !== true && document.archivedAt === undefined);
 
   async function commit(changes: Record<string, string | Buffer | null>) {
@@ -182,9 +187,9 @@ describe('sync: lost state and deleted branches', () => {
       const plain = (value: string) => value.replace(/\]\([^)]*\)/g, '](…)').replace(/\]\(<[^>]*>\)/g, '](…)');
       assert.equal(plain(document.content ?? ''), plain(body), `${path}: content`);
     }
-    const keys = live().map((d) => `${d.projectId ?? d.teamId}/${d.title}`);
+    const keys = live().map((d) => `${d.projectId ?? d.teamId}/${d.parentDocumentId ?? ''}/${d.title}`);
     assert.equal(new Set(keys).size, keys.length, 'duplicate documents');
-    assert.equal(live().length, Object.keys(map).length, 'a live document without an id');
+    assert.equal(live().length, Object.keys(map).length + Object.keys(await folderPages()).length, 'a live document without an id');
   }
 
   /** One more run writes nothing and moves no ref. */
@@ -632,7 +637,8 @@ describe('sync: lost state and deleted branches', () => {
 
   it('L5-18: a sync branch deleted by a person is recreated from linear by the next run', async () => {
     // A Linear edit goes to the tracked branch through a sync pull request, which makes the branch.
-    const notes = world.linear.documents.find((document) => document.title === 'backend/notes')!;
+    const notesId = (await ids())['eng/backend/notes.md']!.id;
+    const notes = world.linear.documents.find((document) => document.id === notesId)!;
     notes.content = `# Notes\n\nFirst paragraph, edited in Linear. ${CANARY}`;
     touch(notes);
     await settle();
@@ -651,7 +657,8 @@ describe('sync: lost state and deleted branches', () => {
 
   it('L5-18: a sync branch deleted while its pull request waits: the next run recreates it and opens a new pull request; nothing lost', async () => {
     world.github.checks = new Map();
-    const notes = world.linear.documents.find((document) => document.title === 'backend/notes')!;
+    const notesId = (await ids())['eng/backend/notes.md']!.id;
+    const notes = world.linear.documents.find((document) => document.id === notesId)!;
     notes.content = `# Notes\n\nFirst paragraph, edited in Linear. ${CANARY}`;
     touch(notes);
     const opened = await sync();
@@ -680,7 +687,7 @@ describe('sync: lost state and deleted branches', () => {
     const after = await ids();
     assert.ok(!Object.values(after).some((entry) => entry.id === gone), 'the id is no longer mapped');
     assert.equal(await remoteRef(fixture, 'refs/heads/main').then(async (tip) => (await fixture.remote.run(['cat-file', '-e', `${tip}:eng/notes/review.md`], { okCodes: [0, 128] })).code), 128, 'the file is removed from the tracked branch');
-    assert.equal(world.linear.documents.length, Object.keys(before).length - 1, 'nothing is created in its place');
+    assert.equal(world.linear.documents.length, Object.keys(before).length + Object.keys(await folderPages()).length - 1, 'nothing is created in its place');
     await assertConverged();
     await assertQuiet();
   });

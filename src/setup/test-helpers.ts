@@ -231,6 +231,8 @@ export interface FakeWorld {
   requests: string[];
   /** Requests that would have changed something on either side. */
   writes: string[];
+  /** Each document update the fake applied: the document and the fields sent. */
+  updates: Array<{ id: string; input: Record<string, unknown> }>;
   /** Tokens minted and revoked. */
   minted: number;
   revoked: number;
@@ -260,6 +262,7 @@ export function fakeWorld(): FakeWorld {
     },
     requests: [],
     writes: [],
+    updates: [],
     minted: 0,
     revoked: 0,
   };
@@ -557,6 +560,7 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
     }
     const refusal = nestingRefusal(world, operationName, variables);
     if (refusal !== undefined) return json(200, { errors: [{ message: refusal[0], extensions: { code: 'INPUT_ERROR', userPresentableMessage: refusal[1] } }], data: null });
+    if (operationName === 'UpdateDocument') world.updates.push({ id: variables.id as string, input: { ...(variables.input as Record<string, unknown>) } });
     // Linear refuses a client-chosen comment id it already holds (measured 2026-11-10: INPUT_ERROR "conflict on insert of Comment").
     const commentId = operationName === 'CommentOnDocument' ? (variables.input as { id?: string }).id : undefined;
     if (commentId !== undefined && world.linear.comments.has(commentId)) return json(200, { errors: [{ message: 'conflict on insert of Comment', extensions: { code: 'INPUT_ERROR' } }], data: null });

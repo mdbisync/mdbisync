@@ -80,8 +80,22 @@ export function levelUnder(parent: string | null): number {
 export function folderNesting(folder: string): Nesting {
   if (!isParentFolder(folder)) throw new Error(message('mapping.not-parent-folder', { folder }));
   const parts = segments(folder);
-  const title = parts.pop() as string;
+  const title = folderTitle(parts.pop() as string);
   return { parent: parentOf(parts), title };
+}
+
+/**
+ * A folder's page title: the title whose folder (`childFolder`) is that name, so a capture names the folder as git
+ * does. `%2Egithub` is titled `.github`; a name no title is written as keeps its spelling.
+ */
+export function folderTitle(name: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+  return decoded !== name && titleFolder(decoded) === name ? decoded : name;
 }
 
 /**
@@ -145,13 +159,40 @@ export function nestZone(paths: Iterable<string>): ZoneNesting {
       else displaced.push({ path, by: readme });
     }
   }
-  const folders = [...folderSet].sort(byDepthThenPath).map((folder): ParentFolder => {
+  // Two folders under one parent whose pages Linear users cannot tell apart (`%2Egithub` and `%2EGitHub`, both
+  // `.github`): the first by path keeps its page; the other folder's files are displaced by it, as a file is by a
+  // folder of its title.
+  const folderKeys = new Map<string, string>();
+  const shadowed = new Map<string, string>();
+  const folders: ParentFolder[] = [];
+  for (const folder of [...folderSet].sort(byDepthThenPath)) {
+    const above = [...shadowed].find(([gone]) => folder.startsWith(`${gone}/`));
+    if (above !== undefined) {
+      shadowed.set(folder, above[1]);
+      continue;
+    }
     const text = texts.get(folder);
-    return { folder, ...folderNesting(folder), ...(text === undefined ? {} : { text }) };
-  });
-  const folderKeys = new Map(folders.map((folder) => [placeKey(folder), folder.folder]));
+    const parent: ParentFolder = { folder, ...folderNesting(folder), ...(text === undefined ? {} : { text }) };
+    const taken = folderKeys.get(placeKey(parent));
+    if (taken !== undefined) {
+      shadowed.set(folder, taken);
+      continue;
+    }
+    folderKeys.set(placeKey(parent), folder);
+    folders.push(parent);
+  }
+  const shadowedBy = (path: string) => [...shadowed].find(([gone]) => path.startsWith(`${gone}/`) || texts.get(gone) === path)?.[1];
+  for (const path of readmes) {
+    const by = shadowedBy(path);
+    if (by !== undefined) displaced.push({ path, by });
+  }
   const documents = new Map<string, Nesting>();
   for (const path of candidates) {
+    const by = shadowedBy(path);
+    if (by !== undefined) {
+      displaced.push({ path, by });
+      continue;
+    }
     const nesting = nestingOf(path);
     const folder = folderKeys.get(placeKey(nesting));
     if (folder === undefined) documents.set(path, nesting);

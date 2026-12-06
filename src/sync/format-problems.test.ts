@@ -148,7 +148,7 @@ describe('files left out for their Markdown', () => {
   it('lists a colliding file\'s findings without rewriting it, and skips a document lint lets through', () => {
     const tab = '# Steps\n\n- One\n\t- Two\n';
     const mapping = {
-      documents: [{ path: 'notes/plan.md', oid: 'a', title: 'plan', place: { kind: 'team' as const, team: 'ENG' } }, { path: 'notes/clean.md', oid: 'b', title: 'clean', place: { kind: 'team' as const, team: 'ENG' } }],
+      documents: [{ path: 'notes/plan.md', oid: 'a', title: 'plan', place: { kind: 'team' as const, team: 'ENG' }, nesting: { parent: null, title: 'plan' } }, { path: 'notes/clean.md', oid: 'b', title: 'clean', place: { kind: 'team' as const, team: 'ENG' }, nesting: { parent: null, title: 'clean' } }],
       leftOut: [{ path: 'notes/Guide.md', oid: 'c', rule: 'duplicate-title' as const, title: 'guide', place: { kind: 'team' as const, team: 'ENG' }, collidesWith: ['notes/guide.md'] }],
       files: new Set(['notes/plan.md', 'notes/clean.md', 'notes/Guide.md']),
     };

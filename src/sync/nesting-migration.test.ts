@@ -302,10 +302,10 @@ describe('planZoneMigration', () => {
     listed.set(idOf('x%2Fy/page.md'), { ...listed.get(idOf('x%2Fy/page.md'))!, parentId: 'parent', title: 'page' });
     const plan = planZoneMigration({ ...world, listed, folders: new Map([['x%2Fy', 'parent']]) }, MIGRATION_STEPS_PER_RUN, counter());
     assert.deepEqual(plan.steps, []);
-    // A folder page whose title no longer names its folder takes the folder's name.
+    // A folder page whose title no longer names its folder takes the title that folder name is written for.
     listed.set('parent', { ...listed.get('parent')!, title: 'other' });
     const renamed = planZoneMigration({ ...world, listed, folders: new Map([['x%2Fy', 'parent']]) }, MIGRATION_STEPS_PER_RUN, counter());
-    assert.deepEqual(renamed.steps.map((step) => [step.id, step.title]), [['parent', 'x%2Fy']]);
+    assert.deepEqual(renamed.steps.map((step) => [step.id, step.title]), [['parent', 'x/y']]);
   });
 
   it('keeps a folder page whose folder name ends in `.md`', () => {

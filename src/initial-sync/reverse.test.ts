@@ -208,9 +208,12 @@ describe('initial sync from Linear to the tracked branch', () => {
     assert.equal(imported.result.exitCode, 0, imported.result.stderr);
     const paths = await files('refs/heads/mdbisync/linear');
     assert.ok(!paths.some((path) => path.split('/').some((part) => part.toLowerCase() === '.github')), paths.join(', '));
-    for (const path of ['%2Egithub/x', '%2EGitHub/workflows/notes', 'nested/%2EGITHUB/page', 'ordinary']) {
-      assert.ok(paths.includes(`${folder ? `${folder}/` : ''}${path}.md`), paths.join(', '));
-    }
+    const inFolder = (path: string) => `${folder ? `${folder}/` : ''}${path}.md`;
+    for (const path of ['%2EGitHub/workflows/notes', 'nested/%2EGITHUB/page', 'ordinary']) assert.ok(paths.includes(inFolder(path)), paths.join(', '));
+    // `%2Egithub` and `%2EGitHub` differ only in case: their folders' pages would read alike, so the second by path
+    // is left out, and reported, rather than written where the sync could not place it.
+    assert.ok(!paths.includes(inFolder('%2Egithub/x')), paths.join(', '));
+    assert.deepEqual(imported.report.linearToGit?.leftOutAtRecord, [{ path: inFolder('%2Egithub/x'), rule: 'title-not-a-path' }]);
     assert.deepEqual(world.linear.documents.map((document) => document.title), titles);
   });
 
@@ -1425,7 +1428,8 @@ describe('planning an initial sync from Linear', () => {
       annotations: [{ folder: 'notes', readme: 'notes/README.md', team: 'ENG', project: 'Field notes' }],
       zones: new Map([['notes', { team: 'ENG', project: 'Field notes', teamFolder: 'notes', projectFolder: 'notes' }]]) as never,
       problems: [],
-      documents: Object.keys(files).map((path) => ({ path, oid: path, title: path.slice('notes/'.length, -3), place })),
+      documents: Object.keys(files).map((path) => ({ path, oid: path, title: path.slice('notes/'.length, -3), place, nesting: { parent: null, title: path.slice('notes/'.length, -3) } })),
+      nesting: new Map(),
       unsynced: [],
       leftOut: [],
       files: new Set(['notes/README.md', ...Object.keys(files)]),

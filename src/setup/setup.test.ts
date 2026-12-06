@@ -42,7 +42,7 @@ const PRE_COMMIT = `repos:
 const target = (world: ReturnType<typeof fakeWorld>) => ({ repository: 'owner/repo', token: 'gh-token', commit: 'a'.repeat(40), apiUrl: GITHUB_API, syncBranches: SYNC_BRANCHES, fetch: fakeFetch(world), readRetryDelaysMs: [0, 0] });
 
 function mapping(annotations: RepositoryMapping['annotations']): RepositoryMapping {
-  return { annotations, zones: resolveZones(annotations).zones, problems: [], documents: [], unsynced: [], leftOut: [], files: new Set<string>() };
+  return { annotations, zones: resolveZones(annotations).zones, problems: [], documents: [], nesting: new Map(), unsynced: [], leftOut: [], files: new Set<string>() };
 }
 
 const MINI = mapping([

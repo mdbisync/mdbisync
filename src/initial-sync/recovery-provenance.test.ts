@@ -10,6 +10,7 @@ import { mergeOnGitHub, signTip } from '../state/test-helpers.ts';
 import { INITIAL_SYNC_PROGRESS, NEUTRAL_IDENTITY, commitIds, readIds } from '../state/index.ts';
 import { UPLOADS_HOST } from '../setup/test-helpers.ts';
 import { CAPTURE_MESSAGE } from '../sync/capture.ts';
+import { isGeneratedHeading } from '../mapping/index.ts';
 
 const PLAN = 'eng/notes/plan.md';
 const ITEM = 'eng/notes/item-0.md';
@@ -283,11 +284,21 @@ describe('an initial sync keeps plain-link provenance', () => {
     assert.match((await h.documentOf(ITEM)).content!, /A repository edit\./);
   });
 
+  /**
+   * Live documents a Linear-to-git run writes as files: a page of a folder without a text (a parent holding only its
+   * generated heading) is not among them.
+   */
+  const listedFiles = async () => {
+    const live = h.world.linear.documents.filter((document) => document.trashed !== true && document.archivedAt === undefined);
+    const page = (document: (typeof live)[number]) => live.some((child) => child.parentDocumentId === document.id) && isGeneratedHeading(document.title, document.content ?? '');
+    return live.filter((document) => !page(document)).length;
+  };
+
   it('through an initial sync from Linear with every state ref deleted, stopped after the document and resumed', async () => {
     await repairedLink();
     await unrecordedLink();
     // The first run stops before the last document, with the item's id in its progress commit.
-    const listed = h.world.linear.documents.filter((document) => document.trashed !== true && document.archivedAt === undefined).length;
+    const listed = await listedFiles();
     const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(h.fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: String(listed - 1) };
     Object.assign(process.env, hooks);
     try {
@@ -313,7 +324,7 @@ describe('an initial sync keeps plain-link provenance', () => {
   for (const legacy of [false, true]) it(`leaves unknown links out when a git-to-Linear run follows ${legacy ? 'directionless' : 'Linear-to-git'} progress`, async () => {
     await repairedLink();
     await unrecordedLink();
-    const listed = h.world.linear.documents.filter((document) => document.trashed !== true && document.archivedAt === undefined).length;
+    const listed = await listedFiles();
     const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(h.fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: String(listed - 1) };
     Object.assign(process.env, hooks);
     try {

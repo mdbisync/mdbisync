@@ -155,6 +155,15 @@ describe('sync: the tracked branch to Linear', () => {
   const rev = (spec: string) => fixture.remote.text(['rev-parse', spec]);
   const ids = async () => JSON.parse(await show('refs/mdbisync/ids:ids.json')) as Record<string, IdEntry>;
   const live = () => world.linear.documents.filter((d) => d.trashed !== true);
+  /** `folders.json`: the pages of folders without a text, by folder. */
+  const folderPages = async (): Promise<Record<string, { id: string }>> =>
+    JSON.parse(await show('refs/mdbisync/ids:folders.json').catch(() => '{}')) as Record<string, { id: string }>;
+  const pageOf = async (folder: string): Promise<FakeDocument> => {
+    const id = (await folderPages())[folder]?.id;
+    const document = world.linear.documents.find((d) => d.id === id);
+    assert.ok(document !== undefined, `${folder}/ has no page`);
+    return document;
+  };
   const documentOf = async (path: string): Promise<FakeDocument> => {
     const id = (await ids())[path]?.id;
     const document = world.linear.documents.find((d) => d.id === id);
@@ -416,10 +425,14 @@ describe('sync: the tracked branch to Linear', () => {
     await commit({ 'eng/notes/guides/setup.md': `# Setup\n\nInstall it. ${CANARY}\n`, 'eng/ops.md': `# Ops\n\nRun it. ${CANARY}\n` });
     const { result, report, writes } = await sync();
     assert.equal(result.exitCode, 0, result.stderr);
-    assert.deepEqual(writes, ['CreateDocument', 'CreateDocument']);
+    // The new folder gets its page first, with the generated heading; the file's document goes under it.
+    assert.deepEqual(writes, ['CreateDocument', 'CreateDocument', 'CreateDocument']);
     assert.deepEqual(report.sync?.created, ['eng/notes/guides/setup.md', 'eng/ops.md']);
+    const guides = await pageOf('eng/notes/guides');
+    assert.deepEqual([guides.title, guides.content, guides.projectId, guides.parentDocumentId], ['guides', '# guides\n', 'project-api', undefined]);
     const setup = await documentOf('eng/notes/guides/setup.md');
-    assert.equal(setup.title, 'guides/setup');
+    assert.equal(setup.title, 'setup');
+    assert.equal(setup.parentDocumentId, guides.id);
     assert.equal(setup.projectId, 'project-api');
     const ops = await documentOf('eng/ops.md');
     assert.equal(ops.title, 'ops');
@@ -525,10 +538,12 @@ describe('sync: the tracked branch to Linear', () => {
     await commit({}, [['eng/notes/review.md', 'eng/notes/archive/review.md']]);
     const { result, report, writes } = await sync();
     assert.equal(result.exitCode, 0, result.stderr);
-    assert.deepEqual(writes, ['UpdateDocument']);
+    // The new folder's page first, then the document moves under it.
+    assert.deepEqual(writes, ['CreateDocument', 'UpdateDocument']);
     assert.deepEqual(report.sync?.relocated, [{ from: 'eng/notes/review.md', to: 'eng/notes/archive/review.md' }]);
     assert.deepEqual(report.sync?.created, []);
-    assert.equal(document.title, 'archive/review');
+    assert.equal(document.title, 'review');
+    assert.equal(document.parentDocumentId, (await pageOf('eng/notes/archive')).id);
     assert.equal(document.trashed, undefined);
     assert.equal((await ids())['eng/notes/archive/review.md']?.id, document.id);
     assert.equal((await ids())['eng/notes/review.md'], undefined);
@@ -539,13 +554,17 @@ describe('sync: the tracked branch to Linear', () => {
   it('L2-05: a file moved to another team and project moves its document; the id stays', async () => {
     const document = await documentOf('eng/notes/review.md');
     const team = await documentOf('eng/backend/notes.md');
+    const backend = await pageOf('eng/backend');
     await commit({}, [
       ['eng/notes/review.md', 'combined/review.md'],
       ['eng/backend/notes.md', 'eng/notes/backend-notes.md'],
     ]);
     const { result, writes } = await sync();
     assert.equal(result.exitCode, 0, result.stderr);
-    assert.deepEqual(writes, ['UpdateDocument', 'UpdateDocument']);
+    // The emptied folder's page goes to the trash after its last page left it.
+    assert.deepEqual(writes, ['UpdateDocument', 'UpdateDocument', 'TrashDocument']);
+    assert.equal(backend.trashed, true);
+    assert.equal((await folderPages())['eng/backend'], undefined);
     assert.equal(document.projectId, 'project-handbook');
     assert.equal(document.title, 'review');
     assert.equal(team.projectId, 'project-api');
@@ -737,13 +756,87 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal((await sync()).result.exitCode, 0);
     const before = Object.fromEntries(await Promise.all(files.map(async (path) => [path, (await documentOf(path)).id] as const)));
     await commit({}, [['eng/notes/topics', 'eng/notes/subjects']]);
+    const page = await pageOf('eng/notes/topics');
     const { result, report, writes } = await sync();
     assert.equal(result.exitCode, 0, result.stderr);
-    assert.equal(writes.length, files.length);
-    assert.ok(writes.every((write) => write === 'UpdateDocument'));
+    // The folder's page is renamed; its pages stay under it.
+    assert.deepEqual(writes, ['UpdateDocument']);
+    assert.equal(page.title, 'subjects');
+    assert.equal((await pageOf('eng/notes/subjects')).id, page.id);
     assert.equal(report.sync?.relocated.length, files.length);
     for (const path of files) assert.equal((await documentOf(path.replace('/topics/', '/subjects/'))).id, before[path]);
     await assertConverged();
+  });
+
+  it('a file moved between folders without a text goes under the new folder\'s page; the old page keeps its other pages', async () => {
+    await commit({
+      'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n`,
+      'eng/notes/guides/upgrade.md': `# Upgrade\n\nRun the upgrade. ${CANARY}\n`,
+    });
+    assert.equal((await sync()).result.exitCode, 0);
+    const document = await documentOf('eng/notes/guides/install.md');
+    const guides = await pageOf('eng/notes/guides');
+    assert.equal(document.parentDocumentId, guides.id);
+    await commit({}, [['eng/notes/guides/install.md', 'eng/notes/howto/install.md']]);
+    const { result, report, writes } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    // The new folder's page, then the move under it. (A folder whose every file moves is renamed instead: L2-14; an
+    // emptied one goes to the trash: L2-05.)
+    assert.deepEqual(writes, ['CreateDocument', 'UpdateDocument']);
+    assert.deepEqual(report.sync?.relocated, [{ from: 'eng/notes/guides/install.md', to: 'eng/notes/howto/install.md' }]);
+    const howto = await pageOf('eng/notes/howto');
+    assert.deepEqual([howto.title, howto.parentDocumentId], ['howto', undefined]);
+    assert.deepEqual([document.title, document.parentDocumentId, document.trashed], ['install', howto.id, undefined]);
+    assert.deepEqual([guides.trashed, (await documentOf('eng/notes/guides/upgrade.md')).parentDocumentId], [undefined, guides.id]);
+    await assertConverged();
+    await assertIdempotent();
+  });
+
+  it('a file past the fifth level goes under its fourth folder\'s page, the rest of its path joined into its title', async () => {
+    const path = 'eng/notes/a/b/c/d/e/f.md';
+    await commit({ [path]: `# Deep\n\nFive folders down. ${CANARY}\n` });
+    const { result, report } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.sync?.created, [path]);
+    // Four pages, each under the one above it, at the levels one to four.
+    let above: string | undefined;
+    for (const folder of ['eng/notes/a', 'eng/notes/a/b', 'eng/notes/a/b/c', 'eng/notes/a/b/c/d']) {
+      const page = await pageOf(folder);
+      assert.deepEqual([page.title, page.parentDocumentId], [folder.slice(folder.lastIndexOf('/') + 1), above], folder);
+      above = page.id;
+    }
+    const document = await documentOf(path);
+    assert.deepEqual([document.title, document.parentDocumentId], ['e/f', above]);
+    await assertConverged();
+    await assertIdempotent();
+  });
+
+  it('a README added to a folder becomes the text of its page; removed while files remain, the page stays with its heading', async () => {
+    await commit({ 'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const page = await pageOf('eng/notes/guides');
+    const install = await documentOf('eng/notes/guides/install.md');
+
+    await commit({ 'eng/notes/guides/README.md': `# Guides\n\nHow to do things. ${CANARY}\n` });
+    const added = await sync();
+    assert.equal(added.result.exitCode, 0, added.result.stderr);
+    // The page is the README's document now: its id moves from folders.json to ids.json, and it gets the text.
+    assert.equal((await ids())['eng/notes/guides/README.md']?.id, page.id);
+    assert.equal((await folderPages())['eng/notes/guides'], undefined);
+    assert.match(page.content ?? '', /How to do things\./);
+    assert.deepEqual([page.title, page.trashed, install.parentDocumentId], ['guides', undefined, page.id]);
+    await assertConverged();
+
+    await commit({ 'eng/notes/guides/README.md': null });
+    const removed = await sync();
+    assert.equal(removed.result.exitCode, 0, removed.result.stderr);
+    // Not trashed: its pages stay under it. Its text is the generated heading again, and its id is back in folders.json.
+    assert.ok(!removed.writes.includes('TrashDocument'));
+    assert.equal((await folderPages())['eng/notes/guides']?.id, page.id);
+    assert.equal((await ids())['eng/notes/guides/README.md'], undefined);
+    assert.deepEqual([page.content, page.trashed, install.parentDocumentId], ['# guides\n', undefined, page.id]);
+    await assertConverged();
+    await assertIdempotent();
   });
 
   it('a document edited in Linear since the capture is not overwritten; the record is an ordinary commit', async () => {
@@ -1802,10 +1895,12 @@ describe('sync: the tracked branch to Linear', () => {
     await commit({}, [['eng/notes/figure.md', 'eng/notes/sub/figure.md']]);
     const { result, writes } = await sync();
     assert.equal(result.exitCode, 0, result.stderr);
-    assert.deepEqual(kinds(writes), ['upload', 'UpdateDocument']);
+    // The new folder's page first; the document moves under it with its new image in one write.
+    assert.deepEqual(kinds(writes), ['CreateDocument', 'upload', 'UpdateDocument']);
     const [after] = uploadUrls(figure.content);
     assert.ok(after !== undefined && after !== before, 'the moved document kept the old image');
-    assert.equal(figure.title, 'sub/figure');
+    assert.equal(figure.title, 'figure');
+    assert.equal(figure.parentDocumentId, (await pageOf('eng/notes/sub')).id);
   });
 
   it('a file renamed in the same commit that changes its image is written with the new image', async () => {

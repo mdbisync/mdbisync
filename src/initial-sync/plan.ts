@@ -58,12 +58,21 @@ export interface TrashEntry {
   documentId: string;
 }
 
+/** A listed page that stands for a folder without a text: kept, and recorded in `folders.json`. */
+export interface PageEntry {
+  /** The folder, in repository paths. */
+  folder: string;
+  documentId: string;
+}
+
 export interface InitialSyncPlan {
   capacity?: ContainerCapacity[];
   create: CreateEntry[];
   overwrite: OverwriteEntry[];
   trash: TrashEntry[];
   leftOut: LeftOutEntry[];
+  /** Absent: none. */
+  pages?: PageEntry[];
 }
 
 /** One place's documents; the planner ignores archived and trashed ones. */
@@ -177,10 +186,44 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     else synced.push(document);
   }
 
-  const plan: InitialSyncPlan = { create: [], overwrite: [], trash: [], leftOut: [] };
-  const filesByTitle = new Map(synced.map((document) => [titleIn(document.place, document.title), document]));
-  const matched = new Set<string>();
+  const pages: PageEntry[] = [];
+  const plan: InitialSyncPlan = { create: [], overwrite: [], trash: [], leftOut: [], pages };
   const folders = new Map(annotatedPlaces(mapping.zones).map(({ place, folder }) => [placeKey(place), folder]));
+  // A document is matched by its title path: the titles of its parents and its own, joined by `/`. A file
+  // nested under its folders' pages has the title path of its 1.0.x title, which a document at the top level still
+  // has; a folder's text has its folder's title path, and so has the page of a folder without a text.
+  const titlePaths = new Map<string, string>();
+  const pageSlots = new Map<string, string>();
+  for (const { place, folder } of annotatedPlaces(mapping.zones)) {
+    const nesting = mapping.nesting.get(folder);
+    if (nesting === undefined) continue;
+    const pathOf = new Map<string, string>();
+    const folderPath = (relative: string): string => {
+      const known = pathOf.get(relative);
+      if (known !== undefined) return known;
+      const parent = nesting.folders.find((candidate) => candidate.folder === relative) as (typeof nesting.folders)[number];
+      const path = parent.parent === null ? parent.title : `${folderPath(parent.parent)}/${parent.title}`;
+      pathOf.set(relative, path);
+      return path;
+    };
+    const inZone = (relative: string) => (folder === '' ? relative : `${folder}/${relative}`);
+    for (const parent of nesting.folders) {
+      if (parent.text !== undefined) titlePaths.set(inZone(parent.text), folderPath(parent.folder));
+      else pageSlots.set(titleIn(place, folderPath(parent.folder)), inZone(parent.folder));
+    }
+    for (const [relative, own] of nesting.documents) {
+      if (!titlePaths.has(inZone(relative))) titlePaths.set(inZone(relative), own.parent === null ? own.title : `${folderPath(own.parent)}/${own.title}`);
+    }
+  }
+  const filesByTitle = new Map<string, MappedDocument>();
+  for (const document of synced) {
+    const nested = titlePaths.get(document.path);
+    if (nested !== undefined) filesByTitle.set(titleIn(document.place, nested), document);
+  }
+  // A document still at the top level with its 1.0.x title matches too, unless its title is another file's.
+  for (const document of synced) if (!filesByTitle.has(titleIn(document.place, document.title))) filesByTitle.set(titleIn(document.place, document.title), document);
+  const matched = new Set<string>();
+  const matchedPages = new Set<string>();
   const occupied = new Set([...mapping.documents, ...mapping.leftOut, ...mapping.unsynced].map((file) => file.path));
   for (const { place, documents } of input.places) {
     const folder = folders.get(placeKey(place)) ?? '';
@@ -194,13 +237,14 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       occupied.add(path);
       return path;
     };
+    const titlePath = listedTitlePaths(documents);
     const oldestFirst = [...documents].sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id));
     for (const document of oldestFirst) {
       if (!live(document)) continue;
-      const key = titleIn(place, document.title);
+      const key = titleIn(place, titlePath(document));
       // A title a changed document holds is taken by nothing this run: no document of it is written, trashed or
       // imported. A changed document without a file is reported by its id (see `wouldBeAt`).
-      if (touched(place, document.title)) {
+      if (touched(place, titlePath(document))) {
         const leftOutPath = leftOutTitles.get(key);
         const entry = leftOutPath === undefined ? undefined : leftOut.get(leftOutPath);
         if (entry !== undefined) {
@@ -215,9 +259,15 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
         continue;
       }
       const file = filesByTitle.get(key);
-      if (file !== undefined && !matched.has(key)) {
-        matched.add(key);
+      if (file !== undefined && !matched.has(file.path)) {
+        matched.add(file.path);
         plan.overwrite.push({ path: file.path, title: file.title, place, documentId: document.id });
+        continue;
+      }
+      const page = pageSlots.get(key);
+      if (page !== undefined && !matchedPages.has(page)) {
+        matchedPages.add(page);
+        pages.push({ folder: page, documentId: document.id });
         continue;
       }
       const leftOutPath = leftOutTitles.get(key);
@@ -228,11 +278,13 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
           continue;
         }
       }
-      plan.trash.push({ path: wouldBeAt(key, document), title: document.title, place, documentId: document.id });
+      // A page with live pages under it is kept: trashing it would take them along, matched or not.
+      if (documents.some((child) => child.parentId === document.id && live(child))) continue;
+      plan.trash.push({ path: wouldBeAt(key, document), title: titlePath(document), place, documentId: document.id });
     }
   }
   for (const document of synced) {
-    if (!matched.has(titleIn(document.place, document.title))) plan.create.push({ path: document.path, title: document.title, place: document.place });
+    if (!matched.has(document.path)) plan.create.push({ path: document.path, title: document.title, place: document.place });
   }
 
   const byPath = <T extends { path: string }>(entries: T[]) => entries.sort((a, b) => compare(a.path, b.path));
@@ -240,6 +292,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   plan.overwrite = byPath(plan.overwrite);
   plan.trash = byPath(plan.trash);
   plan.leftOut = byPath([...leftOut.values()]);
+  pages.sort((a, b) => compare(a.folder, b.folder));
   return plan;
 }
 
@@ -252,11 +305,18 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
  */
 export function touchedTitles(input: Pick<PlanInput, 'places' | 'changed'>): (place: Place, title: string) => boolean {
   const changed = input.changed ?? new Map<string, LinearDocument | null>();
-  const listed = new Set(input.places.flatMap(({ place, documents }) => documents.filter((document) => changed.has(document.id)).map((document) => titleIn(place, document.title))));
-  const anywhere = new Set(input.places.flatMap(({ documents }) => documents.flatMap((document) => {
-    const current = changed.get(document.id);
-    return current && (current.title !== document.title || current.projectId !== document.projectId || current.teamId !== document.teamId) ? [current.title.normalize('NFC')] : [];
-  })));
+  const listed = new Set(input.places.flatMap(({ place, documents }) => {
+    const titlePath = listedTitlePaths(documents);
+    return documents.filter((document) => changed.has(document.id)).map((document) => titleIn(place, titlePath(document)));
+  }));
+  const anywhere = new Set(input.places.flatMap(({ documents }) => {
+    const titlePath = listedTitlePaths(documents);
+    return documents.flatMap((document) => {
+      const current = changed.get(document.id);
+      if (!current || (current.title === document.title && current.parentId === document.parentId && current.projectId === document.projectId && current.teamId === document.teamId)) return [];
+      return [titlePath({ ...current, id: document.id }).normalize('NFC')];
+    });
+  }));
   return (place, title) => listed.has(titleIn(place, title)) || anywhere.has(title.normalize('NFC'));
 }
 
@@ -291,6 +351,23 @@ export function leaveOutAtWrite(plan: InitialSyncPlan, entries: ReadonlyArray<{ 
  * same place, compared in Unicode NFC (a file name may be stored decomposed)
  * and with case: a title that differs only in case is another document.
  */
+/**
+ * A listed document's title path: its parents' titles and its own, joined by `/`. A parent that is not a live listed
+ * document of the place ends the path there, as at the top level.
+ */
+function listedTitlePaths(documents: readonly LinearDocument[]): (document: LinearDocument) => string {
+  const byId = new Map(documents.filter((document) => !document.trashed && document.archivedAt === null).map((document) => [document.id, document]));
+  return (document) => {
+    const titles = [document.title];
+    const seen = new Set([document.id]);
+    for (let parent = document.parentId === null ? undefined : byId.get(document.parentId); parent !== undefined && !seen.has(parent.id); parent = parent.parentId === null ? undefined : byId.get(parent.parentId)) {
+      seen.add(parent.id);
+      titles.unshift(parent.title);
+    }
+    return titles.join('/');
+  };
+}
+
 function titleIn(place: Place, title: string): string {
   return `${placeKey(place)}\0${title.normalize('NFC')}`;
 }

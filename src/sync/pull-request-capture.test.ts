@@ -29,7 +29,9 @@ describe('sync: pull request capture', () => {
     assert.match(await show('refs/heads/main:eng/notes/plan.md'), /Ordinary edit/);
     assert.match(await show('refs/heads/main:combined/%2Egithub/guide.md'), /Renamed page/);
     await h.settle();
-    assert.equal(renamed.title, '.github/guide');
+    // Nested under the page of its folder, titled `.github`, which keeps the folder's name.
+    assert.equal(renamed.title, 'guide');
+    assert.equal(h.world.linear.documents.find((d) => d.id === renamed.parentDocumentId)?.title, '.github');
   });
 
   it('keeps tracked GitHub templates in place while ordinary edits merge', async () => {
@@ -37,7 +39,8 @@ describe('sync: pull request capture', () => {
     await h.gitEdit(template, 'Template.\n');
     await h.settle();
     const document = await h.documentOf(template);
-    assert.equal(document.title, '.github/pull_request_template');
+    assert.equal(document.title, 'pull_request_template');
+    assert.equal(h.world.linear.documents.find((d) => d.id === document.parentDocumentId)?.title, '.github');
     await editInLinear('eng/notes/plan.md', '# Plan\n\nOrdinary edit.\n');
     await h.settle();
     assert.equal(await show(`refs/heads/main:${template}`), 'Template.\n');

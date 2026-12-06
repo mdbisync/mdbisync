@@ -18,6 +18,7 @@ import { readKeptAnnotations } from '../../../src/initial-sync/confirm.ts';
 import { UPLOAD_TOO_LARGE, UPLOAD_UNREADABLE } from '../../../src/initial-sync/uploads.ts';
 import type { RunReport } from '../../../src/run/finish.ts';
 import { observedBlobs } from '../../../src/sync/recorded.ts';
+import { type ParentFolder, type ZoneNesting, nestZone } from '../../../src/mapping/nesting.ts';
 import { IDS_FILE, PushedKey, readIds, readUploads, resolveStateConfig, stateRef, type Git, type IdMap, type Oid } from '../../../src/state/index.ts';
 import type { RunContext } from './context.ts';
 import { annotatedFolders, annotationPath, heldBack, owningFolder, type Folder } from './corpus.ts';
@@ -55,9 +56,12 @@ export function isLive(document: LinearDocument | undefined): document is Linear
   return document !== undefined && !document.trashed && document.archivedAt === null;
 }
 
-/** Two live documents with the same key are duplicates: the same title in the same place (a project, else a team zone). */
+/**
+ * Two live documents with the same key are duplicates: the same title under the same parent in the same
+ * place (a project, else a team zone). The title is the key's last part.
+ */
 export function duplicateKey(document: LinearDocument): string {
-  return `${document.projectId ?? document.teamId}:${document.title}`;
+  return `${document.projectId ?? document.teamId}:${document.parentId ?? ''}:${document.title}`;
 }
 
 export function titleOf(path: string, folderOfPath: string): string {
@@ -1151,6 +1155,31 @@ export const INVARIANT_CHECKS: Record<InvariantId, Check> = {
     for (const path of s.files.keys()) if (/(^|\/)README\.md$/.test(path)) readmes.set(path, s.files.get(path) as string);
     const folders = annotatedFolders(readmes);
     const problems: string[] = [];
+    // The oracle for where a file's document sits: the zone's files nested under their folders' pages.
+    const zones = new Map<string, ZoneNesting>();
+    const nestingOf = (path: string, zone: string): { parent: ParentFolder | null; title: string; inZone: (path: string) => string } | undefined => {
+      const inZone = (relative: string) => (zone === '' ? relative : `${zone}/${relative}`);
+      let nesting = zones.get(zone);
+      if (nesting === undefined) {
+        const paths = [...s.files.keys()].filter((file) => file.endsWith('.md') && owningFolder(file, folders)?.folder === zone);
+        nesting = nestZone(paths.map((file) => titleOf(file, zone) + '.md'));
+        zones.set(zone, nesting);
+      }
+      const relative = `${titleOf(path, zone)}.md`;
+      const own = nesting.documents.get(relative) ?? nesting.folders.find((parent) => parent.text === relative);
+      if (own === undefined) return undefined;
+      const parent = own.parent === null ? null : (nesting.folders.find((folder) => folder.folder === own.parent) as ParentFolder);
+      return { parent, title: own.title, inZone };
+    };
+    /** Why a document is not under the page its folder gives it, if it is not. */
+    const parentProblem = (document: LinearDocument, nested: NonNullable<ReturnType<typeof nestingOf>>): string | undefined => {
+      if (nested.parent === null) return document.parentId === null ? undefined : 'it is nested, but its file is at the top of its folder';
+      const text = nested.parent.text === undefined ? undefined : s.ids.get(nested.inZone(nested.parent.text))?.id;
+      if (text !== undefined) return document.parentId === text ? undefined : `it is not under the page of ${nested.inZone(nested.parent.folder)}/`;
+      const page = document.parentId === null ? undefined : s.documents.get(document.parentId);
+      if (!isLive(page) || !pathFitsTitle(nested.parent.title, page.title, page.id)) return `it is not under a page titled for ${nested.inZone(nested.parent.folder)}/`;
+      return undefined;
+    };
     for (const path of s.files.keys()) {
       const entry = s.ids.get(path);
       if (entry === undefined) {
@@ -1162,8 +1191,15 @@ export const INVARIANT_CHECKS: Record<InvariantId, Check> = {
       const document = s.documents.get(entry.id);
       const folder = owningFolder(path, folders);
       const state = documentState(document);
+      const nested = folder === null ? undefined : nestingOf(path, folder.folder);
+      // A document still at the top level with its 1.0.x title path is in its place until the writer moves it:
+      // capture keeps such a document at its path.
+      const legacy = state === 'active' && folder !== null && (document as LinearDocument).parentId === null
+        && pathFitsTitle(titleOf(path, folder.folder), (document as LinearDocument).title, entry.id);
+      const parentWrong = state !== 'active' || nested === undefined || legacy ? undefined : parentProblem(document as LinearDocument, nested);
       if (state !== 'active') problems.push(`${path}: its document is ${state === 'missing' ? 'not in Linear' : state === 'trashed' ? "in Linear's trash" : 'archived'}`);
-      else if (folder !== null && !pathFitsTitle(titleOf(path, folder.folder), (document as LinearDocument).title, entry.id)) problems.push(`${path}: title differs from its path`);
+      else if (nested !== undefined && !legacy && !pathFitsTitle(nested.title, (document as LinearDocument).title, entry.id)) problems.push(`${path}: title differs from its path`);
+      else if (parentWrong !== undefined) problems.push(`${path}: ${parentWrong}`);
       else if (folder !== null) {
         // Live only: offline there is no world to name the document's place.
         const place = placeOf(ctx, document);
@@ -1192,7 +1228,7 @@ export const INVARIANT_CHECKS: Record<InvariantId, Check> = {
       const key = duplicateKey(document);
       seen.set(key, (seen.get(key) ?? 0) + 1);
     }
-    const duplicates = [...seen].filter(([, count]) => count > 1).map(([key]) => key.split(':').slice(1).join(':'));
+    const duplicates = [...seen].filter(([, count]) => count > 1).map(([key]) => key.split(':').slice(2).join(':'));
     return duplicates.length === 0 ? ok('I8') : bad('I8', `duplicate titles: ${duplicates.slice(0, 10).join(', ')}`);
   },
 

@@ -1,6 +1,9 @@
 // A lost `ids` ref, rebuilt by matching titles to paths: each synchronized
 // file of the `linear` record gets the document whose title is that file's
-// title in the file's place. Live documents come first, the oldest of them
+// title under its folder's page in the file's place, pages before
+// the pages below them. A document still at the top level with its 1.0.x
+// title path matches by that path. A page that matches a folder without a
+// text goes back into `folders.json`. Live documents come first, the oldest of them
 // as in initial sync; a trashed or archived document is matched only when
 // no live one has the title, so capture records its removal instead of the
 // write step creating it again. A file the sync leaves out now (lint
@@ -18,13 +21,13 @@
 
 import { lintRecorded } from '../format/index.ts';
 import { type DocumentPlace, type LinearClient, type LinearFacts, lengthRefusal } from '../linear/index.ts';
-import { type MappedDocument, type Place } from '../mapping/index.ts';
+import { type MappedDocument, type Nesting, type Place } from '../mapping/index.ts';
 import { type PlaceCheck } from './tracked-places.ts';
 import { INITIAL_RECORD_SUBJECTS } from '../initial-sync/index.ts';
 import { placeId } from '../initial-sync/plan.ts';
 import { type ResolvedTargets } from '../setup/index.ts';
 import { resolveTargets } from '../setup/linear.ts';
-import { type Git, type IdMap, type Oid, isAncestor } from '../state/index.ts';
+import { type FolderIds, type Git, type IdMap, type Oid, isAncestor } from '../state/index.ts';
 import { type Side, lastSynchronized } from './merge.ts';
 import { documentPath, fileTitle } from './paths.ts';
 
@@ -45,22 +48,39 @@ export interface RebuildInput {
   unmapped: readonly string[];
 }
 
-export async function rebuildIds({ git, record, linear, facts, targets, allowedPlace, documents, files: treeFiles, unmapped }: RebuildInput): Promise<IdMap> {
-  const keyOf = (place: DocumentPlace, title: string) =>
-    `${'projectId' in place ? `project:${place.projectId}` : `team:${place.teamId}`}\0${title.normalize('NFC')}`;
+export interface RebuiltIds {
+  ids: IdMap;
+  /** The pages of folders without a text, by repository folder. */
+  folders: FolderIds;
+}
+
+export async function rebuildIds({ git, record, linear, facts, targets, allowedPlace, documents, files: treeFiles, unmapped }: RebuildInput): Promise<RebuiltIds> {
+  const placeKeyOf = (place: DocumentPlace) => ('projectId' in place ? `project:${place.projectId}` : `team:${place.teamId}`);
+  /** A title under a parent folder (`null` at the top level) in a place. */
+  const keyOf = (place: DocumentPlace, parent: string | null, title: string) => `${placeKeyOf(place)}\0${parent ?? ''}\0${title.normalize('NFC')}`;
+  /** A 1.0.x title path at the top level of a place. */
+  const legacyKeyOf = (place: DocumentPlace, title: string) => `${placeKeyOf(place)}\0${title.normalize('NFC')}`;
   const files = new Map<string, string>();
+  const legacyFiles = new Map<string, string>();
+  /** Folders without a text, by their own place, parent folder and title. */
+  const folderSlots = new Map<string, string>();
+  /** Folders whose page is a text file's document, by that file. */
+  const textFolders = new Map<string, string>();
   const places = new Map<string, DocumentPlace>();
-  /** Files by place, for the paths capture gives: folder and path. */
-  const byPlace = new Map<string, Array<{ folder: string; path: string }>>();
+  /** Files by place, for the paths capture gives: the zone folder, the parent folder, and the path. */
+  const byPlace = new Map<string, Array<{ zone: string; parent: string | null; path: string }>>();
+  const added: Array<{ path: string; title: string; nesting: Nesting; place: DocumentPlace }> = [];
   // A synchronized file comes first: a left-out file's last title does not take its document.
-  const add = (path: string, title: string, place: DocumentPlace) => {
-    if (files.has(keyOf(place, title))) return;
-    places.set(JSON.stringify(place), place);
-    files.set(keyOf(place, title), path);
-    const folder = path.slice(0, -(title.length + '.md'.length)).replace(/\/$/, '');
-    const inPlace = byPlace.get(JSON.stringify(place));
-    if (inPlace === undefined) byPlace.set(JSON.stringify(place), [{ folder, path }]);
-    else inPlace.push({ folder, path });
+  const add = (path: string, title: string, nesting: Nesting, place: DocumentPlace) => {
+    if (files.has(keyOf(place, nesting.parent, nesting.title))) return;
+    places.set(placeKeyOf(place), place);
+    files.set(keyOf(place, nesting.parent, nesting.title), path);
+    if (!legacyFiles.has(legacyKeyOf(place, title))) legacyFiles.set(legacyKeyOf(place, title), path);
+    const zone = path.slice(0, -(title.length + '.md'.length)).replace(/\/$/, '');
+    const inPlace = byPlace.get(placeKeyOf(place));
+    if (inPlace === undefined) byPlace.set(placeKeyOf(place), [{ zone, parent: nesting.parent, path }]);
+    else inPlace.push({ zone, parent: nesting.parent, path });
+    added.push({ path, title, nesting, place });
   };
   // A file left out now gets the document of its last synchronized version, with the title and place Linear was given
   // then. Several such files walk the same commits of the chain: each commit is read once.
@@ -79,7 +99,7 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     } catch {
       continue;
     }
-    add(document.path, document.title, place);
+    add(document.path, document.title, document.nesting, place);
   }
   for (const path of leftOut) {
     initial ??= latestInitialRecord(git, record);
@@ -87,35 +107,79 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     const last = oldest === undefined ? null : await lastSynchronized(git, record, path, facts, sides, oldest);
     if (last === null || !await allowedPlace(path, last.file.place)) continue;
     const place = await lastPlace(linear, targets, last.file.place);
-    if (place !== undefined) add(path, last.file.title, place);
+    if (place !== undefined) add(path, last.file.title, last.file.nesting, place);
   }
   const allPaths = new Set(documents.map((document) => document.path));
+  // The folders the files lie in, each with its own parent folder and title in its place: a folder's text file has
+  // that same place, so its page is the text's document; any other folder's page goes to `folders.json`.
+  for (const { path, title, nesting, place } of added) {
+    const zone = path.slice(0, -(title.length + '.md'.length)).replace(/\/$/, '');
+    for (let folder = nesting.parent; folder !== null;) {
+      const slash = folder.lastIndexOf('/');
+      const above = slash < 0 || folder.slice(0, slash) === zone || folder.slice(0, slash).length < zone.length ? null : folder.slice(0, slash);
+      const key = keyOf(place, above, folder.slice(slash + 1));
+      const text = files.get(key);
+      if (text !== undefined) textFolders.set(text, folder);
+      else if (!folderSlots.has(key)) folderSlots.set(key, folder);
+      folder = above;
+    }
+  }
 
   const ids: IdMap = new Map();
+  const folders: FolderIds = new Map();
   const listed = await linear.listDocumentsInPlaces([...places.values()], { includeArchived: true });
   const gone = (document: (typeof listed)[number]) => document.trashed || document.archivedAt !== null;
-  const order = listed.sort((a, b) => Number(gone(a)) - Number(gone(b)) || compare(a.createdAt, b.createdAt) || compare(a.id, b.id));
-  const unmatched: Array<{ document: (typeof listed)[number]; place: DocumentPlace }> = [];
+  // Parents before their pages: a page's parent folder is known once its parent is matched.
+  const byId = new Map(listed.map((document) => [document.id, document]));
+  const depth = (document: (typeof listed)[number]): number => {
+    let level = 0;
+    for (let at = document; at.parentId !== null && level <= listed.length; level += 1) {
+      const parent = byId.get(at.parentId);
+      if (parent === undefined) return listed.length + 1;
+      at = parent;
+    }
+    return level;
+  };
+  const order = listed.sort((a, b) => depth(a) - depth(b) || Number(gone(a)) - Number(gone(b)) || compare(a.createdAt, b.createdAt) || compare(a.id, b.id));
+  /** The folder each matched page stands for, by document id. */
+  const pageFolders = new Map<string, string>();
+  const unmatched: Array<{ document: (typeof listed)[number]; place: DocumentPlace; parent: string | null }> = [];
+  const mapFile = (path: string, id: string) => {
+    ids.set(path, { id });
+    const folder = textFolders.get(path);
+    if (folder !== undefined) pageFolders.set(id, folder);
+  };
   for (const document of order) {
     if (document.projectId === null && document.teamId === null) continue;
     const place: DocumentPlace = document.projectId !== null ? { projectId: document.projectId } : { teamId: document.teamId as string };
-    const path = files.get(keyOf(place, fileTitle(document.title)));
-    if (path !== undefined && !ids.has(path)) ids.set(path, { id: document.id });
-    else unmatched.push({ document, place });
+    const parent = document.parentId === null ? null : pageFolders.get(document.parentId);
+    if (parent === undefined) continue;
+    const key = keyOf(place, parent, fileTitle(document.title));
+    const path = files.get(key) ?? (parent === null ? legacyFiles.get(legacyKeyOf(place, fileTitle(document.title))) : undefined);
+    const folder = folderSlots.get(key);
+    if (path !== undefined && !ids.has(path)) mapFile(path, document.id);
+    else if (folder !== undefined && !folders.has(folder) && !gone(document)) {
+      folders.set(folder, { id: document.id });
+      pageFolders.set(document.id, folder);
+    } else unmatched.push({ document, place, parent });
   }
-  // Only what plain titles left over: a document and a file of its place whose path is the one capture gives it.
+  // Only what plain titles left over: a document and a file under its parent whose path is the one capture gives it.
   const leftFiles = new Map([...byPlace].map(([place, list]) => [place, list.filter(({ path }) => !ids.has(path))]));
-  const taken = new Set([...ids.values()].map((entry) => entry.id));
-  for (const { document, place } of unmatched) {
-    const candidates = leftFiles.get(JSON.stringify(place)) ?? [];
+  const taken = new Set([...ids.values(), ...folders.values()].map((entry) => entry.id));
+  for (const { document, place, parent } of unmatched) {
+    const candidates = leftFiles.get(placeKeyOf(place)) ?? [];
     if (taken.has(document.id) || candidates.length === 0) continue;
-    const index = candidates.findIndex(({ folder, path }) => documentPath(folder, document.title, document.id, new Set([...allPaths].filter((other) => other !== path)), path) === path);
+    const occupied = (path: string) => new Set([...allPaths].filter((other) => other !== path));
+    const names = ({ zone, parent: own, path }: { zone: string; parent: string | null; path: string }) =>
+      (own === parent && documentPath(own ?? zone, document.title, document.id, occupied(path), path) === path)
+      || (parent === null && documentPath(zone, document.title, document.id, occupied(path), path) === path);
+    const index = candidates.findIndex(names);
     if (index < 0) continue;
-    ids.set((candidates[index] as { path: string }).path, { id: document.id });
+    mapFile((candidates[index] as { path: string }).path, document.id);
     taken.add(document.id);
     candidates.splice(index, 1);
   }
-  return ids;
+  return { ids, folders };
 }
 
 /**

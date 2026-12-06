@@ -1,0 +1,199 @@
+// The writer's placement pass: before the ordinary writes, each
+// zone's documents are brought under their folders' parent documents, and the
+// parents of folders without a text are created. `planZoneMigration` decides
+// the steps in zone-relative paths; this module gives it the run's state, turns
+// its answer into repository paths, and runs the steps against Linear.
+
+import { createHash } from 'node:crypto';
+import { type LinearClient, type LinearDocument, type DocumentPlace } from '../linear/client.ts';
+import { LinearError, LinearGraphQLError, LinearStoppedError } from '../linear/errors.ts';
+import { type Place, type Zone, type ZoneNesting, childFolder, placeOf, zoneFolder } from '../mapping/index.ts';
+import { message } from '../messages.ts';
+import { type FolderIds } from '../state/index.ts';
+import { MIGRATION_STEPS_PER_RUN, type MigrationCounts, type MigrationStep, type ZoneMigrationPlan, migrationCounts, planZoneMigration } from './nesting-migration.ts';
+
+export interface PlacementInput {
+  /** The merge result's zones, by annotated folder, and their nesting, by zone folder. */
+  zones: ReadonlyMap<string, Zone>;
+  nesting: ReadonlyMap<string, ZoneNesting>;
+  /** Document ids of synchronized files, by repository path. */
+  ids: ReadonlyMap<string, string>;
+  /** `folders.json`: parents of folders without a text, by repository folder. */
+  folders: FolderIds;
+  /** The documents Linear lists in a place now, trash and archive included. */
+  listed: (place: Place) => readonly LinearDocument[];
+  /** The documents as this run's capture read them, by id: one changed since waits for the next run. */
+  captured?: ReadonlyMap<string, LinearDocument>;
+  /** Ids reserved for documents an earlier run may not have created yet. */
+  reservedIds: ReadonlySet<string>;
+  newId: () => string;
+  limit?: number;
+  /**
+   * The files that are synchronized, by repository path. A folder gets a page only while one of them lies below it:
+   * a folder whose files are all left out has nothing to hold.
+   */
+  synchronized?: ReadonlySet<string>;
+}
+
+/** A step of the pass in repository paths, with the place its document lives in. */
+export type PlacementStep = MigrationStep & { place: Place };
+
+export interface Placement {
+  plans: ZoneMigrationPlan[];
+  steps: PlacementStep[];
+  /** New `folders.json` entries to record before any step runs, by repository folder. */
+  reserve: Map<string, string>;
+  /** Ids a folder's text file is to have, by repository path: the folder's parent, made or kept by the pass. */
+  reserveTexts: Map<string, string>;
+}
+
+/** Plans the pass for every zone, in the order of their folders. */
+export function planPlacement(input: PlacementInput): Placement {
+  const placement: Placement = { plans: [], steps: [], reserve: new Map(), reserveTexts: new Map() };
+  let left = input.limit ?? MIGRATION_STEPS_PER_RUN;
+  const zoneOf = new Map<string, Zone>();
+  for (const zone of input.zones.values()) zoneOf.set(zoneFolder(zone), zone);
+  for (const folder of [...input.nesting.keys()].sort()) {
+    const zone = zoneOf.get(folder);
+    if (zone === undefined) continue;
+    const all = input.nesting.get(folder) as ZoneNesting;
+    const synchronized = input.synchronized;
+    const holds = (parent: string) => synchronized === undefined || [...synchronized].some((path) => path.startsWith(`${inZoneOf(folder, parent)}/`));
+    const nesting: ZoneNesting = { ...all, folders: all.folders.filter((parent) => holds(parent.folder)) };
+    const place = placeOf(zone);
+    const inZone = (path: string) => inZoneOf(folder, path);
+    const paths = new Set([...nesting.documents.keys(), ...nesting.folders.flatMap((parent) => (parent.text === undefined ? [] : [parent.text]))]);
+    const ids = new Map<string, string>();
+    for (const path of paths) {
+      const id = input.ids.get(inZone(path));
+      if (id !== undefined) ids.set(path, id);
+    }
+    const folders = new Map<string, string>();
+    for (const parent of nesting.folders) {
+      const entry = input.folders.get(inZone(parent.folder));
+      if (entry !== undefined) folders.set(parent.folder, entry.id);
+    }
+    const captured = input.captured;
+    const listed = new Map(input.listed(place).map((document) => [document.id, {
+      id: document.id,
+      title: document.title,
+      parentId: document.parentId,
+      removed: document.trashed || document.archivedAt !== null,
+      asRecorded: captured === undefined || sameAsCaptured(document, captured.get(document.id)),
+    }]));
+    // A folder capture named for a page whose title another parent there took first (`guides~<hash of its id>`) reads
+    // as that page's title: the page keeps it, and is not renamed to the folder's spelling.
+    nesting.folders = nesting.folders.map((parent) => {
+      const id = folders.get(parent.folder) ?? (parent.text === undefined ? undefined : ids.get(parent.text));
+      const page = id === undefined ? undefined : listed.get(id);
+      const name = parent.folder.slice(parent.folder.lastIndexOf('/') + 1);
+      return page !== undefined && page.title !== parent.title && name === suffixedFolder(childFolder(null, page.title), page.id) ? { ...parent, title: page.title } : parent;
+    });
+    const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds }, left, input.newId);
+    left -= plan.steps.length;
+    placement.plans.push(plan);
+    for (const step of plan.steps) {
+      placement.steps.push(step.kind === 'create'
+        ? { ...step, folder: inZone(step.folder), place, ...(step.textPath === undefined ? {} : { textPath: inZone(step.textPath) }) }
+        : { ...step, path: inZone(step.path), place });
+    }
+    for (const [parent, id] of plan.reserve) placement.reserve.set(inZone(parent), id);
+    for (const [path, id] of plan.reserveTexts) placement.reserveTexts.set(inZone(path), id);
+  }
+  return placement;
+}
+
+/** The folder name capture gives a parent whose title's folder another parent took first. */
+function suffixedFolder(folder: string, id: string): string {
+  return `${folder}~${createHash('sha256').update(id).digest('hex').slice(0, 12)}`;
+}
+
+function inZoneOf(zone: string, path: string): string {
+  return zone === '' ? path : `${zone}/${path}`;
+}
+
+/** Whether Linear holds a document as the capture read it: nothing about it changed since. */
+function sameAsCaptured(document: LinearDocument, captured: LinearDocument | undefined): boolean {
+  return captured !== undefined && captured.updatedAt === document.updatedAt && captured.title === document.title && captured.parentId === document.parentId
+    && captured.projectId === document.projectId && captured.teamId === document.teamId;
+}
+
+export interface PlacementRun {
+  /** Ids whose step succeeded. */
+  done: Set<string>;
+  /** Steps Linear refused or that waited for one that failed: their documents are placed by a later run. */
+  failed: Array<{ path: string; operation: string; error: string }>;
+  /** Parents created with their folder's text file, by that file's repository path. */
+  createdTexts: Map<string, LinearDocument>;
+  /** Documents the pass moved, as Linear returned them after the move (without their text). */
+  moved: Map<string, LinearDocument>;
+  counts: MigrationCounts;
+}
+
+export interface PlacementDeps {
+  linear: LinearClient;
+  where: (place: Place) => DocumentPlace;
+  /** The body to create a folder's text file's parent with, in Linear's form. */
+  textBody: (path: string) => Promise<string>;
+  describe: (error: LinearError) => string;
+}
+
+const DEPTH_EXCEEDED = /Page depth exceeded/;
+
+/**
+ * Runs the steps in order: parents before their pages. A step waits for the steps in its `after`; when one of them
+ * failed it is not tried. A stop of the Linear client is passed on: the writer stops the run there.
+ */
+export async function runPlacement(placement: Placement, deps: PlacementDeps): Promise<PlacementRun> {
+  const run: PlacementRun = { done: new Set(), failed: [], createdTexts: new Map(), moved: new Map(), counts: migrationCounts([], new Set()) };
+  const failedIds = new Set<string>();
+  for (const step of placement.steps) {
+    const path = step.kind === 'create' ? step.folder : step.path;
+    if (step.after.some((id) => failedIds.has(id) || !run.done.has(id))) {
+      failedIds.add(step.id);
+      continue;
+    }
+    try {
+      if (step.kind === 'create') await create(step);
+      else await move(step);
+      run.done.add(step.id);
+    } catch (error) {
+      if (error instanceof LinearStoppedError || !(error instanceof LinearError)) throw error;
+      failedIds.add(step.id);
+      run.failed.push({ path, operation: error.operation, error: deps.describe(error) });
+    }
+  }
+  run.counts = migrationCounts(placement.plans, run.done);
+  return run;
+
+  async function create(step: Extract<PlacementStep, { kind: 'create' }>): Promise<void> {
+    // A reserved id may name the document an earlier run created and lost the answer for: one that is live under
+    // the right parent is this step's; any other use of the id refuses the create, as for every reserved id.
+    if (step.reserved) {
+      const existing = await deps.linear.getDocument(step.id, { withContent: false });
+      if (existing !== null) {
+        if (existing.trashed || existing.archivedAt !== null || existing.parentId !== step.parentId) {
+          throw new LinearError('CreateDocument', message('sync.parent-id-taken', { folder: step.folder }));
+        }
+        return;
+      }
+    }
+    const content = step.textPath === undefined ? step.text : await deps.textBody(step.textPath);
+    const input = { id: step.id, title: step.title, content, ...(step.parentId === null ? {} : { parentDocumentId: step.parentId }) };
+    const document = await deps.linear.createDocument(deps.where(step.place), input);
+    if (step.textPath !== undefined) run.createdTexts.set(step.textPath, document);
+  }
+
+  async function move(step: Extract<PlacementStep, { kind: 'move' }>): Promise<void> {
+    const patch = { title: step.title, parentDocumentId: step.parentId };
+    try {
+      run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
+    } catch (error) {
+      // A page whose subtree would end below the fifth level under its new parent: Linear checks the move against
+      // where the page is now, so it goes to the top level first and then under its parent.
+      if (!(error instanceof LinearGraphQLError) || !DEPTH_EXCEEDED.test(error.detail ?? '') || step.parentId === null) throw error;
+      await deps.linear.updateDocument(step.id, { parentDocumentId: null });
+      run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
+    }
+  }
+}

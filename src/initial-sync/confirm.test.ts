@@ -45,11 +45,16 @@ const TREE: Record<string, string> = {
 const SYNCED = {
   'combined/README.md': { title: 'README', projectId: 'project-handbook', body: `# Handbook\n\n${CANARY}` },
   'eng/README.md': { title: 'README', teamId: 'team-eng', body: `# Engineering\n\n${CANARY}` },
-  'eng/backend/notes.md': { title: 'backend/notes', teamId: 'team-eng', body: `# Notes\n\n${CANARY}` },
+  // Under the page of its folder, which has no text: created at the top level, then moved there.
+  'eng/backend/notes.md': { title: 'notes', teamId: 'team-eng', body: `# Notes\n\n${CANARY}` },
   'eng/notes/README.md': { title: 'README', projectId: 'project-api', body: `# Field notes\n\n${CANARY}` },
   'eng/notes/plan.md': { title: 'plan', projectId: 'project-api', body: `# Plan\n\nSteps. ${CANARY}` },
 } as const;
 const SYNCED_PATHS = Object.keys(SYNCED).sort();
+/** The pages of folders without a text: `eng/backend/`. */
+const FOLDER_PAGES = 1;
+/** The writes that nest a fresh initial sync's documents: the page of `eng/backend/`, created before its document. */
+const NESTING_WRITES = 1;
 
 describe('confirmed initial sync from git to Linear', () => {
   let fixture: Fixture;
@@ -111,7 +116,7 @@ describe('confirmed initial sync from git to Linear', () => {
     const {report} = await run(world);
     assert.ok(report.initialSync?.leftOutAtWrite.some((entry) => entry.path === 'eng/notes/plan.md' && entry.rule === 'markdown-complexity'));
     assert.equal(world.linear.documents.find((document) => document.id === 'deep')!.content, nested);
-    assert.ok(world.linear.documents.some((document) => document.title === 'backend/notes'));
+    assert.ok(world.linear.documents.some((document) => document.title === 'notes' && document.parentDocumentId !== undefined));
   });
 
   /** Every synchronized file has exactly one live document holding its body, in its place, under its title. */
@@ -126,8 +131,13 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.equal(document.projectId, 'projectId' in expected ? expected.projectId : undefined);
       assert.equal(document.teamId, 'teamId' in expected ? expected.teamId : undefined);
     }
-    const keys = live(world).map((d) => `${d.projectId ?? d.teamId}/${d.title}`);
+    const keys = live(world).map((d) => `${d.projectId ?? d.teamId}/${d.parentDocumentId ?? ''}/${d.title}`);
     assert.equal(new Set(keys).size, keys.length, 'duplicate documents');
+    // The folder without a text has its page, recorded in `folders.json`, and its file's document is under it.
+    const backend = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/backend'];
+    const page = world.linear.documents.find((d) => d.id === backend?.id);
+    assert.deepEqual([page?.title, page?.teamId, page?.trashed], ['backend', 'team-eng', undefined]);
+    assert.equal(world.linear.documents.find((d) => d.id === ids['eng/backend/notes.md']?.id)?.parentDocumentId, page?.id);
   };
 
   it('leaves out a file whose reference links would be too large written inline, and initializes the rest', { timeout: 120_000 }, async () => {
@@ -139,7 +149,7 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.equal(result.exitCode, 0, result.stderr);
     assert.deepEqual(report.summary?.leftOut, ['combined/Guide.md', 'combined/guide.md', 'eng/notes/formula.md', path]);
     assert.ok(report.leftOutRules?.includes('markdown-complexity'), JSON.stringify(report.leftOutRules));
-    assert.equal(live(world).length, SYNCED_PATHS.length, 'not every other file was written');
+    assert.equal(live(world).length, SYNCED_PATHS.length + FOLDER_PAGES, 'not every other file was written');
     assert.ok(!live(world).some((d) => d.title === 'notes/references'), 'the left-out file reached Linear');
   });
 
@@ -150,7 +160,7 @@ describe('confirmed initial sync from git to Linear', () => {
 
     await assertConverged(world);
     assert.ok(live(world).every((d) => !(d.content ?? '').startsWith('---')), 'front matter reached Linear');
-    assert.equal(live(world).length, SYNCED_PATHS.length, 'a left-out file reached Linear');
+    assert.equal(live(world).length, SYNCED_PATHS.length + FOLDER_PAGES, 'a left-out file reached Linear');
 
     const after = await refs();
     const tracked = after['refs/heads/main'] as string;
@@ -209,8 +219,11 @@ describe('confirmed initial sync from git to Linear', () => {
       } else if (operation === 'GetDocuments') read = true;
     };
   };
-  /** The only document these runs could overwrite is `doc-plan`; the others are created. */
-  const updates = (world: FakeWorld) => world.writes.filter((write) => write === 'UpdateDocument');
+  /**
+   * The only document these runs could overwrite is `doc-plan`; the others are created. A move under a folder's page
+   * that sends no text is not an overwrite.
+   */
+  const updates = (world: FakeWorld) => world.updates.filter((update) => 'content' in update.input).map(() => 'UpdateDocument');
 
   for (const [label, change] of [
     ['moved to another project', (world: FakeWorld) => { world.linear.documents.find((d) => d.id === 'doc-plan')!.projectId = 'project-handbook'; }],
@@ -308,7 +321,8 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.equal(later.content, 'Later text.');
       assert.equal(later.trashed, false);
       assert.equal(later.projectId, 'project-handbook');
-      assert.equal(world.writes.filter((name) => name === operation).length, 1);
+      // The one write of text or trash; the overwritten document's move under its folder's page sends no text.
+      assert.equal(overwrite ? updates(world).length : world.writes.filter((name) => name === operation).length, 1);
     });
   }
 
@@ -340,7 +354,7 @@ describe('confirmed initial sync from git to Linear', () => {
     const after = await refs();
     for (const store of ['linear', 'ids', 'uploads']) assert.ok(after[`refs/mdbisync/${store}`] !== undefined, `${store} was not rebuilt`);
     assert.deepEqual(await readIds(), idsBefore);
-    assert.equal(world.linear.documents.length, SYNCED_PATHS.length);
+    assert.equal(world.linear.documents.length, SYNCED_PATHS.length + FOLDER_PAGES);
     assert.equal(report.writtenCount, 0);
     await assertConverged(world);
   });
@@ -411,7 +425,7 @@ describe('confirmed initial sync from git to Linear', () => {
     const { result, report } = await run(world);
     assert.equal(result.exitCode, 0, result.stderr);
     assert.equal(report.skippedCompletedCount, 2);
-    assert.equal(world.linear.writes.count - writes, SYNCED_PATHS.length - 2);
+    assert.equal(world.linear.writes.count - writes, SYNCED_PATHS.length - 2 + NESTING_WRITES);
     // The finished state keeps no progress files.
     assert.equal((await fixture.remote.run(['cat-file', '-e', 'refs/mdbisync/ids:written.json'], { okCodes: [0, 128] })).code, 128);
     assert.equal((await fixture.remote.run(['cat-file', '-e', 'refs/mdbisync/ids:written-macs.json'], { okCodes: [0, 128] })).code, 128);
@@ -569,7 +583,7 @@ describe('confirmed initial sync from git to Linear', () => {
   for (const { name, change } of changesSinceStop) {
     it(`a resumed run keeps a document the stopped run created and a person ${name} since; the first sync takes the change in`, async () => {
       const world = fakeWorld();
-      world.linear.writes.rateLimitAt = 4;
+      world.linear.writes.rateLimitAt = 5;
       assert.equal((await run(world)).result.exitCode, INCOMPLETE_EXIT_CODE);
       const path = 'eng/backend/notes.md';
       const id = (await readIds())[path]?.id as string;
@@ -598,14 +612,14 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.equal((await fixture.remote.run(['cat-file', '-e', `refs/mdbisync/linear:${path}`], { okCodes: [0, 128] })).code, 128);
       // A renamed document's file follows it; a moved or trashed one leaves the synchronized files.
       const at = Object.entries(await readIds()).filter(([, entry]) => entry.id === id).map(([mapped]) => mapped);
-      assert.deepEqual(at, name === 'renamed' ? ['eng/Renamed in Linear.md'] : []);
+      assert.deepEqual(at, name === 'renamed' ? ['eng/backend/Renamed in Linear.md'] : []);
     });
   }
 
   for (const edit of ['edited in Linear', 'changed in git'] as const) {
     it(`a resumed run leaves out a document the stopped run created that a person renamed since and that was ${edit}; the first sync keeps one document`, async () => {
       const world = fakeWorld();
-      world.linear.writes.rateLimitAt = 4;
+      world.linear.writes.rateLimitAt = 5;
       assert.equal((await run(world)).result.exitCode, INCOMPLETE_EXIT_CODE);
       const path = 'eng/backend/notes.md';
       const id = (await readIds())[path]?.id as string;
@@ -625,7 +639,7 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.ok(!report.initialSync?.created.includes(path));
       // Neither overwritten, trashed nor duplicated; its id stays reserved for the path.
       assert.deepEqual(world.linear.documents.find((d) => d.id === id), changed);
-      assert.equal(world.linear.documents.filter((d) => d.title === 'backend/notes').length, 0);
+      assert.equal(world.linear.documents.filter((d) => d.title === 'notes').length, 0);
       assert.equal((await readIds())[path], undefined);
       assert.equal((JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json')) as Record<string, string>)[path], id);
 
@@ -638,13 +652,13 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.deepEqual(world.linear.documents.filter((d) => d.content?.includes('# Notes') === true).map((d) => d.id), [id]);
       assert.deepEqual(world.linear.documents.find((d) => d.id === id), changed);
       const at = Object.entries(await readIds()).filter(([, entry]) => entry.id === id).map(([mapped]) => mapped);
-      assert.deepEqual(at, ['eng/Renamed in Linear.md']);
+      assert.deepEqual(at, ['eng/backend/Renamed in Linear.md']);
     });
   }
 
   it('a resumed run that Linear rate limits while it reads the stopped run\'s documents stops and runs again', async () => {
     const world = fakeWorld();
-    world.linear.writes.rateLimitAt = 4;
+    world.linear.writes.rateLimitAt = 5;
     assert.equal((await run(world)).result.exitCode, INCOMPLETE_EXIT_CODE);
     const path = 'eng/backend/notes.md';
     const id = (await readIds())[path]?.id as string;
@@ -676,12 +690,14 @@ describe('confirmed initial sync from git to Linear', () => {
 
   it('a resumed run does not keep a document the stopped run created that a person gave another file\'s title: it is that title\'s newer duplicate', async () => {
     const world = fakeWorld();
-    world.linear.writes.rateLimitAt = 4;
+    world.linear.writes.rateLimitAt = 5;
     assert.equal((await run(world)).result.exitCode, INCOMPLETE_EXIT_CODE);
     const path = 'eng/backend/notes.md';
     const id = (await readIds())[path]?.id as string;
     const document = world.linear.documents.find((d) => d.id === id);
     assert.ok(document !== undefined);
+    // Out from under the page of `eng/backend/`, to the top level, with the title of `eng/README.md`.
+    delete document.parentDocumentId;
     document.title = 'README';
     touch(document);
 
@@ -748,7 +764,7 @@ describe('confirmed initial sync from git to Linear', () => {
       // The first CreateDocument for one file loses its connection; every other request is answered.
       const wrap = (fetch: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
         const request = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { input?: { id?: string; title?: string } } } : undefined;
-        if (dropped === undefined && request?.operationName === 'CreateDocument' && request.variables?.input?.title === 'backend/notes') {
+        if (dropped === undefined && request?.operationName === 'CreateDocument' && request.variables?.input?.title === 'notes') {
           dropped = request.variables.input.id;
           if (applied) await fetch(input, init);
           throw new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
@@ -761,7 +777,8 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.deepEqual(report.initialSync?.failed, []);
       assert.deepEqual(report.initialSync?.created, SYNCED_PATHS);
       assert.equal((await readIds())['eng/backend/notes.md']?.id, dropped, 'the document keeps the id of the lost create');
-      assert.equal(report.writes.linear['CreateDocument'], SYNCED_PATHS.length);
+      // One create per file, and the page of `eng/backend/`.
+      assert.equal(report.writes.linear['CreateDocument'], SYNCED_PATHS.length + FOLDER_PAGES);
       await assertConverged(world);
     });
   }
@@ -770,7 +787,7 @@ describe('confirmed initial sync from git to Linear', () => {
   const editedLostCreate = (world: FakeWorld) => {
     const fault = { dropped: undefined as string | undefined, wrap: (fetch: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
       const request = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { input?: { id?: string; title?: string } } } : undefined;
-      if (fault.dropped === undefined && request?.operationName === 'CreateDocument' && request.variables?.input?.title === 'backend/notes') {
+      if (fault.dropped === undefined && request?.operationName === 'CreateDocument' && request.variables?.input?.title === 'notes') {
         fault.dropped = request.variables.input.id;
         await fetch(input, init);
         const document = world.linear.documents.find((d) => d.id === fault.dropped);
@@ -789,7 +806,7 @@ describe('confirmed initial sync from git to Linear', () => {
     const path = 'eng/backend/notes.md';
     const fault = editedLostCreate(world);
     // The write after the edited create is rate limited: the run stops before it records anything final.
-    world.linear.writes.rateLimitAt = 4;
+    world.linear.writes.rateLimitAt = 5;
     const first = await run(world, {}, fault.wrap);
     assert.equal(first.result.exitCode, INCOMPLETE_EXIT_CODE, first.result.stderr);
     assert.equal(first.report.code, 'stopped');
@@ -803,7 +820,7 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.deepEqual(second.report.initialSync?.leftOutAtWrite, [{ path, rule: 'changed-during-run' }]);
     assert.ok(!second.report.initialSync?.overwritten.includes(path));
     assert.match(world.linear.documents.find((d) => d.id === fault.dropped)?.content ?? '', /Typed in Linear\./, 'the edit was overwritten');
-    assert.equal(world.linear.documents.filter((d) => d.title === 'backend/notes' && d.trashed !== true).length, 1);
+    assert.equal(world.linear.documents.filter((d) => d.title === 'notes' && d.trashed !== true).length, 1);
     assert.equal((await readIds())[path], undefined);
     // Its id stays reserved for the path, as when the run had not stopped: links written to it stay right.
     assert.equal((JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json')) as Record<string, string>)[path], fault.dropped);
@@ -821,7 +838,7 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.deepEqual(report.initialSync?.created, SYNCED_PATHS.filter((synced) => synced !== path));
     assert.deepEqual(report.initialSync?.leftOutAtWrite, [{ path, rule: 'changed-during-run' }]);
     // Created once and not sent again; the person's text stays in Linear.
-    assert.equal(world.linear.documents.filter((d) => d.title === 'backend/notes').length, 1);
+    assert.equal(world.linear.documents.filter((d) => d.title === 'notes').length, 1);
     assert.match(world.linear.documents.find((d) => d.id === dropped)?.content ?? '', /Typed in Linear\./);
     // Not recorded as this run's write: the path has no id, and the id stays reserved for it.
     assert.equal((await readIds())[path], undefined);
@@ -834,14 +851,14 @@ describe('confirmed initial sync from git to Linear', () => {
     const taken = Object.entries(await readIds()).find(([, entry]) => entry.id === dropped);
     assert.ok(taken !== undefined && taken[0] !== path, JSON.stringify(taken));
     assert.match(await show(`refs/mdbisync/linear:${taken[0]}`), /Typed in Linear\./);
-    assert.equal(world.linear.documents.filter((d) => d.title === 'backend/notes').length, 1);
+    assert.equal(world.linear.documents.filter((d) => d.title === 'notes').length, 1);
   });
 
   /** A fetch wrapper: the first CreateDocument of `backend/notes` is applied, its answer is lost, and `change` runs on the new document before the client reads it back. */
   const changedLostCreate = (world: FakeWorld, change: (document: FakeWorld['linear']['documents'][number]) => void) => {
     const fault = { dropped: undefined as string | undefined, wrap: (fetch: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
       const request = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { input?: { id?: string; title?: string } } } : undefined;
-      if (fault.dropped === undefined && request?.operationName === 'CreateDocument' && request.variables?.input?.title === 'backend/notes') {
+      if (fault.dropped === undefined && request?.operationName === 'CreateDocument' && request.variables?.input?.title === 'notes') {
         fault.dropped = request.variables.input.id;
         await fetch(input, init);
         const document = world.linear.documents.find((d) => d.id === fault.dropped);
@@ -883,7 +900,7 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.equal((await fixture.remote.run(['cat-file', '-e', `refs/mdbisync/linear:${path}`], { okCodes: [0, 128] })).code, 128);
       // A renamed document's file follows it; a moved or trashed one leaves the synchronized files.
       const at = Object.entries(await readIds()).filter(([, entry]) => entry.id === dropped).map(([mapped]) => mapped);
-      assert.deepEqual(at, name === 'renamed' ? ['eng/Renamed in Linear.md'] : []);
+      assert.deepEqual(at, name === 'renamed' ? ['eng/backend/Renamed in Linear.md'] : []);
     });
   }
 
@@ -891,7 +908,7 @@ describe('confirmed initial sync from git to Linear', () => {
     const world = fakeWorld();
     world.linear.documents = [{ id: 'doc-retired', title: 'retired', projectId: 'project-api', createdAt: '2026-01-01T00:00:01Z', content: 'Retired.' }];
     world.linear.writes.reject = (operation, variables) =>
-      operation === 'CreateDocument' && (variables.input as { title: string }).title === 'backend/notes';
+      operation === 'CreateDocument' && (variables.input as { title: string }).title === 'notes';
     const first = await run(world);
     assert.equal(first.result.exitCode, INCOMPLETE_EXIT_CODE);
     assert.equal(first.report.code, 'write-failed');
@@ -943,7 +960,8 @@ describe('confirmed initial sync from git to Linear', () => {
       { path: 'eng/notes/plan.md', rule: 'upload-too-large' },
     ]);
     assert.deepEqual(result?.failed, []);
-    const notes = world.linear.documents.find((d) => d.title === 'backend/notes');
+    const notesId = (await readIds())['eng/backend/notes.md']?.id;
+    const notes = world.linear.documents.find((d) => d.id === notesId);
     assert.equal(notes?.content, `${SYNCED['eng/backend/notes.md'].body}\n\n(from eng/backend/notes.md)`);
     assert.equal(world.linear.documents.some((d) => d.title === 'plan'), false);
     // Restored, the recorded files equal the tracked ones; the left-out file keeps the tracked version.

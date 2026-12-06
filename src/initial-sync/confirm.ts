@@ -26,7 +26,8 @@
 // first sync takes the change in. Run again after the state is lost and the
 // refs are rebuilt, without duplicates.
 
-import { assessCapacity, capacityBlocked } from '../run/capacity.ts';
+import { assessCapacity, capacityBlocked, containerKey } from '../run/capacity.ts';
+import { planPlacement, runPlacement } from '../sync/placement.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
 import {
@@ -40,6 +41,7 @@ import {
 import { type RunContext } from '../run/preflight.ts';
 import {
   type CommitIdentity,
+  type FolderIds,
   type Git,
   type IdEntry,
   type IdMap,
@@ -58,6 +60,7 @@ import {
   commitTree,
   commitUploads,
   pushAtomic,
+  readFolders,
   readIds,
   readUploads,
   stateRef,
@@ -66,8 +69,8 @@ import {
   showCommit,
 } from '../state/index.ts';
 import { type Checkpoint, checkpoint as testCheckpoint, testStopAfterDocuments } from '../test-hooks.ts';
-import { type CreateEntry, type InitialSyncPlan, type OverwriteEntry, placeId, placeKey, planInitialSync } from './plan.ts';
-import { type Place } from '../mapping/index.ts';
+import { type CreateEntry, type InitialSyncPlan, type OverwriteEntry, annotatedPlaces, placeId, placeKey, planInitialSync } from './plan.ts';
+import { type Place, generatedHeading } from '../mapping/index.ts';
 import { readPlanSources, unchangedSince } from './run.ts';
 import { provenanceUnknownTrailer, readPlainLinkProvenance } from './provenance.ts';
 import { provenanceUnknownPathTrailer } from '../sync/pull-repairs.ts';
@@ -231,6 +234,10 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const expected: StateSnapshot = { ...fetched.state };
   const resumed = (await readInitialSyncProgress(git, expected.ids)) !== null;
   const previous = await readIds(git, expected.ids);
+  /** The pages of folders without a text: a resumed run keeps those the stopped run made. */
+  const folders: FolderIds = await readFolders(git, expected.ids);
+  // A page already in Linear for a folder without a text keeps that folder; a recorded one stays as recorded.
+  for (const page of plan.pages ?? []) if (!folders.has(page.folder) && ![...folders.values()].some((entry) => entry.id === page.documentId)) folders.set(page.folder, { id: page.documentId });
   // Which links came from Linear, rebuilt by document identity before anything is uploaded, and kept in the ids recorded.
   const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, plan, 'git-to-linear');
   const withPlainFiles = (path: string, entry: IdEntry): IdEntry => {
@@ -305,6 +312,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const idsCommit = await commitIds(git, expected.ids, ids, identity, {
       message: initialSyncProgressMessage(fetched.tracked, 'git-to-linear'),
       always: true,
+      folders,
       written: sentHashes,
       writtenMacs: macs,
     });
@@ -363,6 +371,24 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   /** Paths whose document a stopped run created and this resumed run leaves out: their ids stay reserved like a new document's. */
   const createdBefore = new Set<string>();
   const titleKey = (place: Place, title: string) => `${placeKey(place)}\0${title.normalize('NFC')}`;
+  // Each file's place under its folders' pages, and each folder's text file, in repository paths.
+  const nestingOf = new Map(sources.input.mapping.documents.map((document) => [document.path, document.nesting]));
+  const folderTexts = new Map<string, string>();
+  /** Pages of folders without a text that this run created. */
+  const createdPages = new Set<string>();
+  const parentFolders = new Map<string, { parent: string | null; title: string; place: Place }>();
+  const zonePlaces = new Map(annotatedPlaces(sources.input.mapping.zones).map(({ place, folder }) => [folder, place]));
+  for (const [zone, nesting] of sources.input.mapping.nesting) {
+    const place = zonePlaces.get(zone);
+    if (place === undefined) continue;
+    const inZone = (relative: string) => (zone === '' ? relative : `${zone}/${relative}`);
+    for (const parent of nesting.folders) {
+      parentFolders.set(inZone(parent.folder), { parent: parent.parent === null ? null : inZone(parent.parent), title: parent.title, place });
+      if (parent.text !== undefined) folderTexts.set(inZone(parent.folder), inZone(parent.text));
+    }
+  }
+  // In path order, a folder's text (`README.md`, or `dir.md` beside `dir/`) mostly comes before the files under it;
+  // a file written before its parent goes to the top level, and the placement pass moves it.
   const work: Work[] = [
     ...plan.overwrite.map((entry): Work => ({ kind: 'overwrite', entry })),
     ...plan.create.map((entry): Work => ({ kind: 'create', entry })),
@@ -529,11 +555,15 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           await checkpoint('before-write');
         }
         if (item.kind === 'create') {
-          // Matching compares titles in NFC; a new title is written in that form too, so the next run matches it.
-          const title = item.entry.title.normalize('NFC');
+          // Under its folder's page when that page is in place, else at the top level with its whole path as its
+          // title, for the placement pass to move. Matching compares titles in NFC; a new title is written in that
+          // form too, so the next run matches it.
+          const parentId = await parentIdOf(path);
+          const title = (parentId === undefined ? item.entry.title : (nestingOf.get(path)?.title ?? item.entry.title)).normalize('NFC');
           const id = documentIds.get(path) as string;
           let changedBeforeRead = false;
-          const created = await linear.createDocument(placeId(targets, item.entry.place), { id, title, content: body }, { sameContent: holdsText }).catch((error: unknown) => {
+          const input = { id, title, content: body, ...(parentId === undefined || parentId === null ? {} : { parentDocumentId: parentId }) };
+          const created = await linear.createDocument(placeId(targets, item.entry.place), input, { sameContent: holdsText }).catch((error: unknown) => {
             // Renamed, moved or trashed before the lost answer was read back, still with this run's body: the create
             // is the file's document, as if the change came just after the answer. The first sync takes the change in;
             // until then it gets no mark, which could land outside the configured places.
@@ -643,6 +673,9 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
       }
     }
 
+    // The documents go under their folders' pages, and folders without a text get pages: the world a sync expects.
+    if (result.stopped === undefined && result.failed.length === 0) await nestWritten();
+
     if (result.stopped !== undefined || result.failed.length > 0) {
       // Always leave a progress commit: even a run that only trashed
       // documents has changed Linear, and the sync must not run on the old
@@ -671,6 +704,104 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     // A bug or a git failure: keep what was written before giving up.
     if (unpushed > 0 || uploads.size !== uploadsPushed) await pushProgress().catch(() => undefined);
     throw error;
+  }
+
+  /**
+   * The placement pass of the sync over what this run wrote, on Linear's listing after the writes. The ids
+   * of the pages it creates are recorded first, so a run stopped after a create adopts that page when it resumes.
+   */
+  async function nestWritten(): Promise<void> {
+    // Only documents with the title this run gives them, at the top level or under their page: one a person renamed
+    // or moved since a stopped run wrote it is the first sync's to take in, where it is.
+    const titles = new Map([...plan.create, ...plan.overwrite].map((entry) => [entry.path, entry.title.normalize('NFC')]));
+    const nested = new Map(sources.input.mapping.documents.map((document) => [document.path, document.nesting.title.normalize('NFC')]));
+    const asGiven = (path: string) => {
+      const title = rememberedDocuments.get(path)?.title.normalize('NFC');
+      return title !== undefined && (title === titles.get(path) || title === nested.get(path));
+    };
+    const synced = new Set([...result.created, ...result.overwritten, ...result.unchanged, ...result.skippedCompleted].filter(asGiven));
+    try {
+      // Linear's listing before the writes, with each document as this run's write or read left it: no second listing.
+      const written = new Map([...rememberedDocuments.values()].map((document) => [document.id, document]));
+      const listing = new Map<string, LinearDocument[]>();
+      for (const [key, documents] of sources.containers) listing.set(key, documents.map((document) => written.get(document.id) ?? document));
+      const listed = new Set([...sources.containers.values()].flat().map((document) => document.id));
+      for (const document of written.values()) {
+        if (listed.has(document.id) || (document.projectId === null && document.teamId === null)) continue;
+        const key = JSON.stringify(document.projectId !== null ? { projectId: document.projectId } : { teamId: document.teamId });
+        listing.set(key, [...(listing.get(key) ?? []), document]);
+      }
+      const placement = planPlacement({
+        zones: sources.input.mapping.zones,
+        nesting: sources.input.mapping.nesting,
+        ids: new Map([...ids].filter(([path]) => synced.has(path)).map(([path, entry]) => [path, entry.id])),
+        folders,
+        listed: (place) => listing.get(containerKey(context, place)) ?? [],
+        reservedIds: new Set(),
+        newId,
+        limit: Number.MAX_SAFE_INTEGER,
+      });
+      if (placement.steps.length === 0) return;
+      for (const [folder, id] of placement.reserve) folders.set(folder, { id });
+      await pushProgress();
+      const run = await runPlacement(placement, {
+        linear,
+        where: (place) => placeId(targets, place),
+        textBody: async (path) => transformBody(transforms, path, splitFile(texts.get(path) as string).body),
+        describe: describeLinearError,
+      });
+      result.failed.push(...run.failed);
+      // A move changes the document's update time, not its text: what the record keeps of it follows.
+      for (const [path, document] of [...rememberedDocuments]) {
+        const moved = run.moved.get(document.id);
+        const entry = ids.get(path);
+        if (moved === undefined || entry === undefined) continue;
+        const now = { ...document, title: moved.title, parentId: moved.parentId, updatedAt: moved.updatedAt };
+        rememberedDocuments.set(path, now);
+        const digest = observedDigest(now);
+        ids.set(path, { ...entry, ...(digest === undefined ? {} : { observedDigest: digest }) });
+      }
+    } catch (error) {
+      if (error instanceof LinearStoppedError) result.stopped = error.reason;
+      else if (error instanceof LinearError) result.failed.push({ path: '', operation: error.operation, error: describeLinearError(error) });
+      else throw error;
+    }
+  }
+
+  /**
+   * The id of the page a new file's document goes under: null at the top level of its place, undefined when that page
+   * is not in place (its folder's text is left out or not written), and the document waits for the placement pass.
+   * A folder without a text gets its page here, before the first document under it; its id is recorded in
+   * `folders.json`, and a resumed run finds the page by its title path.
+   */
+  async function parentIdOf(path: string): Promise<string | null | undefined> {
+    const parent = nestingOf.get(path)?.parent ?? null;
+    return parent === null ? null : pageOf(parent);
+  }
+
+  async function pageOf(folder: string): Promise<string | undefined> {
+    const text = folderTexts.get(folder);
+    if (text !== undefined) {
+      const written = rememberedDocuments.get(text);
+      return written !== undefined && (result.created.includes(text) || result.overwritten.includes(text) || result.unchanged.includes(text) || result.skippedCompleted.includes(text)) && written.parentId === (await parentIdOf(text) ?? null)
+        ? written.id
+        : undefined;
+    }
+    // A recorded page this run created, or one Linear listed live; another is a later run's to sort out.
+    const recorded = folders.get(folder);
+    if (recorded !== undefined) {
+      const listed = sources.documents.get(recorded.id);
+      return createdPages.has(recorded.id) || (listed !== undefined && !listed.trashed && listed.archivedAt === null) ? recorded.id : undefined;
+    }
+    const own = parentFolders.get(folder);
+    if (own === undefined) return undefined;
+    const above = own.parent === null ? null : await pageOf(own.parent);
+    if (above === undefined) return undefined;
+    // Recorded once created: a run stopped before its record finds the page by its title path.
+    const page = await linear.createDocument(placeId(targets, own.place), { id: newId(), title: own.title.normalize('NFC'), content: generatedHeading(own.title), ...(above === null ? {} : { parentDocumentId: above }) });
+    createdPages.add(page.id);
+    folders.set(folder, { id: page.id });
+    return page.id;
   }
 
   /** Builds `linear`, the final `ids` and `uploads`, and pushes them together. Null when a ref moved. */
@@ -738,6 +869,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     );
     const idsCommit = await commitIds(git, expected.ids, finalIds, identity, {
       reserved: stillReserved,
+      folders,
       message: withRecorded(FINAL_IDS_MESSAGE, recorded),
       ...(recorded.size === 0 ? {} : { sign: signIdsTrailers(context.pushedKey, linearCommit) }),
       always: (recorded.size > 0 && linearCommit !== expected.linear) || (await readInitialSyncProgress(git, expected.ids)) !== null,

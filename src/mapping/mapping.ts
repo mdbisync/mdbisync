@@ -19,6 +19,7 @@ import {
 } from './annotations.ts';
 import { message } from '../messages.ts';
 import { type LeftOutRule, type UnsyncedReason } from '../codes.ts';
+import { type Nesting, type ZoneNesting, nestZone } from './nesting.ts';
 
 export const MARKDOWN_EXTENSION = '.md';
 
@@ -28,9 +29,14 @@ export type Place = { kind: 'project'; team: string; project: string } | { kind:
 export interface MappedDocument {
   path: string;
   oid: Oid;
-  /** The Linear title: the path below the project folder (or the team folder in a team zone), without `.md`. */
+  /** The 1.0.x title path: the path below the project folder (or the team folder in a team zone), without `.md`. */
   title: string;
   place: Place;
+  /**
+   * Where the document sits below its zone's place: `parent` is the repository folder whose document is
+   * its parent, `null` at the top level, and `title` its title there.
+   */
+  nesting: Nesting;
 }
 
 export type { UnsyncedReason } from '../codes.ts';
@@ -68,6 +74,8 @@ export interface RepositoryMapping {
   /** Annotations the run cannot use; the setup check fails on any. */
   problems: AnnotationProblem[];
   documents: MappedDocument[];
+  /** Each zone's folders and files as parent documents and pages, by zone folder, in paths relative to it. */
+  nesting: Map<string, ZoneNesting>;
   unsynced: UnsyncedFile[];
   leftOut: LeftOutFile[];
   /**
@@ -107,8 +115,8 @@ export function mapFiles(
   entries: readonly TreeEntry[],
   zones: ReadonlyMap<string, Zone>,
   contents: ReadonlyMap<Oid, Buffer>,
-): Pick<RepositoryMapping, 'documents' | 'unsynced' | 'leftOut' | 'files'> {
-  const mapped: MappedDocument[] = [];
+): Pick<RepositoryMapping, 'documents' | 'nesting' | 'unsynced' | 'leftOut' | 'files'> {
+  const mapped: Array<Omit<MappedDocument, 'nesting'>> = [];
   const unsynced: UnsyncedFile[] = [];
   for (const entry of entries) {
     if (!isMarkdown(entry)) continue;
@@ -134,9 +142,35 @@ export function mapFiles(
     }
     mapped.push({ path: entry.path, oid: entry.oid, title: titleOf(entry.path, zone), place: placeOf(zone) });
   }
-  const { documents, leftOut } = separateCollisions(mapped);
+  // A folder is a parent while any Markdown file of its zone lies below it, synchronized or not, so a file left out
+  // for a while does not move the documents around it.
+  const byZone = new Map<string, string[]>();
+  for (const entry of entries) {
+    if (!isMarkdown(entry)) continue;
+    const zone = nearestZone(zones, folderOf(entry.path));
+    if (zone === undefined) continue;
+    const folder = zoneFolder(zone);
+    byZone.set(folder, [...(byZone.get(folder) ?? []), entry.path.slice(folder === '' ? 0 : folder.length + 1)]);
+  }
+  const nesting = new Map([...byZone].map(([folder, paths]) => [folder, nestZone(paths)] as const));
+  const placed: MappedDocument[] = [];
+  const displaced: LeftOutFile[] = [];
+  for (const document of mapped) {
+    const folder = zoneFolder(nearestZone(zones, folderOf(document.path)) as Zone);
+    const zone = nesting.get(folder) as ZoneNesting;
+    const relative = document.path.slice(folder === '' ? 0 : folder.length + 1);
+    const inZone = (path: string) => (folder === '' ? path : `${folder}/${path}`);
+    const by = zone.displaced.find((file) => file.path === relative)?.by;
+    if (by !== undefined) {
+      displaced.push({ path: document.path, oid: document.oid, rule: 'duplicate-title', title: document.title, place: document.place, collidesWith: [inZone(by)] });
+      continue;
+    }
+    const own = zone.documents.get(relative) ?? zone.folders.find((parent) => parent.text === relative) as Nesting;
+    placed.push({ ...document, nesting: { parent: own.parent === null ? null : inZone(own.parent), title: own.title } });
+  }
+  const { documents, leftOut } = separateCollisions(placed);
   const files = new Set(entries.filter(isRegularFile).map((entry) => entry.path));
-  return { documents, unsynced, leftOut, files };
+  return { documents, nesting, unsynced, leftOut: [...leftOut, ...displaced], files };
 }
 
 /** Maps the files of a commit, reading only `README.md` files and the `.md` files under annotations. */
@@ -234,8 +268,13 @@ function separateCollisions(mapped: readonly MappedDocument[]): { documents: Map
   return { documents, leftOut };
 }
 
+/** The folder a zone's titles and nesting are relative to: its project folder, or its team folder. */
+export function zoneFolder(zone: Zone): string {
+  return zone.projectFolder ?? zone.teamFolder;
+}
+
 function titleOf(path: string, zone: Zone): string {
-  const base = zone.projectFolder ?? zone.teamFolder;
+  const base = zoneFolder(zone);
   const relative = base === '' ? path : path.slice(base.length + 1);
   return relative.slice(0, -MARKDOWN_EXTENSION.length);
 }

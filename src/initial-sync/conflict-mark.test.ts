@@ -146,11 +146,12 @@ describe('confirmed initial sync from git to Linear: the conflict mark', () => {
     assert.deepEqual(report.initialSync?.created, ['eng/README.md', CONFLICT, QUOTED]);
     await assertMarked(world, { icon: null, color: null });
     await assertQuotedClear(world);
-    // The mark's requests are its icon and its comment, for the conflicted document only.
+    // The mark's requests are its icon and its comment, for the conflicted document only; the page of `eng/backend/`
+    // is created with the documents.
     const counts = Object.fromEntries(['CreateDocument', 'UpdateDocument', 'FindDocumentComment', 'CommentOnDocument'].map((name) => [name, operations.filter((operation) => operation === name).length]));
-    assert.deepEqual(counts, { CreateDocument: 3, UpdateDocument: 1, FindDocumentComment: 1, CommentOnDocument: 1 });
+    assert.deepEqual(counts, { CreateDocument: 4, UpdateDocument: 1, FindDocumentComment: 1, CommentOnDocument: 1 });
     // I9: at most 1.5 requests per written document plus 5 for the run.
-    assert.ok(operations.length <= 1.5 * 3 + 5, `${operations.length} requests: ${operations.join(', ')}`);
+    assert.ok(operations.length <= 1.5 * 4 + 5, `${operations.length} requests: ${operations.join(', ')}`);
   });
 
   it('an adopted document keeps its own icon in ids; a clear one keeps its icon in Linear, even the orange alert', async () => {
@@ -193,8 +194,9 @@ describe('confirmed initial sync from git to Linear: the conflict mark', () => {
 
   it('a run stopped between the write and the mark is resumed with the mark and one comment', async () => {
     const world = fakeWorld();
-    // Mutations: the README, the conflicted document, then its mark, which is rate limited.
-    world.linear.writes.rateLimitAt = 3;
+    // Mutations: the README, the page of `eng/backend/`, the conflicted document under it, then its mark, which is
+    // rate limited.
+    world.linear.writes.rateLimitAt = 4;
     const first = await run(world);
     assert.equal(first.result.exitCode, INCOMPLETE_EXIT_CODE, first.result.stderr);
     assert.equal(first.report.code, 'stopped');

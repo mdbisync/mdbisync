@@ -110,12 +110,22 @@ linear-project: Field notes # a project of that team
 
 A folder names the team, a folder below it (or the same folder) names the
 project, and every folder below inherits both. Files in folders between the
-team folder and a project folder are team documents. Deeper folders become a
-path in the document title: `notes/guides/install.md` under a project folder
-`notes/` is the document `guides/install`. Only `.md` files with text content
-are synchronized; files above every annotated folder are not. Two files whose
-titles differ only in letter case or Unicode normalization are both left out
-and reported.
+team folder and a project folder are team documents. Deeper folders become
+pages, with their files' documents under them: `notes/guides/install.md`
+under a project folder `notes/` is the document `install` under the page
+`guides`. A folder's `README.md` is its page's text; a folder without one
+gets a page with only its name as a heading, and the page goes to the trash
+when the folder is gone. Linear nests pages five levels deep, so below the
+fourth folder the rest of the path stays in the title:
+`notes/a/b/c/d/e/f.md` is the document `e/f` under the page `d`. Only `.md`
+files with text content are synchronized; files above every annotated folder
+are not. Two files whose titles under one page differ only in letter case or
+Unicode normalization are both left out and reported, and so are the files of
+a folder whose page would read like another's (`.github` and `.GitHub`).
+
+Documents written by version 1.0 have their whole path as their title, at the
+top of their team or project. The next sync moves each under its folder's
+page and gives it its own title; its id, comments and history stay.
 
 ## Setup check
 

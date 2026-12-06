@@ -11,7 +11,7 @@ import { type TreeEntry, listPaths } from '../state/objects.ts';
 import { lintInTree, lintRecorded, splitFile } from '../format/index.ts';
 import { NOT_IN_LINEAR_EXPORT, type LintRule } from '../format/rules.ts';
 import { LINEAR_FACTS, type LinearFacts, lengthRefusal } from '../linear/index.ts';
-import { MARKDOWN_EXTENSION, type MappedDocument, type Place, type RepositoryMapping } from '../mapping/index.ts';
+import { MARKDOWN_EXTENSION, type MappedDocument, type Nesting, type Place, type RepositoryMapping } from '../mapping/index.ts';
 import { findFileLinks } from '../initial-sync/uploads.ts';
 import { type StructuralResult, type StructuralSummary, type Version, detectConflicts, mergeMarkdown, resolveStructural } from '../merge/index.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
@@ -24,8 +24,11 @@ import { onlyHookFixes } from './fix-hooks.ts';
 export interface SideFile {
   path: string;
   oid: Oid;
+  /** The 1.0.x title path. */
   title: string;
   place: Place;
+  /** Its parent folder and its title under it. */
+  nesting: Nesting;
 }
 
 /** A document that stays: the same id, perhaps at a new path (a rename or a move across folders). */
@@ -38,8 +41,10 @@ export interface KeepChange {
   to: string;
   /** The body changed (front matter does not count). */
   content: boolean;
-  /** The title changed. */
+  /** The title under its parent changed. */
   title: boolean;
+  /** The parent folder changed (in the same place, or with the place). */
+  parent: boolean;
   /** The project or team changed. */
   place: boolean;
   /** A neutral comment for the document once it is written (its Linear title was set back). */
@@ -96,6 +101,12 @@ export interface LocalMerge {
   linear: Map<string, SideFile>;
   /** Synchronized files of the merge result, by path. */
   result: Map<string, SideFile>;
+  /** The merge result's zones as parent documents and pages, by zone folder (see `RepositoryMapping.nesting`). */
+  resultNesting: RepositoryMapping['nesting'];
+  /** The `linear` tip's zones as parent documents and pages, by zone folder. */
+  linearNesting: RepositoryMapping['nesting'];
+  /** The merge result's zones, by annotated folder. */
+  resultZones: RepositoryMapping['zones'];
   /** Files of the merge result the sync leaves out (lint, title, collisions); their documents stay as they are. */
   leftOut: Array<{ path: string; rules: FileLeftOutRule[] }>;
   /** What Linear must change, in path order; documents that need nothing are absent. */
@@ -212,12 +223,13 @@ export async function mergeLocally(git: Git, linear: Oid, tracked: Oid, ids: IdM
       from,
       to,
       content: previous === undefined || body(previous.oid) !== body(next.oid),
-      title: previous === undefined || previous.title.normalize('NFC') !== next.title.normalize('NFC'),
+      title: previous === undefined || previous.nesting.title.normalize('NFC') !== next.nesting.title.normalize('NFC'),
+      parent: previous === undefined || previous.nesting.parent !== next.nesting.parent,
       place: previous === undefined || placeKey(previous.place) !== placeKey(next.place),
     };
     const comment = resolved.comments.get(from);
     if (comment !== undefined && (change.title || change.place)) change.comment = comment;
-    if (change.content || change.title || change.place) changes.push(change);
+    if (change.content || change.title || change.parent || change.place) changes.push(change);
     else unchanged.push(change);
   }
   /** The tip's README without a document that git renamed to `path`, when the merge result no longer holds it. */
@@ -266,6 +278,9 @@ export async function mergeLocally(git: Git, linear: Oid, tracked: Oid, ids: IdM
     decided: resolved.decided,
     linear: linearSide.files,
     result: resultSide.files,
+    resultNesting: resultSide.mapping.nesting,
+    linearNesting: linearSide.mapping.nesting,
+    resultZones: resultSide.mapping.zones,
     leftOut: resultSide.leftOut,
     changes,
     unchanged: unchanged.sort((a, b) => compare(a.to, b.to)),
@@ -532,7 +547,7 @@ async function linkedFiles(git: Git, commits: readonly Oid[], path: string): Pro
 }
 
 function toSideFile(document: MappedDocument): SideFile {
-  return { path: document.path, oid: document.oid, title: document.title, place: document.place };
+  return { path: document.path, oid: document.oid, title: document.title, place: document.place, nesting: document.nesting };
 }
 
 export interface MergeOptions {

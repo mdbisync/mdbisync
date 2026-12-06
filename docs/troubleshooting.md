@@ -323,6 +323,7 @@ this time:
 | `pull-repair-pending` | Waiting for the pull request carrying its image or link repair to merge. |
 | `suspended` | Waits for its suspended changes to reach the main branch. |
 | `renamed-to-unwritable` | Its file was renamed to one that is in conflict or left out; the document stays as it is until that is fixed. |
+| `parent-waiting` | Its folder's page in Linear is not in place yet; a later run writes it once the page is. |
 
 None needs action unless the same document stays skipped.
 
