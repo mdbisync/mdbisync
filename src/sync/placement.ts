@@ -37,7 +37,8 @@ export interface PlacementInput {
 }
 
 /** A step of the pass in repository paths, with the place its document lives in. */
-export type PlacementStep = MigrationStep & { place: Place };
+/** A move carries the title and parent the page had in the listing the pass was planned from. */
+export type PlacementStep = MigrationStep & { place: Place; seen?: { title: string; parentId: string | null } };
 
 export interface Placement {
   plans: ZoneMigrationPlan[];
@@ -97,13 +98,18 @@ export function planPlacement(input: PlacementInput): Placement {
       const name = parent.folder.slice(parent.folder.lastIndexOf('/') + 1);
       return page !== undefined && page.title !== parent.title && name === suffixedFolder(childFolder(null, page.title), page.id) ? { ...parent, title: page.title } : parent;
     });
+    const seenDocuments = new Map(input.listed(place).map((document) => [document.id, document]));
+    const seen = (id: string) => {
+      const document = seenDocuments.get(id);
+      return document === undefined ? undefined : { seen: { title: document.title, parentId: document.parentId } };
+    };
     const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds }, left, input.newId);
     left -= plan.steps.length;
     placement.plans.push(plan);
     for (const step of plan.steps) {
       placement.steps.push(step.kind === 'create'
         ? { ...step, folder: inZone(step.folder), place, ...(step.textPath === undefined ? {} : { textPath: inZone(step.textPath) }) }
-        : { ...step, path: inZone(step.path), place });
+        : { ...step, path: inZone(step.path), place, ...(seen(step.id) ?? {}) });
     }
     for (const [parent, id] of plan.reserve) placement.reserve.set(inZone(parent), id);
     for (const [path, id] of plan.reserveTexts) placement.reserveTexts.set(inZone(path), id);
@@ -134,6 +140,8 @@ export interface PlacementRun {
   failed: Array<{ path: string; operation: string; error: string }>;
   /** Parents created with their folder's text file, by that file's repository path. */
   createdTexts: Map<string, LinearDocument>;
+  /** The body each of those was created with. */
+  sentTexts: Map<string, string>;
   /** Documents the pass moved, as Linear returned them after the move (without their text). */
   moved: Map<string, LinearDocument>;
   /** Pages the pass moved to another place, their pages with them. */
@@ -159,8 +167,7 @@ const DEPTH_EXCEEDED = /Page depth exceeded/;
  * Runs the steps in order: parents before their pages. A step waits for the steps in its `after`; when one of them
  * failed it is not tried. A stop of the Linear client is passed on: the writer stops the run there.
  */
-export async function runPlacement(placement: Placement, deps: PlacementDeps): Promise<PlacementRun> {
-  const run: PlacementRun = { done: new Set(), failed: [], createdTexts: new Map(), moved: new Map(), relocated: new Set(), counts: migrationCounts([], new Set()) };
+export async function runPlacement(placement: Placement, deps: PlacementDeps, run: PlacementRun = emptyPlacementRun()): Promise<PlacementRun> {
   const failedIds = new Set<string>();
   for (const step of placement.steps) {
     const path = step.kind === 'create' ? step.folder : step.path;
@@ -170,7 +177,10 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps): P
     }
     try {
       if (step.kind === 'create') await create(step);
-      else await move(step);
+      else if (!(await move(step))) {
+        failedIds.add(step.id);
+        continue;
+      }
       run.done.add(step.id);
     } catch (error) {
       if (error instanceof LinearStoppedError || !(error instanceof LinearError)) throw error;
@@ -209,16 +219,20 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps): P
     const text = step.textPath === undefined ? undefined : await deps.textBody(step.textPath);
     const input = { id: step.id, title: step.title, content: text ?? step.text, ...(step.parentId === null ? {} : { parentDocumentId: step.parentId }) };
     const document = await deps.linear.createDocument(deps.where(step.place), input);
-    if (step.textPath !== undefined && text !== undefined) run.createdTexts.set(step.textPath, document);
+    if (step.textPath !== undefined && text !== undefined) {
+      run.createdTexts.set(step.textPath, document);
+      run.sentTexts.set(step.textPath, text);
+    }
   }
 
-  async function move(step: Extract<PlacementStep, { kind: 'move' }>): Promise<void> {
+  /** False when the page changed in Linear since the pass was planned: it waits, and the next capture reads it. */
+  async function move(step: Extract<PlacementStep, { kind: 'move' }>): Promise<boolean> {
     const patch: { title: string; parentDocumentId: string | null; content?: string } = { title: step.title, parentDocumentId: step.parentId };
+    const page = await deps.linear.getDocument(step.id, { withContent: step.heading === true });
+    // Renamed, moved, trashed or archived in Linear since the listing the pass was planned from: no write over it.
+    if (page === null || page.trashed || page.archivedAt !== null || (step.seen !== undefined && (page.title !== step.seen.title || page.parentId !== step.seen.parentId))) return false;
     // A renamed folder's page keeps reading as generated: its heading follows the title, unless someone wrote in it.
-    if (step.heading === true) {
-      const page = await deps.linear.getDocument(step.id, { withContent: true });
-      if (page !== null && page.title !== step.title && isGeneratedHeading(page.title, page.content ?? '')) patch.content = generatedHeading(step.title);
-    }
+    if (step.heading === true && page.title !== step.title && isGeneratedHeading(page.title, page.content ?? '')) patch.content = generatedHeading(step.title);
     try {
       run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
     } catch (error) {
@@ -228,5 +242,11 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps): P
       await deps.linear.updateDocument(step.id, { parentDocumentId: null });
       run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
     }
+    return true;
   }
+}
+
+/** A pass that made no step yet: the writer holds it, so a run stopped inside the pass knows which steps it made. */
+export function emptyPlacementRun(): PlacementRun {
+  return { done: new Set(), failed: [], createdTexts: new Map(), sentTexts: new Map(), moved: new Map(), relocated: new Set(), counts: migrationCounts([], new Set()) };
 }

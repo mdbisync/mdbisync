@@ -107,6 +107,8 @@ export interface LocalMerge {
   linearNesting: RepositoryMapping['nesting'];
   /** The merge result's zones, by annotated folder. */
   resultZones: RepositoryMapping['zones'];
+  /** The `linear` tip's zones, by annotated folder. */
+  linearZones: RepositoryMapping['zones'];
   /** Files of the merge result the sync leaves out (lint, title, collisions); their documents stay as they are. */
   leftOut: Array<{ path: string; rules: FileLeftOutRule[] }>;
   /** What Linear must change, in path order; documents that need nothing are absent. */
@@ -281,6 +283,7 @@ export async function mergeLocally(git: Git, linear: Oid, tracked: Oid, ids: IdM
     resultNesting: resultSide.mapping.nesting,
     linearNesting: linearSide.mapping.nesting,
     resultZones: resultSide.mapping.zones,
+    linearZones: linearSide.mapping.zones,
     leftOut: resultSide.leftOut,
     changes,
     unchanged: unchanged.sort((a, b) => compare(a.to, b.to)),

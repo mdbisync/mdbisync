@@ -79,7 +79,7 @@ import { suspendedPaths } from './suspended.ts';
 import { matchesObservedBody, matchesVerifiedObservedBody, observedBlobs, observedFields, recordedTrailers, verifiedObservedDigest } from './recorded.ts';
 import { message } from '../messages.ts';
 import { MIGRATION_STEPS_PER_RUN, type MigrationCounts, migrationCounts } from './nesting-migration.ts';
-import { type PlacementRun, planPlacement, runPlacement, suffixedFolder } from './placement.ts';
+import { type PlacementRun, emptyPlacementRun, planPlacement, runPlacement, suffixedFolder } from './placement.ts';
 import { type FileLeftOutRule, type SkipReason, type WriteCode } from '../codes.ts';
 
 export const MERGE_RECORD_MESSAGE = "Sync: Linear's state after taking in the tracked branch";
@@ -350,11 +350,21 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const entry = text === undefined || merge.result.has(text) ? undefined : ids.get(text);
     if (entry !== undefined && !nextFolders.has(folder)) leftOutTextPages.set(folder, { id: entry.id });
   }
+  // A new folder text whose page an earlier run made with it, and stopped before recording: that page is the folder's,
+  // and the text's write takes it over (its id was reserved for the text before the create).
+  const madeTextPages: FolderIds = new Map();
+  for (const change of merge.changes) {
+    if (change.kind !== 'create') continue;
+    const folder = textFolders.get(change.path);
+    const id = folder === undefined ? undefined : reserved.get(change.path);
+    const page = id === undefined ? undefined : inPlaces.get(id);
+    if (folder !== undefined && page !== undefined && !page.trashed && page.archivedAt === null && !nextFolders.has(folder)) madeTextPages.set(folder, { id: page.id });
+  }
   const placement = planPlacement({
     zones: merge.resultZones,
     nesting: merge.resultNesting,
     ids: placedIds(),
-    folders: new Map([...nextFolders, ...leftOutTextPages]),
+    folders: new Map([...nextFolders, ...leftOutTextPages, ...madeTextPages]),
     synchronized: new Set(merge.result.keys()),
     listed: (place) => containers.get(containerKey(context, place)) ?? [],
     ...(options.captured === undefined ? {} : { captured: options.captured }),
@@ -379,6 +389,10 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const unplacedFolders = new Set<string>();
   /** Whether trashing the pages of removed folders failed or stopped this run. */
   let cleanupLeft = false;
+  /** Kept pages whose text went back to the generated heading this run. */
+  const keptDone = new Set<string>();
+  /** Folder text trashes that wait for the pages under them: retried once those go. */
+  const waitingForPages = new Set<TrashChange>();
   await findGoneRestores();
   for (const path of merge.conflicts) if (merge.result.has(path) || merge.linear.has(path) || ids.has(path)) result.skipped.push({ path, reason: 'conflict' });
   for (const entry of merge.held) result.skipped.push({ path: entry.from, reason: 'renamed-to-unwritable' });
@@ -407,7 +421,10 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const destination = merge.result.get(change.path) as SideFile;
     return containers.get(containerKey(context, destination.place))?.some((document) => document.id === change.restore?.id) === true;
   };
-  const additions: Array<{ place: Place }> = creates.filter((change) => !adoptable.has(change.path) && !restoresInPlace(change)).map((change) => merge.result.get(change.path) as SideFile);
+  // A folder text that fills a page the folder already has adds none either; one the pass creates with it is counted here.
+  const madeWithText = new Set(placement.steps.flatMap((step) => (step.kind === 'create' && step.textPath !== undefined ? [step.textPath] : [])));
+  const fillsKept = (change: CreateChange) => intoParent.has(change.path) && !madeWithText.has(change.path);
+  const additions: Array<{ place: Place }> = creates.filter((change) => !adoptable.has(change.path) && !restoresInPlace(change) && !fillsKept(change)).map((change) => merge.result.get(change.path) as SideFile);
   // The pages the pass creates for folders without a text are documents too (a text's page is its file's create).
   for (const step of placement.steps) if (step.kind === 'create' && step.textPath === undefined) additions.push({ place: step.place });
   // Moves consume destination capacity too; do not subtract departures, since writes may arrive first.
@@ -618,7 +635,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     if (placement.steps.length > 0) {
       // The ids of pages to create are recorded before any create, so a run stopped after one adopts it next time.
       await pushIds();
-      placed = await runPlacement(placement, {
+      placed = emptyPlacementRun();
+      await runPlacement(placement, {
         linear,
         where: (place) => placeId(targets, place),
         textBody: async (path) => {
@@ -631,28 +649,12 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           }
         },
         describe: describeLinearError,
-      });
+      }, placed);
       result.failed.push(...placed.failed);
       for (const id of placed.relocated) movedPlaces.add(id);
       if (placed.done.size > 0) result.changed = true;
     }
-    // A folder whose page the pass did not make, rename or move: the files git put in it wait, so the record does
-    // not name a place Linear does not have yet (the next capture would read the old page back as a Linear rename).
-    // So is a folder whose page's correction waits, as Linear changed the page since the capture.
-    const unplaced = [
-      ...placement.steps.filter((step) => placed?.done.has(step.id) !== true).map((step) => ({ folder: step.kind === 'create' ? step.folder : step.path, id: step.id as string | undefined })),
-      ...placement.deferred.map((folder) => ({ folder, id: undefined })),
-    ];
-    for (const { folder, id } of unplaced) {
-      if (!resultFolders.has(folder)) continue;
-      unplacedFolders.add(folder);
-      const old = followed.get(folder);
-      const entry = nextFolders.get(folder);
-      if (old !== undefined && entry !== undefined && (id === undefined || entry.id === id)) {
-        nextFolders.delete(folder);
-        nextFolders.set(old, entry);
-      }
-    }
+    holdUnplaced();
 
     // A folder's text is removed after the folder's other files, deepest folders first: trashing a page takes its
     // pages with it, and each of them is trashed on its own first.
@@ -675,6 +677,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     if (changes.length > 0) await checkpoint('before-write');
     for (let index = 0; index < changes.length; index += 1) {
       const change = changes[index] as DocumentChange;
+      // A folder's text that did not reach the folder's new place: the files git moved with it wait for it, as they
+      // would land under it in the old place.
+      for (const left of notDone) if (textMove(left)) unplacedFolders.add(textFolders.get((left as KeepChange).to) as string);
       const stop = linear.stopped ?? (stopAfter !== undefined && written >= stopAfter ? { kind: 'test-threshold' as const, documents: stopAfter } : undefined);
       if (stop !== undefined) stopAt(index, stop);
       const path = changePath(change);
@@ -715,7 +720,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         throw error;
       }
     }
-    if (notDone.length === 0) {
+    // Removed folders' generated pages go after the writes, deepest first. A folder text's page that waits for the
+    // pages under it goes once they did, and the pages above it then: generated and text pages can nest either way.
+    cleanup: while (notDone.every((change) => change.kind === 'trash' && waitingForPages.has(change))) {
       try {
         await removeGoneFolders();
       } catch (error) {
@@ -724,6 +731,31 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         if (error instanceof LinearStoppedError) result.stopped = error.reason;
         else if (error instanceof LinearError) result.failed.push({ path: '', operation: error.operation, error: describeLinearError(error) });
         else throw error;
+        break;
+      }
+      const ready = [...waitingForPages].filter((change) => !pagesRemain(change.id));
+      if (ready.length === 0) break;
+      for (const change of ready) {
+        if (linear.stopped !== undefined) {
+          result.stopped = linear.stopped;
+          break cleanup;
+        }
+        waitingForPages.delete(change);
+        notDone.splice(notDone.indexOf(change), 1);
+        const at = result.skipped.findIndex((entry) => entry.path === change.path && entry.reason === 'pages-remain');
+        if (at >= 0) result.skipped.splice(at, 1);
+        try {
+          if (await trash(change)) written += 1;
+          else notDone.push(change);
+        } catch (error) {
+          notDone.push(change);
+          if (error instanceof LinearStoppedError) {
+            result.stopped = error.reason;
+            break cleanup;
+          }
+          if (!(error instanceof LinearError)) throw error;
+          result.failed.push({ path: change.path, operation: error.operation, error: describeLinearError(error) });
+        }
       }
     }
   } catch (error) {
@@ -749,6 +781,26 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   result.conflicts = merge.marked.filter((path) => !undone.has(path));
   result.decided = merge.decided.filter((entry) => !undone.has(entry.path));
 
+  // Whatever stopped the run: a folder's entry names the folder its page has in Linear.
+  holdUnplaced();
+  // A page the pass made with its folder's text, whose text's write the run did not reach: the text has its document.
+  for (const [path, document] of placed?.createdTexts ?? []) {
+    if (stored.has(path)) continue;
+    stored.set(path, { content: document.content ?? '', sent: placed?.sentTexts.get(path) ?? document.content ?? '', document });
+    nextIds.set(path, { id: document.id });
+    result.created.push(path);
+    const left = notDone.findIndex((change) => change.kind === 'create' && change.path === path);
+    if (left >= 0) notDone.splice(left, 1);
+    const folder = textFolders.get(path);
+    if (folder !== undefined && nextFolders.get(folder)?.id === document.id) nextFolders.delete(folder);
+  }
+  for (const [path, folder] of keptPages) {
+    if (keptDone.has(path)) continue;
+    // Not written: the text's entry stays where the record has it, and its id is not a folder's page yet.
+    const entry = ids.get(path);
+    if (entry !== undefined) nextIds.set(path, entry);
+    if (nextFolders.get(folder)?.id === entry?.id) nextFolders.delete(folder);
+  }
   await checkpoint('after-write-before-record');
   // Placement left for the next run (a step that failed or did not run, or a pass cut by its limit) keeps the record
   // partial, so the next run plans the pass again though git has nothing new.
@@ -1103,6 +1155,28 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     return 'projectId' in where ? document.projectId === where.projectId : document.projectId === null && document.teamId === where.teamId;
   }
 
+  /**
+   * A folder whose page the pass did not make, rename or move (or did not run to): the files git put in it wait, so
+   * the record does not name a place Linear does not have yet (the next capture would read the old page back as a
+   * Linear rename). So is a folder whose page's correction waits, as Linear changed the page since the capture.
+   */
+  function holdUnplaced(): void {
+    const unplaced = [
+      ...placement.steps.filter((step) => placed?.done.has(step.id) !== true).map((step) => ({ folder: step.kind === 'create' ? step.folder : step.path, id: step.id as string | undefined })),
+      ...placement.deferred.map((folder) => ({ folder, id: undefined })),
+    ];
+    for (const { folder, id } of unplaced) {
+      if (!resultFolders.has(folder)) continue;
+      unplacedFolders.add(folder);
+      const old = followed.get(folder);
+      const entry = nextFolders.get(folder);
+      if (old !== undefined && entry !== undefined && (id === undefined || entry.id === id)) {
+        nextFolders.delete(folder);
+        nextFolders.set(old, entry);
+      }
+    }
+  }
+
   /** Makes one change in Linear. False when it was skipped. */
   async function apply(change: DocumentChange): Promise<boolean> {
     if (change.kind === 'trash') return trash(change);
@@ -1116,15 +1190,15 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     if (options.blockedIds?.has(change.id)) return skip(change.path, 'capture-blocked');
     const kept = keptPages.get(change.path);
     if (kept !== undefined) {
-      if (await keepPage(change)) return true;
-      // Not written: the text's entry stays where the record has it, and its id is not a folder's page yet.
-      const entry = ids.get(change.path);
-      if (entry !== undefined) nextIds.set(change.path, entry);
-      if (nextFolders.get(kept)?.id === change.id) nextFolders.delete(kept);
-      return false;
+      if (!(await keepPage(change))) return false;
+      keptDone.add(change.path);
+      return true;
     }
     // A folder's page whose pages did not all go (a move or trash of one was skipped or failed) waits for them.
-    if (tipTexts.has(change.path) && pagesRemain(change.id)) return skip(change.path, 'pages-remain');
+    if (tipTexts.has(change.path) && pagesRemain(change.id)) {
+      waitingForPages.add(change);
+      return skip(change.path, 'pages-remain');
+    }
     const document = await linear.getDocument(change.id, { withContent: true });
     const rereadAt = performance.now();
     if (document !== null && !document.trashed && document.archivedAt === null) {
@@ -1606,9 +1680,14 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     for (const path of merge.conflicts) keepTip(path);
     if (!merged) {
       // Files whose change shows only through documents (an image's bytes, an annotation that moves a folder) stay as
-      // the tip has them, so the next run sees the change again; documents already updated then need no write.
+      // the tip has them, so the next run sees the change again; documents already updated then need no write. A
+      // folder's README that is not an annotation is its page's text: it is recorded as written, as any document is.
+      const annotation = (path: string) => {
+        const folder = path === 'README.md' ? '' : path.endsWith('/README.md') ? path.slice(0, -'/README.md'.length) : undefined;
+        return folder !== undefined && (merge.resultZones.has(folder) || merge.linearZones.has(folder));
+      };
       for (const path of new Set([...linearFiles.keys(), ...resultFiles.keys()])) {
-        const derived = !path.endsWith('.md') || path === 'README.md' || path.endsWith('/README.md');
+        const derived = !path.endsWith('.md') || annotation(path);
         if (derived && linearFiles.get(path) !== resultFiles.get(path)) keepTip(path);
       }
     }

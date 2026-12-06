@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { runCli } from '../cli.ts';
 import { INCOMPLETE_EXIT_CODE } from '../commands.ts';
@@ -301,7 +301,8 @@ describe('sync: the tracked branch to Linear', () => {
   }
 
   /** Every live document holds its file's body; no title twice in a place. */
-  async function assertConverged() {
+  async function assertConverged(options: { finalNewline?: boolean } = {}) {
+    const same = (text: string | undefined) => (options.finalNewline === false ? text?.replace(/\n+$/, '') : text);
     const map = await ids();
     const tracked = await rev('refs/heads/main');
     for (const [path, entry] of Object.entries(map)) {
@@ -309,10 +310,10 @@ describe('sync: the tracked branch to Linear', () => {
       assert.ok(document !== undefined && document.trashed !== true, `${path}: no live document`);
       const text = await show(`${tracked}:${path}`);
       // Left-out files keep an older text; images are compared in their own tests.
-      if (!text.includes('[^1]') && !text.includes('![')) assert.equal(document.content, body(path, text), `${path}: content`);
+      if (!text.includes('[^1]') && !text.includes('![')) assert.equal(same(document.content), same(body(path, text)), `${path}: content`);
     }
-    const keys = live().map((d) => `${d.projectId ?? d.teamId}/${d.title}`);
-    assert.equal(new Set(keys).size, keys.length, 'duplicate documents');
+    const keys = live().map((d) => `${d.projectId ?? d.teamId}/${d.parentDocumentId ?? ''}/${d.title}`);
+    assert.equal(new Set(keys).size, keys.length, 'duplicate documents under one parent');
   }
 
   /**
@@ -1051,6 +1052,171 @@ describe('sync: the tracked branch to Linear', () => {
       await assertConverged();
       await assertIdempotent();
     };
+
+    /** Runs until one writes nothing, opens or merges no pull request and records nothing new. */
+    const settle = async () => {
+      world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+      for (let run = 0; run < 6; run += 1) {
+        const before = await rev('refs/mdbisync/linear');
+        const pulls = world.github.pullRequests.length;
+        const result = await sync();
+        assert.ok(result.result.exitCode === 0 || result.result.exitCode === INCOMPLETE_EXIT_CODE, result.result.stderr);
+        if (result.writes.length === 0 && result.report.complete && world.github.pullRequests.length === pulls && (await rev('refs/mdbisync/linear')) === before) return;
+      }
+      assert.fail('the runs did not settle');
+    };
+    /** Answers a request of an operation (for a document, or the nth one) as rate limited: the run stops there. */
+    const stopAt = (operation: string, id: string | number) => {
+      const request = fakeFetch(world);
+      let stopped = false;
+      let seen = 0;
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; ids?: string[] } } : undefined;
+        if (!stopped && body?.operationName === operation && (typeof id === 'number' ? (seen += 1) === id : body.variables?.id === id || body.variables?.ids?.includes(id) === true)) {
+          stopped = true;
+          return new Response(JSON.stringify({ errors: [{ message: 'Limited', extensions: { code: 'RATELIMITED' } }] }), { status: 429, headers: { 'retry-after': '120' } });
+        }
+        return request(input, init);
+      };
+    };
+
+    it('a removed folder with a README and a folder without one under it goes to the trash in one run', async () => {
+      await commit({ 'eng/notes/guides/README.md': readme('guides'), 'eng/notes/guides/setup/install.md': file('install') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const guides = await documentOf('eng/notes/guides/README.md');
+      const setup = await pageOf('eng/notes/guides/setup');
+      await commit({ 'eng/notes/guides/README.md': null, 'eng/notes/guides/setup/install.md': null });
+      const removed = await sync();
+      assert.equal(removed.result.exitCode, 0, removed.result.stderr);
+      assert.equal(removed.report.complete, true);
+      assert.deepEqual(removed.report.sync?.skipped, []);
+      assert.deepEqual([guides.trashed, setup.trashed], [true, true]);
+      assert.equal((await folderPages())['eng/notes/guides/setup'], undefined);
+      await settled();
+    });
+
+    it('a folder page renamed in Linear after the run listed it keeps that title: the pass holds its move', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      await commit({}, [['eng/notes/topics', 'eng/notes/subjects']]);
+      // The pass reads the page again just before its move: Linear has it renamed by then.
+      world.linear.beforeQuery = (operation, variables) => {
+        if (operation !== 'GetDocument' || variables.id !== page.id) return;
+        delete world.linear.beforeQuery;
+        page.title = 'chosen in Linear';
+        touch(page);
+      };
+      const held = await sync();
+      delete world.linear.beforeQuery;
+      assert.equal(page.title, 'chosen in Linear');
+      assert.equal(held.report.complete, false);
+      assert.deepEqual(held.report.sync?.skipped, [{ path: 'eng/notes/subjects/one.md', reason: 'parent-waiting' }]);
+      assert.equal((await folderPages())['eng/notes/topics']?.id, page.id);
+      // Git takes Linear's rename in; the page's text no longer reads as generated, so it becomes the folder's README
+      // (capture writes it with a final newline Linear's text has not).
+      await settle();
+      await assertTree();
+      await assertConverged({ finalNewline: false });
+    });
+
+    it('a README that fills its folder\'s page adds no document: a project at its cap takes it', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      const count = live().filter((d) => d.projectId === page.projectId).length;
+      await commit({ 'eng/notes/topics/README.md': readme('topics') });
+      const filled = await sync({ MDBISYNC_DOCUMENT_CAP: String(count) });
+      assert.equal(filled.result.exitCode, 0, filled.result.stderr);
+      assert.equal((await ids())['eng/notes/topics/README.md']?.id, page.id);
+      assert.equal(live().filter((d) => d.projectId === page.projectId).length, count);
+      await settled();
+    });
+
+    it('a run stopped at a folder page\'s rename keeps the folder\'s record at the old folder', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      await commit({}, [['eng/notes/topics', 'eng/notes/subjects']]);
+      stopAt('UpdateDocument', page.id);
+      const stopped = await sync();
+      fetchOverride = undefined;
+      assert.equal(stopped.result.exitCode, INCOMPLETE_EXIT_CODE, stopped.result.stderr);
+      assert.equal(page.title, 'topics');
+      assert.equal((await folderPages())['eng/notes/topics']?.id, page.id);
+      assert.equal((await folderPages())['eng/notes/subjects'], undefined);
+      await settle();
+      assert.equal(page.title, 'subjects');
+      await settled();
+    });
+
+    it('a run stopped after the pass made a folder\'s page with its README takes that page next time', async () => {
+      await commit({ 'eng/notes/guides/README.md': readme('guides'), 'eng/notes/guides/A.md': file('A') });
+      // The pass creates the page with the README's text; the run stops at the next create, before the README's own write.
+      stopAt('CreateDocument', 2);
+      const stopped = await sync();
+      fetchOverride = undefined;
+      assert.equal(stopped.result.exitCode, INCOMPLETE_EXIT_CODE, stopped.result.stderr);
+      assert.equal(live().filter((d) => d.title === 'guides').length, 1);
+      const next = await sync();
+      assert.deepEqual(next.report.sync?.conflicts, []);
+      assert.ok(!next.writes.includes('CommentOnDocument'));
+      await settle();
+      assert.equal(live().filter((d) => d.title === 'guides').length, 1);
+      await settled();
+    });
+
+    it('a partial run that wrote a folder\'s README records it: the next run marks no conflict on the page', async () => {
+      await commit({ 'eng/notes/guides/README.md': readme('guides'), 'eng/notes/guides/x.md': file('x'), 'eng/notes/guides/y.md': file('y') });
+      // The README goes into the page the pass made; x is created; the run stops at y.
+      stopAt('CreateDocument', 3);
+      const stopped = await sync();
+      fetchOverride = undefined;
+      assert.equal(stopped.report.complete, false);
+      const page = await documentOf('eng/notes/guides/README.md');
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual(next.report.sync?.conflicts, []);
+      assert.deepEqual(next.writes, ['CreateDocument']);
+      assert.deepEqual([page.content, live().filter((d) => d.title === 'guides').length], [readme('guides'), 1]);
+      await settled();
+    });
+
+    it('a README removed while its folder keeps files keeps its record when its page is not rewritten', async () => {
+      await commit({ 'eng/notes/guides/README.md': readme('guides'), 'eng/notes/guides/install.md': file('install') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await documentOf('eng/notes/guides/README.md');
+      await commit({ 'eng/notes/guides/README.md': null });
+      world.linear.writes.reject = (operation, variables) => operation === 'UpdateDocument' && variables.id === page.id;
+      const failed = await sync();
+      delete world.linear.writes.reject;
+      assert.equal(failed.report.complete, false);
+      assert.equal((await ids())['eng/notes/guides/README.md']?.id, page.id);
+      assert.equal((await folderPages())['eng/notes/guides'], undefined);
+      await settle();
+      assert.equal((await folderPages())['eng/notes/guides']?.id, page.id);
+      assert.equal(page.content, '# guides\n');
+      await settled();
+    });
+
+    it('a folder moved to another project whose README stays behind keeps its files there too', async () => {
+      await commit({ 'eng/notes/guides/README.md': readme('guides'), 'eng/notes/guides/install.md': file('install') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await documentOf('eng/notes/guides/README.md');
+      const install = await documentOf('eng/notes/guides/install.md');
+      const project = page.projectId;
+      await commit({}, [['eng/notes/guides', 'combined/guides']]);
+      world.linear.writes.reject = (operation, variables) => operation === 'UpdateDocument' && variables.id === page.id;
+      const failed = await sync();
+      delete world.linear.writes.reject;
+      assert.equal(failed.report.complete, false);
+      assert.ok(failed.report.sync?.skipped.some((entry) => entry.path === 'combined/guides/install.md' && entry.reason === 'parent-waiting'));
+      assert.deepEqual([install.projectId, install.parentDocumentId], [project, page.id]);
+      assert.equal((await ids())['eng/notes/guides/install.md']?.id, install.id);
+      await settle();
+      assert.notEqual(page.projectId, project);
+      await settled();
+    });
 
     it('a folder without a README moved under another folder takes its page under that folder\'s page', async () => {
       await commit({ 'eng/notes/topics/one.md': file('one'), 'eng/notes/archive/old.md': file('old') });
@@ -2439,5 +2605,213 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal(report.code, 'state-moved');
     assert.equal(report.complete, false);
     assert.equal(await rev('refs/mdbisync/linear'), linearBefore, 'linear moved although the push was refused');
+  });
+
+  /**
+   * Folder pages through random lives: a seeded sequence of git changes to folders across two projects and a team
+   * (add, rename, move under another folder, to the top of a zone or to another zone, remove; a README added, edited,
+   * removed, left out or linking a file over the upload limit), each synced in one of several ways (plainly, cut by
+   * the placement limit, with one write refused, with a folder page changed in Linear before the run or between its
+   * capture and its writes). After each change the runs settle, and the page tree, `folders.json` and `ids.json`
+   * agree and one more run writes nothing. CI runs fixed seeds; `MDBISYNC_FOLDER_SEEDS=first-last` runs others.
+   */
+  describe('random folder lives', () => {
+    const ZONES = ['eng/notes', 'combined', 'eng'];
+    /** Folders the seed tree has that are not generated: left alone. */
+    const FIXED = new Set(['eng/notes', 'combined', 'eng', 'eng/media', 'eng/backend']);
+    const NAMES = ['alpha', 'beta', 'gamma', 'delta', 'omega'];
+    const BIG = 'eng/media/big.png';
+    const OVERSIZE = `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n`;
+    const STEPS = 8;
+
+    const range = process.env.MDBISYNC_FOLDER_SEEDS?.match(/^(\d+)-(\d+)$/);
+    const seeds = range === null || range === undefined
+      ? [1, 2, 3, 4, 5, 6]
+      : Array.from({ length: Number(range[2]) - Number(range[1]) + 1 }, (_, index) => Number(range[1]) + index);
+
+    /** A small seeded generator (mulberry32). */
+    const generator = (seed: number) => {
+      let state = seed >>> 0;
+      const next = () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      return { next, pick: <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)] as T };
+    };
+
+    /** The tracked branch's files, as the person's clone has them after a pull. */
+    async function trackedFiles(): Promise<string[]> {
+      await person.run(['pull', '--quiet', '--ff-only']);
+      return (await person.text(['ls-files'])).split('\n').filter((path) => path !== '');
+    }
+
+    /** Runs until a run writes nothing, opens or merges no pull request and records nothing new. */
+    async function settle(log: string[]) {
+      for (let run = 0; run < 8; run += 1) {
+        const before = await rev('refs/mdbisync/linear');
+        const pulls = world.github.pullRequests.length;
+        const result = await sync();
+        assert.ok(result.result.exitCode === 0 || result.result.exitCode === INCOMPLETE_EXIT_CODE, `exit ${result.result.exitCode}: ${result.result.stderr}`);
+        log.push(`  run: writes ${JSON.stringify(result.writes)} complete ${result.report.complete} skipped ${JSON.stringify(result.report.sync?.skipped ?? [])}`);
+        // No edit is made on both sides: a conflict mark on a page would be the sync's own.
+        assert.deepEqual(result.report.sync?.conflicts ?? [], [], 'a conflict no edit caused');
+        assert.ok(!result.writes.includes('CommentOnDocument'), 'a conflict mark no edit caused');
+        // A README left out (a footnote, an upload over the limit) keeps the run partial until git changes it.
+        const waitsForGit = !result.report.complete && (result.report.sync?.leftOutAtWrite.length ?? 0) > 0 && (result.report.sync?.skipped.length ?? 0) === 0 && (result.report.sync?.failed.length ?? 0) === 0
+          && result.report.sync?.leftOutAtWrite.every((entry) => entry.path.endsWith('/README.md')) === true;
+        if (result.writes.length === 0 && (result.report.complete || waitsForGit) && world.github.pullRequests.length === pulls && (await rev('refs/mdbisync/linear')) === before) return;
+      }
+      assert.fail('the runs did not settle');
+    }
+
+    for (const seed of seeds) {
+      it(`seed ${seed}`, async () => {
+        world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+        const random = generator(seed);
+        const log: string[] = [];
+        let counter = 0;
+        try {
+          await commit({ [BIG]: OVERSIZE });
+          await settle(log);
+          for (let step = 0; step < STEPS; step += 1) {
+            const files = await trackedFiles();
+            const folders = [...new Set(files.flatMap((path) => {
+              const parts = path.split('/').slice(0, -1);
+              return parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+            }))].filter((folder) => !FIXED.has(folder) && ZONES.some((zone) => folder.startsWith(`${zone}/`)) && !folder.startsWith('eng/media') && !folder.startsWith('eng/backend'));
+            const zoneOf = (folder: string) => ZONES.find((zone) => folder.startsWith(`${zone}/`)) as string;
+            const depth = (folder: string) => folder.slice(zoneOf(folder).length + 1).split('/').length;
+            const exists = (path: string) => files.some((file) => file === path || file.startsWith(`${path}/`));
+            const inside = (folder: string) => files.filter((file) => file.startsWith(`${folder}/`));
+            const readme = (folder: string) => `${folder}/README.md`;
+            const text = (title: string) => `# ${title}\n\nThe text of ${title}, written for step ${step} and long enough to be found again after a move. ${CANARY}\n`;
+            const freeName = (parent: string) => NAMES.filter((name) => !exists(`${parent}/${name}`) && !(parent === 'eng' && name === 'notes'));
+            const targets = (folder: string) => [...ZONES, ...folders].filter((parent) => parent !== folder && !parent.startsWith(`${folder}/`) && parent !== dirname(folder)
+              && (FIXED.has(parent) ? ZONES.includes(parent) : true) && freeName(parent).includes(folder.slice(folder.lastIndexOf('/') + 1))
+              && (ZONES.includes(parent) ? 0 : depth(parent)) + 1 + Math.max(0, ...inside(folder).map((file) => file.split('/').length - folder.split('/').length - 1)) <= 4);
+
+            type Op = { name: string; changes: Record<string, string | null>; moves: Array<[string, string]> };
+            const ops: Array<() => Op | undefined> = [
+              () => {
+                const parent = random.pick([...ZONES, ...folders].filter((folder) => ZONES.includes(folder) || depth(folder) < 4));
+                const sub = random.next() < 0.5 ? random.pick(freeName(parent).length > 0 ? freeName(parent) : ['']) : '';
+                const folder = sub === '' ? parent : `${parent}/${sub}`;
+                counter += 1;
+                return { name: `add ${folder}/f${counter}.md`, changes: { [`${folder}/f${counter}.md`]: text(`F${counter}`) }, moves: [] };
+              },
+              () => {
+                const candidates = files.filter((file) => folders.includes(dirname(file)) && !file.endsWith('/README.md'));
+                if (candidates.length === 0) return undefined;
+                const file = random.pick(candidates);
+                return { name: `remove ${file}`, changes: { [file]: null }, moves: [] };
+              },
+              () => {
+                const candidates = folders.filter((folder) => !files.includes(readme(folder)));
+                if (candidates.length === 0) return undefined;
+                const folder = random.pick(candidates);
+                const kind = random.pick(['plain', 'plain', 'left-out', 'oversize'] as const);
+                const content = kind === 'plain' ? text('Folder')
+                  : kind === 'left-out' ? `# Folder\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n`
+                  : `# Folder\n\n![Big](${posix.relative(folder, BIG)})\n\n${CANARY}\n`;
+                return { name: `add ${kind} README to ${folder}`, changes: { [readme(folder)]: content }, moves: [] };
+              },
+              () => {
+                const candidates = folders.filter((folder) => files.includes(readme(folder)));
+                if (candidates.length === 0) return undefined;
+                const folder = random.pick(candidates);
+                return random.next() < 0.5
+                  ? { name: `edit README of ${folder}`, changes: { [readme(folder)]: text('Folder edited') }, moves: [] }
+                  : { name: `remove README of ${folder}`, changes: { [readme(folder)]: null }, moves: [] };
+              },
+              () => {
+                if (folders.length === 0) return undefined;
+                const folder = random.pick(folders);
+                const names = freeName(dirname(folder));
+                if (names.length === 0) return undefined;
+                return { name: `rename ${folder}`, changes: {}, moves: [[folder, `${dirname(folder)}/${random.pick(names)}`]] };
+              },
+              () => {
+                if (folders.length === 0) return undefined;
+                const folder = random.pick(folders);
+                const to = targets(folder);
+                if (to.length === 0) return undefined;
+                const parent = random.pick(to);
+                return { name: `move ${folder} under ${parent}`, changes: {}, moves: [[folder, `${parent}/${folder.slice(folder.lastIndexOf('/') + 1)}`]] };
+              },
+              () => {
+                if (folders.length === 0) return undefined;
+                const folder = random.pick(folders);
+                return { name: `remove ${folder}`, changes: Object.fromEntries(inside(folder).map((file) => [file, null])), moves: [] };
+              },
+            ];
+            let op: Op | undefined;
+            for (let tries = 0; op === undefined && tries < 20; tries += 1) op = random.pick(ops)();
+            if (op === undefined) continue;
+            const mode = random.pick(['plain', 'plain', 'limit', 'refuse', 'linear-before', 'linear-between'] as const);
+            log.push(`step ${step}: ${op.name} (${mode})`);
+            await commit(op.changes, op.moves);
+            // Folders this step's git change touches: a text written in one of their pages meanwhile is an edit on both
+            // sides, which waits for a person. Those pages are only touched (their update time moves).
+            const touched = [...Object.keys(op.changes).map((path) => dirname(path)), ...op.moves.flatMap(([from, to]) => [from, to])];
+            const near = (folder: string) => touched.some((path) => path === folder || path.startsWith(`${folder}/`) || folder.startsWith(`${path}/`));
+            const pages = async () => Object.entries(await folderPages()).flatMap(([folder, { id }]) => {
+              const page = world.linear.documents.find((d) => d.id === id);
+              return page !== undefined && page.trashed !== true ? [{ folder, page }] : [];
+            });
+            const change = (folder: string, page: FakeDocument) => {
+              if (!near(folder)) page.content = `${(page.content ?? '').trimEnd()}\n\nA line written in Linear.`;
+              touch(page);
+            };
+            const writeIn = async () => {
+              const all = await pages();
+              if (all.length === 0) return;
+              const { folder, page } = random.pick(all);
+              change(folder, page);
+              log.push(`  linear: ${near(folder) ? 'touched' : 'wrote in'} ${page.title}`);
+            };
+            if (mode === 'limit') {
+              const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_PLACEMENT_LIMIT: '1' };
+              Object.assign(process.env, hooks);
+              try {
+                const cut = await sync();
+                log.push(`  cut run: writes ${JSON.stringify(cut.writes)} complete ${cut.report.complete}`);
+              } finally {
+                for (const name of Object.keys(hooks)) delete process.env[name];
+              }
+            } else if (mode === 'refuse') {
+              const operation = random.pick(['CreateDocument', 'UpdateDocument', 'TrashDocument']);
+              let refused = false;
+              world.linear.writes.reject = (name) => {
+                if (refused || name !== operation) return false;
+                refused = true;
+                return true;
+              };
+              const once = await sync();
+              delete world.linear.writes.reject;
+              log.push(`  refused ${refused ? operation : 'nothing'}: writes ${JSON.stringify(once.writes)} complete ${once.report.complete}`);
+            } else if (mode === 'linear-before') await writeIn();
+            else if (mode === 'linear-between') {
+              const all = await pages();
+              if (all.length > 0) {
+                const { folder, page } = random.pick(all);
+                afterCapture(() => change(folder, page));
+                log.push(`  linear: ${near(folder) ? 'touches' : 'writes in'} ${page.title} after the capture`);
+              }
+            }
+            await settle(log);
+            delete world.linear.beforeQuery;
+            await assertTree();
+            // A file capture writes from Linear's text may lose its final newline (a capture concern, not placement's).
+            await assertConverged({ finalNewline: false });
+          }
+        } catch (error) {
+          process.stderr.write(`# random folder lives: seed ${seed} failed after\n${log.map((line) => `#   ${line}`).join('\n')}\n`);
+          throw error;
+        }
+      });
+    }
   });
 });

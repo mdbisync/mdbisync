@@ -416,6 +416,10 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       // And only where the sync would put this document itself: its title's own spelling, with no alias of a taken path.
       if (own !== undefined && !occupied.has(own) && !allocated.has(own) && !invalidZone(doc, own)
         && (untitled ? keptPath(folder, occupied, own, invalid) : documentPath(folder, doc.title, doc.id, occupied, own, invalid)) === own) return own;
+      // A folder's README the writer made the folder's page with, before any page under it: the page reads as a file
+      // beside the folder until then, and its reserved README path is where it belongs.
+      if (own !== undefined && own.endsWith(`/${ANNOTATION_FILE}`) && !occupied.has(own) && !allocated.has(own) && !invalidZone(doc, own) && !untitled
+        && documentPath(folder, doc.title, doc.id, occupied, undefined, invalid) === `${posix.dirname(own)}.md`) return own;
       const available = new Set(occupied);
       if (old !== undefined && (!allocated.has(old.path) || allocated.get(old.path) === doc.id)) available.delete(old.path);
       // A parent folder's `README.md` is its parent's text, also while the parent has none: a page named `README` gets
