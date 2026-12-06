@@ -66,8 +66,8 @@ import {
 } from '../state/index.ts';
 import { type Checkpoint, checkpoint as testCheckpoint, testStopAfterDocuments } from '../test-hooks.ts';
 import { nameFixingHooks } from './fix-hooks.ts';
-import { type CreateChange, type Decided, type DocumentChange, type KeepChange, type SideFile, type TrashChange, alreadyMerged, changePath, mergedInitialRecord, filesOf, knownIdLookup, lastSynchronized, tipLeftOut, mergeLocally } from './merge.ts';
-import { addRecordedPlainFiles, signRepair, signedRepair, signedRepairs } from './pull-repairs.ts';
+import { type CreateChange, type Decided, type DocumentChange, type KeepChange, type SideFile, type TrashChange, alreadyMerged, changePath, mergedInitialRecord, filesOf, knownIdLookup, lastSynchronized, renamesBetween, tipLeftOut, mergeLocally } from './merge.ts';
+import { addRecordedPlainFiles, provenanceKnownTrailers, provenanceUnknownPathTrailer, readProvenanceHolds, signRepair, signedRepair, signedRepairs } from './pull-repairs.ts';
 import { clearRelease, dropUnverifiedReleases } from './release-provenance.ts';
 import { type ConflictNotices, noConflictNotices, reconcileDocumentMark, releasedHold } from './marks.ts';
 import { stableId } from './stable-id.ts';
@@ -246,6 +246,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const signedIds = signedRepairs(ids, context.pushedKey);
   const frozen = suspendedPaths(ids);
   const plainFiles = new Map([...ids].map(([path, entry]) => [path, new Set(entry.plainFiles ?? [])]));
+  const holds = await readProvenanceHolds(git, linearTip, context.pushedKey);
   const releasing = [...ids.values()].some((entry) => entry.releaseBase !== undefined);
   for (const [path, entry] of ids) if (entry.suspended !== undefined) result.skipped.push({ path, reason: 'suspended' });
   const nothingNew = (await alreadyMerged(git, linearTip, tracked)) || (await mergedInitialRecord(git, linearTip, tracked));
@@ -324,6 +325,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const creates = merge.changes.filter((change): change is CreateChange => change.kind === 'create');
   // A document to restore keeps its own id; it is never adopted by title.
   const adoptable = await adoptableDocuments(creates.filter((change) => change.restore === undefined));
+  const { held, heldIds, released } = await heldDocuments(creates);
+  // A held document's repository-file links leave it out rather than upload a file a Linear member may have linked.
+  const unknownProvenance: ReadonlySet<string> = held;
   // A document restored where it already is (in that container's trash) adds nothing: the container counts it already.
   const restoresInPlace = (change: CreateChange) => {
     if (change.restore === undefined || change.restore.recreate !== undefined) return false;
@@ -530,7 +534,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   };
   try {
     const plan = transformPlan();
-    for (const transform of transforms) await transform.prepare?.({ git, tracked: candidate, linear, plan, uploads, documentIds, plainFiles });
+    for (const transform of transforms) await transform.prepare?.({ git, tracked: candidate, linear, plan, uploads, documentIds, plainFiles, unknownProvenance });
     for (const transform of tipTransforms) await transform.prepare?.({ git, tracked: linearTip, linear: withoutUploads(linear), plan: { create: [], overwrite: [], trash: [], leftOut: [] }, uploads: tipUploads, documentIds, plainFiles });
     await findLinkedFileChanges();
 
@@ -704,6 +708,42 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   }
 
   /** Live, unmapped documents with the title of a new file in its place, from a run that created them and stopped. */
+  /**
+   * The files held for unknown plain-link provenance (see `provenanceUnknownPathTrailer`): a held path, or where git
+   * moved it; the file the ids give a held document id, or a new file with the title of a listed document of a held
+   * id in its place. With the ids each hold came from, and the held paths git moved away from.
+   */
+  async function heldDocuments(changes: readonly CreateChange[]) {
+    const held = new Set<string>();
+    const heldIds = new Map<string, Set<string>>();
+    const released = new Set<string>();
+    if (holds.paths.size === 0 && holds.ids.size === 0) return { held, heldIds, released };
+    const hold = (path: string, id?: string) => {
+      held.add(path);
+      if (id !== undefined) heldIds.set(path, (heldIds.get(path) ?? new Set()).add(id));
+    };
+    const moved = [...holds.paths].filter((path) => !merge.result.has(path));
+    const renames = moved.length === 0 ? new Map<string, string>() : await renamesBetween(git, linearTip as Oid, candidate);
+    for (const path of holds.paths) {
+      if (merge.result.has(path)) hold(path);
+      const to = renames.get(path);
+      if (to !== undefined && merge.result.has(to)) {
+        hold(to);
+        released.add(path);
+      }
+    }
+    for (const [path, entry] of ids) if (holds.ids.has(entry.id)) hold(path, entry.id);
+    for (const change of merge.changes) if (change.kind === 'keep' && change.from !== change.to && held.has(change.from)) hold(change.to, change.id);
+    for (const change of changes) {
+      const file = merge.result.get(change.path) as SideFile;
+      const title = file.title.normalize('NFC');
+      for (const document of containers.get(containerKey(context, file.place)) ?? []) {
+        if (holds.ids.has(document.id) && document.title.normalize('NFC') === title) hold(change.path, document.id);
+      }
+    }
+    return { held, heldIds, released };
+  }
+
   async function adoptableDocuments(changes: readonly CreateChange[]): Promise<Map<string, LinearDocument>> {
     const found = new Map<string, LinearDocument>();
     if (changes.length === 0) return found;
@@ -1202,9 +1242,17 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const plainTrailers = [...nextIds.values()].flatMap(entry => (entry.plainFiles ?? [])
       .filter(target => !previousPlain.get(entry.id)?.has(target))
       .map(target => `Plain-link: ${encodeURIComponent(entry.id)} ${encodeURIComponent(target)}`));
+    // A hold stays until the document is written; it follows the file where git moved it, and is kept by path.
+    const holdTrailers = [
+      ...[...released].sort(compare).flatMap((path) => held.has(path) ? [] : provenanceKnownTrailers(path)),
+      ...[...held].sort(compare).flatMap((path) => stored.has(path)
+        ? provenanceKnownTrailers(path, heldIds.get(path))
+        : holds.paths.has(path) ? [] : [provenanceUnknownPathTrailer(path)]),
+    ];
+    const recordTrailers = [...plainTrailers, ...holdTrailers];
     const message = (merged ? MERGE_RECORD_MESSAGE : PARTIAL_RECORD_MESSAGE)
-      + (plainTrailers.length === 0 ? '' : `\n\n${plainTrailers.join('\n')}`);
-    const commit = await commitTree(git, { parents, base: merge.tree, changes, message, identity, skipIfUnchanged: plainTrailers.length === 0, sign: signObservation(context.pushedKey) });
+      + (recordTrailers.length === 0 ? '' : `\n\n${recordTrailers.join('\n')}`);
+    const commit = await commitTree(git, { parents, base: merge.tree, changes, message, identity, skipIfUnchanged: recordTrailers.length === 0, sign: signObservation(context.pushedKey) });
     if (merged) {
       for (const [path, entry] of nextIds) if (entry.releaseBase !== undefined) {
         clearRelease(entry);

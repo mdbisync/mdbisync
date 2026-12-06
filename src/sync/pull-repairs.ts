@@ -1,6 +1,7 @@
 // A checked branch view is derived from an observation without changing the observation ref.
 import { createHash } from 'node:crypto';
-import { type Git, type Oid, type IdMap, type IdEntry, type CommitIdentity, type StateSnapshot, type PushedKey, listTree, buildTree, readIds, signedObservation } from '../state/index.ts';
+import { type Git, type Oid, type IdMap, type IdEntry, type CommitIdentity, type StateSnapshot, type PushedKey, listTree, buildTree, readIds, signedObservation, INITIAL_SYNC_FROM_LINEAR_RECORD } from '../state/index.ts';
+import { RECORD_MESSAGE as INITIAL_SYNC_RECORD } from '../initial-sync/confirm.ts';
 import { candidateFiles, mapFiles, type Zone } from '../mapping/index.ts';
 import { MAPPING_TREE_BYTES, MappingBlobBudget } from '../mapping/blobs.ts';
 import { codePath, isSyncedChange } from './head-check.ts';
@@ -124,6 +125,57 @@ export async function readPlainFileProvenance(git: Git, linear: Oid, options: { 
     } catch { /* A malformed trailer grants no upload permission. */ }
   }
   return result;
+}
+
+/**
+ * A hold on a document whose plain-link provenance is unknown: an initial sync left it out because it could not
+ * tell a link written in git from one a Linear member wrote. The initial sync names the document by its Linear id
+ * (`Provenance-unknown:`; records of earlier versions only so) and by its path (`Provenance-unknown-path:`). A sync
+ * moves a hold to the path git moved the file to, and releases it (`Provenance-known-path:`, `Provenance-known:`)
+ * once it has written the document, whose links then no longer needed provenance.
+ */
+export function provenanceUnknownPathTrailer(path: string): string {
+  return `Provenance-unknown-path: ${encodeURIComponent(path)}`;
+}
+
+/** The trailers that release the hold on `path`, and on the document ids it was held by. */
+export function provenanceKnownTrailers(path: string, ids: Iterable<string> = []): string[] {
+  return [`Provenance-known-path: ${encodeURIComponent(path)}`, ...[...ids].map((id) => `Provenance-known: ${encodeURIComponent(id)}`)];
+}
+
+export interface ProvenanceHolds {
+  paths: Set<string>;
+  ids: Set<string>;
+}
+
+/**
+ * The holds the `linear` record's history leaves in place: the newest trailer for a path or an id decides, back to
+ * the latest initial sync's record, which establishes provenance anew. Read as `addRecordedPlainFiles` reads the
+ * `Plain-link:` trailers.
+ */
+export async function readProvenanceHolds(git: Git, linear: Oid, key: PushedKey): Promise<ProvenanceHolds> {
+  const firstParent = await signedObservation(git, linear, key);
+  const initialRecords = new Set([INITIAL_SYNC_RECORD, INITIAL_SYNC_FROM_LINEAR_RECORD]);
+  const log = await git.text(['log', ...(firstParent ? ['--first-parent'] : []), '-z', '--format=%B', '-E',
+    '--grep=^Provenance-(unknown|known)(-path)?: ', ...[...initialRecords].map((subject) => `--grep=^${subject}$`), linear]);
+  const holds: ProvenanceHolds = { paths: new Set(), ids: new Set() };
+  const decided: ProvenanceHolds = { paths: new Set(), ids: new Set() };
+  for (const body of log.split('\0')) {
+    for (const match of body.matchAll(/^Provenance-(unknown|known)(-path)?: (\S+)$/gm)) {
+      let value: string;
+      try {
+        value = decodeURIComponent(match[3]!);
+      } catch { continue; /* A malformed trailer names no document. */ }
+      const kind = match[2] === undefined ? 'ids' : 'paths';
+      // Only the sync's own record releases a hold: from a history it did not sign, a trailer only withholds.
+      if (match[1] === 'known' && !firstParent) continue;
+      if (decided[kind].has(value)) continue;
+      decided[kind].add(value);
+      if (match[1] === 'unknown') holds[kind].add(value);
+    }
+    if (initialRecords.has(body.split('\n', 1)[0]!)) break;
+  }
+  return holds;
 }
 
 /**

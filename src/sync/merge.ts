@@ -774,7 +774,7 @@ function echoedConflicts(git: Git, linear: Oid): (base: TreeEntry, tracked: Tree
 }
 
 /** Renames git detects between two commits: old path → new path. */
-async function renamesBetween(git: Git, from: Oid, to: Oid): Promise<Map<string, string>> {
+export async function renamesBetween(git: Git, from: Oid, to: Oid): Promise<Map<string, string>> {
   const { stdout } = await git.run(['diff', '--no-ext-diff', '--no-textconv', '--find-renames', '--diff-filter=R', '--name-status', '-z', from, to]);
   const parts = stdout.toString('utf8').split('\0');
   const renames = new Map<string, string>();

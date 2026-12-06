@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { pullRequestHarness } from '../sync/pull-request-test-helpers.ts';
-import { mergeOnGitHub } from '../state/test-helpers.ts';
+import { mergeOnGitHub, signTip } from '../state/test-helpers.ts';
 import { INITIAL_SYNC_PROGRESS, NEUTRAL_IDENTITY, commitIds, readIds } from '../state/index.ts';
 import { UPLOADS_HOST } from '../setup/test-helpers.ts';
 import { CAPTURE_MESSAGE } from '../sync/capture.ts';
@@ -384,6 +384,87 @@ describe('an initial sync keeps plain-link provenance', () => {
     assert.deepEqual(fixed.report.initialSync?.leftOutAtWrite, []);
     assert.equal(h.world.linear.uploads.length, before + 1);
     assert.match((await h.documentOf(ITEM)).content!, /uploads\.linear\.app/);
+  });
+
+  /** With every state ref deleted, a confirmed initial sync leaves the document out: its provenance is unknown. */
+  async function leftOutForUnknownProvenance() {
+    await repairedLink();
+    await unrecordedLink();
+    const run = await initialSync();
+    assert.equal(run.result.exitCode, 0, run.result.stderr);
+    assert.ok(run.report.initialSync?.leftOutAtWrite.some(({ path, rule }) => path === ITEM && rule === 'link-provenance-unknown'), JSON.stringify(run.report.initialSync?.leftOutAtWrite));
+    assert.equal((await h.ids() as Record<string, unknown>)[ITEM], undefined, 'the left-out document has an ids entry');
+    assert.ok(trailerLines(await linearMessage()).includes(`Provenance-unknown-path: ${encodeURIComponent(ITEM)}`));
+  }
+
+  async function gitDelete(path: string) {
+    const base = await h.rev('refs/heads/main');
+    const next = (await h.commitFile(base, path, null)).trim();
+    await h.fixture.remote.run(['update-ref', 'refs/heads/main', next, base]);
+    h.start = next;
+  }
+
+  const linearMessage = () => h.fixture.remote.text(['log', '-1', '--format=%B', 'refs/mdbisync/linear']);
+  const trailerLines = (message: string) => message.split('\n');
+
+  /** Ordinary syncs leave `path` out for unknown provenance, and upload nothing the member linked. */
+  async function assertHeld(path: string) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const sync = await h.sync();
+      assert.equal(sync.result.exitCode, 0, sync.result.stderr);
+      assert.ok(sync.report.sync?.leftOutAtWrite.some((left) => left.path === path && left.rule === 'link-provenance-unknown'), JSON.stringify(sync.report.sync?.leftOutAtWrite));
+    }
+    assert.ok(!h.world.linear.uploads.some((upload) => upload.filename === SECRET), 'an ordinary sync uploaded the file a Linear member linked');
+    assert.equal(h.world.linear.documents.filter((document) => /A repository edit\./.test(document.content ?? '')).length, 0, 'an ordinary sync wrote the held document');
+  }
+
+  it('with every state ref deleted: later syncs hold the document left out for unknown provenance until its links need none', async () => {
+    await leftOutForUnknownProvenance();
+    await h.gitEdit(ITEM, `${await h.show(`refs/heads/main:${ITEM}`)}\nA repository edit.\n`);
+    await h.gitEdit(SECRET, 'name,value\nExample,43\n');
+    await assertHeld(ITEM);
+    // Once its links no longer need provenance (written as an image), the document is written and the hold released.
+    await h.gitEdit(ITEM, '# Item 0\n\n![Shared data](../../public.csv)\n\nA repository edit.\n');
+    const fixed = await h.sync();
+    assert.equal(fixed.result.exitCode, 0, fixed.result.stderr);
+    assert.deepEqual(fixed.report.sync?.leftOutAtWrite, []);
+    assert.ok((await h.ids() as Record<string, unknown>)[ITEM] !== undefined, 'the document did not join the sync');
+    assert.ok(!h.world.linear.uploads.some((upload) => upload.filename === SECRET));
+    const released = await h.fixture.remote.text(['log', '--format=%B', '--grep=^Provenance-known-path:', 'refs/mdbisync/linear']);
+    assert.ok(trailerLines(released).includes(`Provenance-known-path: ${encodeURIComponent(ITEM)}`), released);
+    // A new file git later writes at that path is not held: its own links upload.
+    await gitDelete(ITEM);
+    // The capture holds the unmapped document Linear kept until a person resolves it, so the runs are counted.
+    for (let attempt = 0; attempt < 2; attempt += 1) assert.equal((await h.sync()).result.exitCode, 0);
+    await h.gitEdit(ITEM, '# Item 0\n\n[Shared data](../../public.csv)\n');
+    const reused = await h.sync();
+    assert.equal(reused.result.exitCode, 0, reused.result.stderr);
+    assert.deepEqual(reused.report.sync?.leftOutAtWrite, []);
+    assert.match((await h.documentOf(ITEM)).content!, /uploads\.linear\.app/);
+  });
+
+  it('with every state ref deleted: the hold follows the left-out document where git moves it', async () => {
+    await leftOutForUnknownProvenance();
+    const MOVED = 'eng/notes/item-moved.md';
+    await gitDelete(ITEM);
+    await h.gitEdit(MOVED, `${await h.show(`refs/mdbisync/linear:${ITEM}`)}\nA repository edit.\n`);
+    await assertHeld(MOVED);
+    assert.ok(trailerLines(await h.fixture.remote.text(['log', '--format=%B', 'refs/mdbisync/linear'])).includes(`Provenance-unknown-path: ${encodeURIComponent(MOVED)}`));
+  });
+
+  it('with every state ref deleted: a record that names the left-out document only by its id still holds it', async () => {
+    await leftOutForUnknownProvenance();
+    // An earlier version's record: the document's id only.
+    const git = h.fixture.remote;
+    const tip = await git.revParse('refs/mdbisync/linear');
+    const [tree, ...parents] = (await git.text(['show', '-s', '--format=%T %P', tip])).trim().split(' ');
+    const message = (await linearMessage()).split('\n').filter((line) => !line.startsWith('Provenance-unknown-path:') && !line.startsWith('Sync-signature:')).join('\n').trimEnd();
+    assert.match(message, /^Provenance-unknown: /m);
+    const legacy = await git.text(['commit-tree', '--no-gpg-sign', tree!, ...parents.flatMap((parent) => ['-p', parent]), '-m', message]);
+    await git.run(['update-ref', 'refs/mdbisync/linear', legacy.trim(), tip]);
+    await signTip(git);
+    await h.gitEdit(ITEM, `${await h.show(`refs/heads/main:${ITEM}`)}\nA repository edit.\n`);
+    await assertHeld(ITEM);
   });
 
   it('with every state ref deleted, stopped after creating a document from git and resumed: the created document stays known', async () => {

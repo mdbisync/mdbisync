@@ -70,6 +70,7 @@ import { type CreateEntry, type InitialSyncPlan, type OverwriteEntry, placeId, p
 import { type Place } from '../mapping/index.ts';
 import { readPlanSources, unchangedSince } from './run.ts';
 import { provenanceUnknownTrailer, readPlainLinkProvenance } from './provenance.ts';
+import { provenanceUnknownPathTrailer } from '../sync/pull-repairs.ts';
 import { LINK_PROVENANCE_UNKNOWN } from './uploads.ts';
 import { type BodyTransform, LeaveOutError, restoreBody, restoreWrittenBody, sameLinkDestinations, transformBody } from './transform.ts';
 import { MarkdownLimitError, parse } from '../format/markdown.ts';
@@ -692,10 +693,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     }
     const tracked = fetched.tracked;
     // The record carries the plain links' provenance too, so a sync that rebuilds lost ids keeps it.
-    // A document left out for unknown provenance stays unknown: a later recovery leaves it out again.
+    // A document left out for unknown provenance stays unknown: a later recovery (by its id) and a later sync, which
+    // has no ids entry for it (by its path), leave it out again.
     const unproven = result.leftOutAtWrite.flatMap(({ path, rule }) => {
       const id = documentIds.get(path);
-      return rule === LINK_PROVENANCE_UNKNOWN && id !== undefined ? [provenanceUnknownTrailer(id)] : [];
+      return rule === LINK_PROVENANCE_UNKNOWN && id !== undefined ? [provenanceUnknownTrailer(id), provenanceUnknownPathTrailer(path)] : [];
     });
     const plainTrailers = [
       ...[...finalIds.values()].flatMap((entry) => (entry.plainFiles ?? []).map((target) => `Plain-link: ${encodeURIComponent(entry.id)} ${encodeURIComponent(target)}`)),
