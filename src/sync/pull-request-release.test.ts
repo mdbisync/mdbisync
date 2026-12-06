@@ -133,9 +133,8 @@ describe('sync: pull request release', () => {
       }
       const run = await sync();
       if (forge !== 'trailer') {
-        // The episodes were signed for the head of the sync's own record: with that record gone, they are not the
-        // sync's, and the lane waits for a person to rebuild it.
-        assert.equal(run.report.pullRequest?.suspended?.code, 'suspended-episode-unverified', run.result.stderr);
+        // Without the sync's own record, no head of the branch is one it knows: the lane waits for a person.
+        assert.equal(run.report.pullRequest?.suspended?.code, 'suspended-bases-unknown', run.result.stderr);
         assert.doesNotMatch(await show(`${SUSPENDED}:${path}`), /A later Linear edit/);
         await remote.run(['update-ref', '-d', SUSPENDED, head]);
         await sync();
@@ -197,8 +196,9 @@ describe('sync: pull request release', () => {
     await remote.run(['update-ref', 'refs/mdbisync/ids', next, idsTip]);
     const lane = await rev(SUSPENDED);
     const held = await sync();
-    // The episodes were signed for the head the sync's own record named: they are no longer the lane's.
-    assert.equal(held.report.pullRequest?.suspended?.code, 'suspended-episode-unverified', held.result.stderr);
+    // A record signed for another head leaves the episodes, signed for the lane's own, not the lane's; without a record,
+    // the branch's head is what is unknown.
+    assert.equal(held.report.pullRequest?.suspended?.code, named === 'bases record' ? 'suspended-episode-unverified' : 'suspended-bases-unknown', held.result.stderr);
     assert.equal(await rev(SUSPENDED), lane);
     // With the branch deleted, the record names no merged head either: the lane is built again.
     await remote.run(['update-ref', '-d', SUSPENDED, lane]);
@@ -248,12 +248,17 @@ describe('sync: pull request release', () => {
     await editInLinear(path, '# Plan\n\nA later Linear edit.\n');
     const lane = await rev(SUSPENDED);
     const held = await sync();
-    assert.equal(held.report.pullRequest?.suspended?.code, 'suspended-episode-unverified', held.result.stderr);
-    assert.deepEqual(held.report.pullRequest?.suspended?.episodes, [path]);
-    assert.equal(pullRequestFailure(held.report.pullRequest)?.code, 'suspended-episode-unverified');
     assert.equal(held.result.exitCode, 3);
-    assert.match(held.result.stderr, /suspended-episode-unverified.*eng\/notes\/plan\.md.*delete the suspended branch/);
-    assert.match(held.summary, /Setup error: `eng\/notes\/plan\.md`\. The sync did not sign the suspended state/);
+    if (earlier === 'episodes') {
+      assert.equal(held.report.pullRequest?.suspended?.code, 'suspended-episode-unverified', held.result.stderr);
+      assert.deepEqual(held.report.pullRequest?.suspended?.episodes, [path]);
+      assert.equal(pullRequestFailure(held.report.pullRequest)?.code, 'suspended-episode-unverified');
+      assert.match(held.result.stderr, /suspended-episode-unverified.*eng\/notes\/plan\.md.*delete the suspended branch/);
+      assert.match(held.summary, /Setup error: `eng\/notes\/plan\.md`\. The sync did not sign the suspended state/);
+    } else {
+      // State older still has no signed bases record either: the branch's head is what the sync does not know.
+      assert.equal(held.report.pullRequest?.suspended?.code, 'suspended-bases-unknown', held.result.stderr);
+    }
     assert.equal(await rev(SUSPENDED), lane);
     assert.match((await documentOf(path)).content ?? '', /A later Linear edit/);
     assert.deepEqual((await ids() as Record<string, { suspended?: { mac?: string } }>)[path]?.suspended?.mac, undefined);

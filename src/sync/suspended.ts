@@ -114,9 +114,8 @@ export class LaneBasesUnknown extends LaneConflict {}
 export class LaneEpisodesUnverified extends LaneConflict {}
 
 /**
- * The episodes of the ids this run read that the sync signed, and those it starts in this run: its lane push signs
- * these again, and no other. An episode the sync cannot vouch for (someone else's, one an earlier version wrote, or
- * one signed under another secret) stays as it is, unsigned, so it can still be told from the sync's own.
+ * The episodes of the ids this run read that the sync signed, those it starts in this run, and those it takes over
+ * when it builds a deleted lane again: its lane push signs these, and no other (see `trustSignedEpisodes`).
  */
 const ownEpisodes = new WeakSet<SuspensionEpisode>();
 
@@ -145,14 +144,26 @@ export async function signedEpisodes(context: RunContext, config: StateConfig, i
 /**
  * Notes the episodes the sync signed as its own. An episode the sync did not sign (someone else's, one an earlier
  * version wrote, one signed under another secret, or an older copy) stops the lane while the suspended branch exists:
- * its paths stay held, and nothing of it is dropped or used. Once a person deletes the branch, the run takes every
- * episode as its own: it builds the lane again from the tracked branch and Linear, and signs them with its push.
+ * the paths it lists stay held, and nothing else of it is used. Without a signed bases record no episode can be the
+ * sync's: the branch's head is then what is unknown (`suspended-bases-unknown`).
+ *
+ * Once a person deletes the branch, the run takes every episode over: it builds the lane again from the tracked branch
+ * and Linear, and signs them with its push. Of an episode it did not sign, it keeps the paths it holds and the record
+ * of the last push (whose own signature is checked where it is used), and starts the rest afresh: a new notice, no
+ * check names and no edit marks, which described a branch that is gone. No field the sync cannot vouch for is signed.
  */
 async function trustSignedEpisodes(context: RunContext, options: LaneOptions, ids: IdMap): Promise<void> {
   const signed = await signedEpisodes(context, options.config, options.state.ids, ids);
   const unsigned = [...ids].filter(([, entry]) => entry.suspended !== undefined && !signed.has(entry.suspended));
   if (unsigned.length > 0 && (context.fetched.suspended ?? null) !== null) {
+    if (context.pushedKey.verifiedLaneBases(laneRef(options), await readLaneBases(context.git, options.state.ids)) === undefined) {
+      throw new LaneBasesUnknown('The suspended branch has no bases the sync recorded for its head');
+    }
     throw new LaneEpisodesUnverified('The sync did not sign the suspended state of these documents', unsigned.map(([path]) => path).sort());
+  }
+  for (const [, entry] of unsigned) {
+    const { paths, head, pushed, pushedMac } = entry.suspended!;
+    entry.suspended = { noticeId: randomUUID(), ...(head === undefined ? {} : { head }), ...(pushed === undefined ? {} : { pushed }), ...(pushedMac === undefined ? {} : { pushedMac }), paths: [...paths], checks: [] };
   }
   for (const entry of ids.values()) if (entry.suspended !== undefined) ownEpisodes.add(entry.suspended);
 }
@@ -403,7 +414,6 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
   const linear = options.state.linear;
   if (linear === null) return undefined;
   const ids = await readIds(git, options.state.ids);
-  await trustSignedEpisodes(context, options, ids);
   // The lane writes these ids back: a release the sync cannot vouch for is not carried along.
   await dropUnverifiedReleases(git, ids, context.pushedKey, context.fetched.tracked);
   const paths = suspendedPaths(ids);
@@ -423,6 +433,8 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
       return { ...pending, code: 'github-failed', ...(error.status === undefined ? {} : { status: error.status }), ...(error.rateLimited ? { rateLimited: true as const } : {}) };
     }
   }
+  // After a deferred close: the normal lane keeps the set-aside head until it is done, whatever the episodes hold.
+  await trustSignedEpisodes(context, options, ids);
   const tracked = context.fetched.tracked;
   const previous = context.fetched.suspended ?? null;
   // A batch containing only CI/non-document files still has a lane to finish.

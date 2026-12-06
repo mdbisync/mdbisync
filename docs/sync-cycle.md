@@ -478,8 +478,9 @@ The sync also signs the record of each suspended document. When a record
 is not one the sync signed for the branch's current head (a version before
 1.1.0 wrote it, someone edited the sync's state, or `linear-client-secret`
 changed), the run reports the setup error `suspended-episode-unverified`
-naming those documents. They stay suspended: the tracked branch does not
-overwrite their Linear text, and nothing else of that record is used.
+naming those documents. They stay suspended, with every path the record
+lists: the tracked branch does not overwrite their Linear text, and
+nothing else of the record is used.
 Delete the suspended branch; the next run builds it again and signs it
 ([`suspended-episode-unverified`](troubleshooting.md#the-sync-pull-request)).
 

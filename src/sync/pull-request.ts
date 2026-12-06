@@ -197,7 +197,7 @@ export interface PullRequestFailure {
   message: string;
 }
 
-const EPISODE_UNVERIFIED_ADVICE = "The sync did not sign the suspended state of these documents: it was written by a version before the sync signed it, by someone else, or under another `linear-client-secret`. They stay suspended, and nothing of that state is used. Delete the suspended branch; the next run builds it again from the tracked branch and Linear, and signs it.";
+const EPISODE_UNVERIFIED_ADVICE = "The sync did not sign the suspended state of these documents: it was written by a version before the sync signed it, by someone else, or under another `linear-client-secret`. They stay suspended, with every path that state lists, and nothing else of it is used. Delete the suspended branch; the next run builds it again from the tracked branch and Linear, and signs it.";
 const BASES_UNKNOWN_ADVICE = "The suspended branch's head is not one the sync recorded its merge bases for: someone reset or replaced the branch, the state was written by a version before the sync signed its pushes, or `linear-client-secret` changed. Its documents stay suspended. Delete the suspended branch; the next run builds it again from the tracked branch and Linear.";
 
 export function pullRequestFailure(result: PullRequestResult | undefined): PullRequestFailure | null {
@@ -558,7 +558,7 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
     if (error instanceof LaneMoved) return { ...result, code: 'state-moved' };
     // A failed batch cannot join a lane whose bases the sync does not know: the normal pull request keeps it.
     if (error instanceof LaneBasesUnknown) return { ...result, code: 'suspended-bases-unknown' };
-    if (error instanceof LaneEpisodesUnverified) return { ...result, code: 'suspended-episode-unverified' };
+    if (error instanceof LaneEpisodesUnverified) return { ...result, code: 'suspended-episode-unverified', suspended: { ...(result.suspended ?? { paths: [], checks: [] }), code: 'suspended-episode-unverified', episodes: error.paths } };
     if (error instanceof LaneConflict) return { ...result, code: 'conflict' };
     if (error instanceof PullRequestError) return { ...result, code: 'github-failed', ...(error.status === undefined ? {} : { status: error.status }), ...(error.rateLimited ? { rateLimited: true as const } : {}) };
     throw error;

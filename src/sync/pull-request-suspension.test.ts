@@ -209,6 +209,33 @@ describe('sync: pull request suspension', () => {
     assert.notEqual(openPullRequests().find((pr) => pr.head === 'mdbisync/linear')?.number, 1);
   });
 
+  // An unsigned episode stops the lane, but only after a deferred close of the normal pull request: until it closes, the
+  // set-aside head stays where it is, and no normal batch runs over it.
+  it('finishes a deferred close of the normal pull request before it stops on an unsigned episode', async () => {
+    const path = 'eng/notes/plan.md';
+    await editInLinear(path, '# Plan\n\nHeld edit.\n');
+    await sync();
+    const failed = await rev(SYNC_BRANCH);
+    checksOn(failed, [{ name: CHECK_NAME, status: 'completed', conclusion: 'failure' }]);
+    h.world.github.pullRequestHead = async () => failed;
+    const first = await sync();
+    assert.equal(first.report.pullRequest?.suspended?.normalClosePending, true, first.result.stderr);
+    const empty = await rev(SYNC_BRANCH);
+    const state = await ids() as Record<string, IdEntry>;
+    for (const entry of Object.values(state)) delete entry.suspended?.mac;
+    await h.editRef('refs/mdbisync/ids', 'ids.json', `${JSON.stringify(state, null, 2)}\n`, 'Record');
+    await editInLinear('combined/guide.md', '# Guide\n\nAn unrelated edit.\n');
+    const stale = await sync();
+    assert.equal(stale.report.pullRequest?.suspended?.normalClosePending, true, stale.result.stderr);
+    assert.equal(await rev(SYNC_BRANCH), empty, 'a normal batch ran over the set-aside head');
+    assert.equal(h.world.github.pullRequests[0]?.state, 'open');
+    h.world.github.pullRequestHead = (pr) => rev(`refs/heads/${pr.head}`);
+    const closed = await sync();
+    assert.equal(h.world.github.pullRequests[0]?.state, 'closed');
+    assert.equal(closed.report.pullRequest?.suspended?.code, 'suspended-episode-unverified', closed.result.stderr);
+    assert.deepEqual(closed.report.pullRequest?.suspended?.episodes, [path]);
+  });
+
   it('L5-35: a batch of 60 suspended documents is marked 50 in one run and 10 in the next, within I9', async () => {
     const projectId = (await documentOf('eng/notes/plan.md')).projectId as string;
     for (let i = 0; i < MANY; i += 1) await editInLinear(`eng/notes/item-${i}.md`, `# Item ${i}\n\nClosed.\n`);
@@ -568,6 +595,16 @@ describe('sync: pull request suspension', () => {
     assert.equal(after[other]?.suspended?.noticeId, forged.noticeId);
     assert.equal(signed(after[other]), false, 'the sync signed an episode someone else wrote');
     assert.ok(signed(after[renamed[0]]), 'the sync stopped signing its own episode');
+    // A person deletes the branch: the next run builds the lane again and takes the episode over, with its paths
+    // held but none of its other fields, which the sync cannot vouch for.
+    await h.fixture.remote.run(['update-ref', '-d', SUSPENDED, lane]);
+    const rebuilt = await sync();
+    assert.equal(rebuilt.report.pullRequest?.suspended?.code, undefined, rebuilt.result.stderr);
+    const taken = (await recorded())[other];
+    assert.ok(signed(taken), 'the rebuilt lane did not sign the episode it took over');
+    assert.notEqual(taken?.suspended?.noticeId, forged.noticeId);
+    assert.deepEqual(taken?.suspended?.checks, []);
+    assert.ok(taken?.suspended?.paths.includes(other));
   });
 
   // A signature does not date an episode: an older one the sync signed, copied back from the history of the ids ref,
