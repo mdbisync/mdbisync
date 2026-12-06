@@ -1619,7 +1619,7 @@ describe('team-zone cleanup', () => {
     ], 'aaaaaa', 'Spare shelf aaaaaa');
     assert.equal(archived, 3);
     assert.deepEqual(calls, [
-      'CreateProject Spare shelf aaaaaa team-eng', 'move d1 project-team-eng', 'restore d2', 'move d2 project-team-eng', 'DeleteProject project-team-eng',
+      'CreateProject Spare shelf aaaaaa team-eng', 'restore d2', 'move d2 project-team-eng', 'move d1 project-team-eng', 'DeleteProject project-team-eng',
       'CreateProject Spare shelf aaaaaa team-docs', 'move d3 project-team-docs', 'DeleteProject project-team-docs',
     ]);
     // A move that fails puts a restored document back in the trash, the other team is still archived, and the
@@ -1639,6 +1639,23 @@ describe('team-zone cleanup', () => {
       { id: 'd5', title: 'aaaaaa/loose', projectId: null, teamId: null, trashed: false },
     ], 'aaaaaa', 'Spare shelf aaaaaa'), /archived 1; not archived: document d5 has neither a project nor a team; document d2: quota/);
     assert.deepEqual(calls.filter((call) => /^(restore|trash|move)/.test(call)), ['restore d2', 'trash d2', 'move d3 project-team-docs']);
+    // A run page, given before its pages: they move first, and a failure stops there, so the run page stays in
+    // the zone, where the next sweep finds the page that did not move through it.
+    calls.length = 0;
+    const tree = new LinearWorld({
+      ...client,
+      updateDocument: async (id: string, patch: { projectId?: string }) => {
+        if (id === 'folder') throw new Error('quota');
+        calls.push(`move ${id} ${patch.projectId}`);
+      },
+      trashDocument: async (id: string) => void calls.push(`trash ${id}`),
+    } as never);
+    await assert.rejects(tree.archiveRunTeamDocuments([
+      { id: 'root', title: 'aaaaaa', projectId: null, teamId: 'team-eng', trashed: true, runId: 'aaaaaa' },
+      { id: 'folder', title: 'guides', projectId: null, teamId: 'team-eng', trashed: false, runId: 'aaaaaa' },
+      { id: 'page', title: 'start', projectId: null, teamId: 'team-eng', trashed: false, runId: 'aaaaaa' },
+    ], 'aaaaaa', 'Spare shelf aaaaaa'), /archived 1; not archived: document folder: quota/);
+    assert.deepEqual(calls.filter((call) => /^(restore|trash|move)/.test(call)), ['restore root', 'move page project-team-eng', 'trash root']);
     // Never another run's document.
     await assert.rejects(world.archiveRunTeamDocuments([{ id: 'x', title: 'bbbbbb/notes', projectId: null, teamId: 'team-eng', trashed: false }], 'aaaaaa', 'Spare shelf aaaaaa'), /not a team-zone document of run aaaaaa/);
   });

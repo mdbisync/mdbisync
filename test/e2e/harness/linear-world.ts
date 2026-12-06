@@ -206,13 +206,15 @@ export class LinearWorld {
   /**
    * Archives a run's team-zone documents instead of trashing them: per team, it
    * moves them into a run project of that team and deletes the project, which
-   * archives them, as Linear does for project documents. A trashed one is
-   * restored first, and put back in the trash if it cannot be moved, so a
-   * failure never leaves a live document in the zone. Trashed documents count
-   * against a team zone's cap of about 1,000 documents and the API cannot
-   * purge them; archived ones do not count. Refuses any document that is not
-   * one of the run's. Every team and document is tried; the failures are
-   * thrown together at the end.
+   * archives them, as Linear does for project documents. Documents come in
+   * parents-first order (`runTeamDocuments`). Trashed ones are restored first,
+   * and put back in the trash if they are not moved, so a failure never leaves
+   * a live document in the zone. Moves go pages before their parents and stop
+   * at a team's first failure, so a parent stays while a page below it does.
+   * Trashed documents count against a team zone's cap of about 1,000
+   * documents and the API cannot purge them; archived ones do not count.
+   * Refuses any document that is not one of the run's. Every team is tried;
+   * the failures are thrown together at the end.
    */
   async archiveRunTeamDocuments(
     documents: ReadonlyArray<Pick<LinearDocument, 'id' | 'title' | 'projectId' | 'teamId' | 'trashed'> & { runId?: string }>,
@@ -245,20 +247,35 @@ export class LinearWorld {
         problems.push(`team ${teamId}: ${(error as Error).message}`);
         continue;
       }
+      // Trashed documents come back first, parents before their pages: restoring a page brings back the pages
+      // Linear archived with it. Then the moves go pages before their parents, and stop at the first failure: a
+      // parent stays in the zone while a page below it does, so the next sweep finds the page by its parent again.
+      const restored: string[] = [];
+      let failed = false;
       for (const document of teamDocuments) {
+        if (!document.trashed) continue;
         try {
-          if (document.trashed) await this.client.restoreDocument(document.id);
-          try {
-            await this.client.updateDocument(document.id, { projectId: project.id });
-          } catch (error) {
-            if (document.trashed) await this.client.trashDocument(document.id).catch(() => {});
-            throw error;
-          }
+          await this.client.restoreDocument(document.id);
+          restored.push(document.id);
+        } catch (error) {
+          problems.push(`document ${document.id}: ${(error as Error).message}`);
+          failed = true;
+          break;
+        }
+      }
+      const moved = new Set<string>();
+      for (const document of failed ? [] : [...teamDocuments].reverse()) {
+        try {
+          await this.client.updateDocument(document.id, { projectId: project.id });
+          moved.add(document.id);
           archived += 1;
         } catch (error) {
           problems.push(`document ${document.id}: ${(error as Error).message}`);
+          break;
         }
       }
+      // What was restored and not moved goes back to the trash, as it was.
+      for (const id of restored) if (!moved.has(id)) await this.client.trashDocument(id).catch(() => {});
       try {
         await this.deleteProject(project, runId);
         record?.projectDeleted(project.id);
