@@ -597,6 +597,7 @@ content).
 - `document-links: apply before prepare`
 - `the uploads transform was not prepared`
 - `project "<project>" of team "<team>" was not resolved`, `team "<team>" was not resolved`
+- `<folder> is not a folder that holds nested documents`, `<path> is not a Markdown document path`, `<path> cannot become the text of a folder`, `a page under <folder> cannot hold pages of its own`
 - `the text of <path> was not read`, `the content of <path> was not read`
 - `the recorded tree maps <n> files to other documents`
 - `Comment identity does not match its document`

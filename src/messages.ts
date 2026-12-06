@@ -143,6 +143,10 @@ export const MESSAGES = {
   'annotations.nested-project': '{readme}: names a project inside the folder of project "{project}" ({folder})',
   'annotations.project-without-team': '{readme}: names a project, but neither it nor a folder above names a team',
   'mapping.content-not-read': 'the content of {path} was not read',
+  'mapping.not-parent-folder': '{folder} is not a folder that holds nested documents',
+  'mapping.not-markdown-path': '{path} is not a Markdown document path',
+  'mapping.not-plain-document': '{path} cannot become the text of a folder',
+  'mapping.no-deeper-parent': 'a page under {folder} cannot hold pages of its own',
   'mapping.blob-budget': 'mapping-blob-budget: Markdown blob reads exceed the {bytes}-byte budget',
 
   // State refs and their files.

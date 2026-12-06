@@ -11,6 +11,7 @@
 // never renames a document only because its file or folder name encodes the
 // title differently.
 
+import { message } from '../messages.ts';
 import { isGitDirectoryName } from '../state/objects.ts';
 import { titleFolder } from '../sync/paths.ts';
 import { ANNOTATION_FILE } from './annotations.ts';
@@ -77,7 +78,7 @@ export function levelUnder(parent: string | null): number {
 
 /** Where a parent folder's document sits: under its own parent folder, titled with its name. */
 export function folderNesting(folder: string): Nesting {
-  if (!isParentFolder(folder)) throw new Error(`not a parent folder: ${folder}`);
+  if (!isParentFolder(folder)) throw new Error(message('mapping.not-parent-folder', { folder }));
   const parts = segments(folder);
   const title = parts.pop() as string;
   return { parent: parentOf(parts), title };
@@ -90,7 +91,7 @@ export function folderNesting(folder: string): Nesting {
  * see `nestZone`.
  */
 export function nestingOf(path: string): Nesting {
-  if (!isMarkdownPath(path)) throw new Error(`not a Markdown path: ${path}`);
+  if (!isMarkdownPath(path)) throw new Error(message('mapping.not-markdown-path', { path }));
   const parts = segments(path);
   const name = parts.pop() as string;
   if (name === ANNOTATION_FILE && isParentFolder(parts.join('/'))) return folderNesting(parts.join('/'));
@@ -161,7 +162,7 @@ export function nestZone(paths: Iterable<string>): ZoneNesting {
 
 /** The file that holds a parent folder's text. */
 export function folderTextPath(folder: string): string {
-  if (!isParentFolder(folder)) throw new Error(`not a parent folder: ${folder}`);
+  if (!isParentFolder(folder)) throw new Error(message('mapping.not-parent-folder', { folder }));
   return `${folder}/${ANNOTATION_FILE}`;
 }
 
@@ -176,10 +177,10 @@ function unsafeFolderName(name: string): boolean {
  * `assets.md`) is escaped as file names from titles are; any other keeps its spelling.
  */
 export function asFolderText(path: string): string {
-  if (!isMarkdownPath(path)) throw new Error(`not a plain document file: ${path}`);
+  if (!isMarkdownPath(path)) throw new Error(message('mapping.not-plain-document', { path }));
   const parts = segments(path.slice(0, -EXTENSION.length));
   const name = parts.pop() as string;
-  if (name === 'README' && isParentFolder(parts.join('/'))) throw new Error(`not a plain document file: ${path}`);
+  if (name === 'README' && isParentFolder(parts.join('/'))) throw new Error(message('mapping.not-plain-document', { path }));
   return folderTextPath([...parts, unsafeFolderName(name) ? titleFolder(name) : name].join('/'));
 }
 
@@ -192,7 +193,7 @@ export function childFolder(parent: string | null, title: string): string {
   const name = titleFolder(title);
   if (parent === null) return name.startsWith('-') ? `%2D${name.slice(1)}` : name;
   const folder = `${parent}/${name}`;
-  if (!isParentFolder(folder)) throw new Error(`a page under ${parent} cannot be a parent`);
+  if (!isParentFolder(folder)) throw new Error(message('mapping.no-deeper-parent', { folder: parent }));
   return folder;
 }
 
