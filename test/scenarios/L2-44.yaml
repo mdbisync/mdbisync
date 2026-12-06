@@ -11,6 +11,7 @@
   "steps": [
     { "kind": "linear", "action": "create-page", "args": { "actor": "editor-a", "target": "003-rate-limits-per-partner.md" } },
     { "kind": "run", "action": "settle", "args": {} },
+    { "kind": "linear", "action": "image-add", "args": { "actor": "editor-a", "target": "003-rate-limits-per-partner.md", "fixture": "bmp" } },
     { "kind": "linear", "action": "trash", "args": { "actor": "editor-a", "target": "003-rate-limits-per-partner.md" } },
     { "kind": "run", "action": "settle", "args": {} },
     { "kind": "linear", "action": "restore", "args": { "actor": "editor-a", "target": "003-rate-limits-per-partner.md" } },

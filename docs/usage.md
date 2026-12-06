@@ -79,6 +79,7 @@ To store images and files in Git LFS, install Git LFS, run
 *.mp4 filter=lfs diff=lfs merge=lfs -text
 *.webm filter=lfs diff=lfs merge=lfs -text
 *.svg filter=lfs diff=lfs merge=lfs -text
+*.ico filter=lfs diff=lfs merge=lfs -text
 **/assets/** filter=lfs diff=lfs merge=lfs -text
 ```
 

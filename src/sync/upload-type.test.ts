@@ -6,7 +6,7 @@ import { admitsCapturedFile, isCaptureName, uploadExtension } from './upload-typ
 for (const [file, extension] of [
   ['pixel.png', '.png'], ['photo.jpg', '.jpg'], ['blink.gif', '.gif'],
   ['pixel.webp', '.webp'], ['summary.pdf', '.pdf'], ['clip.mp4', '.mp4'],
-  ['clip.webm', '.webm'], ['shapes.svg', '.svg'],
+  ['clip.webm', '.webm'], ['shapes.svg', '.svg'], ['icon.ico', '.ico'],
 ]) {
   it(`identifies ${file} by its bytes`, async () => {
     assert.equal(uploadExtension(await readFile(new URL(`../../test/fixtures/assets/${file}`, import.meta.url))), extension);
@@ -15,6 +15,33 @@ for (const [file, extension] of [
 
 it('identifies a small AVIF image', async () => {
   assert.equal(uploadExtension(await readFile(new URL('../../test/data/upload-pixel.avif', import.meta.url))), '.avif');
+});
+
+it('refuses cursor files, malformed ICO directories and unrecognized payloads', async () => {
+  const icon = await readFile(new URL('../../test/fixtures/assets/icon.ico', import.meta.url));
+  const cursor = Buffer.from(icon);
+  cursor.writeUInt16LE(2, 2);
+  const empty = Buffer.from(icon);
+  empty.writeUInt16LE(0, 4);
+  const invalidOffset = Buffer.from(icon);
+  invalidOffset.writeUInt32LE(6, 18);
+  const invalidImage = Buffer.from(icon);
+  invalidImage.fill(0, 22, 30);
+  assert.equal(isCaptureName(`assets/${'a'.repeat(64)}.ico`), true);
+  for (const bytes of [cursor, empty, invalidOffset, invalidImage, icon.subarray(0, 4), icon.subarray(0, 21), icon.subarray(0, -1)]) {
+    assert.equal(uploadExtension(bytes), null);
+    assert.equal(admitsCapturedFile(`assets/${'a'.repeat(64)}.ico`, bytes), false);
+  }
+});
+
+it('identifies an ICO containing a bitmap image', async () => {
+  const bmp = await readFile(new URL('../../test/fixtures/assets/pixel.bmp', import.meta.url));
+  const bitmap = Buffer.from(bmp.subarray(14));
+  bitmap.writeInt32LE(2, 8); // One color row and one mask row.
+  const directory = Buffer.from([0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 22, 0, 0, 0]);
+  const mask = Buffer.alloc(4);
+  directory.writeUInt32LE(bitmap.length + mask.length, 14);
+  assert.equal(uploadExtension(Buffer.concat([directory, bitmap, mask])), '.ico');
 });
 
 for (const xml of [

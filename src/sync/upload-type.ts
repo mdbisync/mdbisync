@@ -1,9 +1,9 @@
 import { parseXml, XmlElement, type XmlNode } from '@rgrove/parse-xml';
 
-/** Every extension `uploadExtension` gives: the asset files a sync writes next to a document. */
 /** The folder beside a document that holds the files the sync takes from Linear for it. */
 export const ASSETS_FOLDER = 'assets';
-export const UPLOAD_EXTENSIONS: ReadonlySet<string> = new Set(['.png', '.jpg', '.gif', '.webp', '.pdf', '.avif', '.mp4', '.webm', '.svg']);
+/** Every extension `uploadExtension` gives: the asset files a sync writes next to a document. */
+export const UPLOAD_EXTENSIONS: ReadonlySet<string> = new Set(['.png', '.jpg', '.gif', '.webp', '.pdf', '.avif', '.mp4', '.webm', '.svg', '.ico']);
 
 /** The highest `-<n>` a capture takes when its hash's own name is taken. */
 export const CAPTURE_SUFFIX_LIMIT = 100;
@@ -29,11 +29,13 @@ export function admitsCapturedFile(path: string, bytes: Buffer): boolean {
   return extension !== null && path.endsWith(extension);
 }
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
 /** A signature identifies a type, not whether a media decoder can render it. */
 export function uploadExtension(bytes: Buffer): string | null {
   const starts = (signature: number[]) => bytes.subarray(0, signature.length).equals(Buffer.from(signature));
   const text = (from: number, to: number) => bytes.toString('latin1', from, to);
-  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return '.png';
+  if (bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return '.png';
   if (starts([0xff, 0xd8, 0xff])) return '.jpg';
   if (['GIF87a', 'GIF89a'].includes(text(0, 6))) return '.gif';
   if (bytes.length >= 12 && text(0, 4) === 'RIFF' && text(8, 12) === 'WEBP') return '.webp';
@@ -50,7 +52,27 @@ export function uploadExtension(bytes: Buffer): string | null {
   }
   // WebM is EBML with a webm DocType, not an arbitrary Matroska file.
   if (starts([0x1a, 0x45, 0xdf, 0xa3]) && webmHeader(bytes)) return '.webm';
+  if (starts([0, 0, 1, 0]) && icoDirectory(bytes)) return '.ico';
   return safeSvg(bytes) ? '.svg' : null;
+}
+
+/** Check the ICO directory and the type signature of each embedded image. */
+function icoDirectory(bytes: Buffer): boolean {
+  const headerSize = 6;
+  const entrySize = 16;
+  if (bytes.length < headerSize) return false;
+  const count = bytes.readUInt16LE(4);
+  const directoryEnd = headerSize + count * entrySize;
+  if (count === 0 || directoryEnd > bytes.length) return false;
+  for (let entry = headerSize; entry < directoryEnd; entry += entrySize) {
+    const size = bytes.readUInt32LE(entry + 8);
+    const offset = bytes.readUInt32LE(entry + 12);
+    if (size < PNG_SIGNATURE.length || offset < directoryEnd || offset + size > bytes.length) return false;
+    if (bytes.subarray(offset, offset + PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) continue;
+    const dibHeaderSize = bytes.readUInt32LE(offset);
+    if (dibHeaderSize > size || ![12, 40, 52, 56, 108, 124].includes(dibHeaderSize)) return false;
+  }
+  return true;
 }
 
 /** Read EBML variable-length sizes and skip header elements by their declared length. */
