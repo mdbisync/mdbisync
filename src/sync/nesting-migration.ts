@@ -20,7 +20,7 @@
 
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
 import { type Nesting, type ZoneNesting, childFolder, generatedHeading } from '../mapping/nesting.ts';
-import { documentPath, titlePath } from './paths.ts';
+import { documentPath, isUntitled, keptPath, titlePath } from './paths.ts';
 
 /** The most updates and creates one run's pass makes; the rest waits for the next run. */
 export const MIGRATION_STEPS_PER_RUN = 500;
@@ -159,7 +159,10 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
       ? (title: string) => documentPath(nesting.parent ?? '', title, id, new Set(), file) === file
       : (title: string) => childFolder(nesting.parent, title) === file || (!title.includes('/') && (nesting.parent === null ? title : `${nesting.parent}/${title}`) === file);
     let title = document.title;
-    if (!names(title)) {
+    // A file whose title was cleared in Linear keeps its file where it still can (as capture does), so its empty
+    // title stays too, wherever the document moves.
+    const keptUntitled = !isFolder && isUntitled(title) && keptPath(nesting.parent ?? '', new Set(), file) === file;
+    if (!keptUntitled && !names(title)) {
       const legacy = document.parentId === null ? legacyTitle(title, stem, nesting.parent, folderText) : undefined;
       title = legacy !== undefined && names(legacy) ? legacy : nesting.title;
     }

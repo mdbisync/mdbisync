@@ -317,6 +317,17 @@ describe('planZoneMigration', () => {
     assert.deepEqual(plan.steps, []);
   });
 
+  it('keeps a title cleared in Linear while its file stays, also when the document moves', () => {
+    const world = legacyWorld(['plan.md', 'guides/plan.md', '%00.md']);
+    const listed = new Map(world.listed);
+    for (const path of ['plan.md', 'guides/plan.md', '%00.md']) listed.set(idOf(path), { ...listed.get(idOf(path))!, title: '' });
+    const plan = planZoneMigration({ ...world, listed }, MIGRATION_STEPS_PER_RUN, counter());
+    assert.ok(!plan.steps.some((step) => step.id === idOf('plan.md')));
+    assert.deepEqual(plan.steps.filter((step) => step.id === idOf('guides/plan.md')).map((step) => [step.parentId === null, step.title]), [[false, '']]);
+    // The encoded empty name earlier versions gave an untitled document is not kept: capture names it again.
+    assert.deepEqual(plan.steps.filter((step) => step.id === idOf('%00.md')).map((step) => step.title), ['%00']);
+  });
+
   it('repairs a title someone gave a `/` in Linear', () => {
     const { world } = migrate(legacyWorld(['guides/install.md']));
     const listed = new Map(world.listed);
