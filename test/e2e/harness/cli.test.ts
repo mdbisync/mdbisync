@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
@@ -9,14 +9,22 @@ import { promisify } from 'node:util';
 import type { HarnessReport } from './report.ts';
 
 it('creates scenario run folders and evidence under the CLI working directory for relative paths', async (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), 'harness-cli-'));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'harness-cli-')));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const cli = fileURLToPath(new URL('./cli.ts', import.meta.url));
   const { stderr } = await promisify(execFile)(process.execPath, [
     cli, 'run', '--ids', 'L0-04', '--out', 'output/report', '--evidence-dir', 'output/evidence',
   ], {
     cwd,
-    env: { PATH: process.env.PATH, MDBISYNC_TEST_CONFIG_DIR: cwd, MDBISYNC_HARNESS_STATE_DIR: join(cwd, 'state') },
+    timeout: 30_000,
+    env: {
+      PATH: process.env.PATH,
+      TMPDIR: cwd,
+      TMP: cwd,
+      TEMP: cwd,
+      MDBISYNC_TEST_CONFIG_DIR: cwd,
+      MDBISYNC_HARNESS_STATE_DIR: join(cwd, 'state'),
+    },
   });
 
   const outDir = join(cwd, 'output/report');
