@@ -133,6 +133,8 @@ export interface PlacementRun {
   createdTexts: Map<string, LinearDocument>;
   /** Documents the pass moved, as Linear returned them after the move (without their text). */
   moved: Map<string, LinearDocument>;
+  /** Pages the pass moved to another place, their pages with them. */
+  relocated: Set<string>;
   counts: MigrationCounts;
 }
 
@@ -155,7 +157,7 @@ const DEPTH_EXCEEDED = /Page depth exceeded/;
  * failed it is not tried. A stop of the Linear client is passed on: the writer stops the run there.
  */
 export async function runPlacement(placement: Placement, deps: PlacementDeps): Promise<PlacementRun> {
-  const run: PlacementRun = { done: new Set(), failed: [], createdTexts: new Map(), moved: new Map(), counts: migrationCounts([], new Set()) };
+  const run: PlacementRun = { done: new Set(), failed: [], createdTexts: new Map(), moved: new Map(), relocated: new Set(), counts: migrationCounts([], new Set()) };
   const failedIds = new Set<string>();
   for (const step of placement.steps) {
     const path = step.kind === 'create' ? step.folder : step.path;
@@ -184,6 +186,14 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps): P
       if (existing !== null) {
         if (existing.trashed || existing.archivedAt !== null || existing.parentId !== step.parentId) {
           throw new LinearError('CreateDocument', message('sync.parent-id-taken', { folder: step.folder }));
+        }
+        // A folder git moved to another place takes its page along (its pages follow it in Linear).
+        const where = deps.where(step.place);
+        const there = where.projectId !== undefined ? existing.projectId === where.projectId : existing.teamId === where.teamId && existing.projectId === null;
+        if (!there) {
+          const placePatch = where.projectId !== undefined ? { projectId: where.projectId } : { teamId: where.teamId, projectId: null };
+          run.moved.set(step.id, await deps.linear.updateDocument(step.id, { ...placePatch, parentDocumentId: step.parentId }));
+          run.relocated.add(step.id);
         }
         return;
       }

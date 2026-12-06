@@ -66,7 +66,7 @@ export interface MoveStep {
   title: string;
   /** A folder's text document becoming that folder's parent. */
   folderText: boolean;
-  /** The page of a folder without a text: a generated heading it still holds follows its new title. */
+  /** The page of a folder without a text yet: a generated heading it still holds follows its new title. */
   heading?: boolean;
 }
 
@@ -201,7 +201,8 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     const existing = input.folders.get(folder.folder);
     if (existing !== undefined && input.listed.has(existing)) {
       if (folder.text !== undefined && textId !== existing) plan.reserveTexts.set(folder.text, existing);
-      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, folder.folder, true, folder.text === undefined));
+      // The page holds only its heading (a text going into it is written after the pass): the heading follows its title.
+      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, folder.folder, true, true));
       continue;
     }
     const known = textId ?? existing;

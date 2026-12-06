@@ -377,6 +377,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const movedPlaces = new Set<string>();
   /** Folders whose page the pass did not make, rename or move this run. */
   const unplacedFolders = new Set<string>();
+  /** Whether trashing the pages of removed folders failed or stopped this run. */
+  let cleanupLeft = false;
   await findGoneRestores();
   for (const path of merge.conflicts) if (merge.result.has(path) || merge.linear.has(path) || ids.has(path)) result.skipped.push({ path, reason: 'conflict' });
   for (const entry of merge.held) result.skipped.push({ path: entry.from, reason: 'renamed-to-unwritable' });
@@ -631,6 +633,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         describe: describeLinearError,
       });
       result.failed.push(...placed.failed);
+      for (const id of placed.relocated) movedPlaces.add(id);
       if (placed.done.size > 0) result.changed = true;
     }
     // A folder whose page the pass did not make, rename or move: the files git put in it wait, so the record does
@@ -712,6 +715,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       try {
         await removeGoneFolders();
       } catch (error) {
+        // The record stays partial, so a later run takes the cleanup up again though git has nothing new.
+        cleanupLeft = true;
         if (error instanceof LinearStoppedError) result.stopped = error.reason;
         else if (error instanceof LinearError) result.failed.push({ path: '', operation: error.operation, error: describeLinearError(error) });
         else throw error;
@@ -744,7 +749,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   // Placement left for the next run (a step that failed or did not run, or a pass cut by its limit) keeps the record
   // partial, so the next run plans the pass again though git has nothing new.
   const placementLeft = placement.steps.length >= placementLimit || placement.steps.some((step) => placed?.done.has(step.id) !== true);
-  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === 0 && pendingRepairs.size === 0 && !placementLeft;
+  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === 0 && pendingRepairs.size === 0 && !placementLeft && !cleanupLeft;
   const recorded = await record(allDone);
   if (recorded === null) {
     result.code = 'state-moved';
@@ -1436,7 +1441,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
 
   /**
    * A folder git renamed keeps its page: an entry of `folders.json` whose folder is gone follows its files, when git
-   * moved them all to one new folder without a text, so the placement pass renames the page and its pages stay.
+   * moved them all to one new folder without a text, or with a text Linear has no document for yet (a README added
+   * with the rename, which then fills the page), so the placement pass renames the page and its pages stay.
    */
   function followMovedFolders(): void {
     const moves = [...merge.changes, ...merge.unchanged].filter((change): change is KeepChange => change.kind === 'keep' && change.from !== change.to);
@@ -1449,7 +1455,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         targets.add(move.to.endsWith(`/${rest}`) ? move.to.slice(0, -(rest.length + 1)) : '\0');
       }
       const [target] = targets;
-      if (targets.size !== 1 || target === undefined || !resultFolders.has(target) || resultFolders.get(target) !== undefined || nextFolders.has(target)) continue;
+      const text = target === undefined ? undefined : resultFolders.get(target);
+      if (targets.size !== 1 || target === undefined || !resultFolders.has(target) || (text !== undefined && ids.has(text)) || nextFolders.has(target)) continue;
       nextFolders.delete(folder);
       nextFolders.set(target, entry);
       followed.set(target, folder);
