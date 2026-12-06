@@ -466,16 +466,24 @@ describe('an initial sync keeps plain-link provenance', () => {
     await assertHeld(AGAIN);
   });
 
-  it('with every state ref deleted: a held document written while a file it links is absent keeps that link plain', async () => {
+  for (const gone of ['absent', 'a symbolic link'] as const) it(`with every state ref deleted: a held document written while a file it links is ${gone} keeps that link plain`, async () => {
     await leftOutForUnknownProvenance();
-    // The file the member linked is gone, and the other link is now an image: nothing holds the document back.
-    await gitDelete(SECRET);
+    // The file the member linked is gone, or is no regular file, and the other link is now an image: nothing holds
+    // the document back.
+    if (gone === 'absent') await gitDelete(SECRET);
+    else {
+      const base = await h.rev('refs/heads/main');
+      const target = await h.fixture.remote.text(['hash-object', '-w', '--stdin'], { input: 'public.csv' });
+      const next = (await h.commitFile(base, SECRET, target.trim(), undefined, 'Edit', '120000')).trim();
+      await h.fixture.remote.run(['update-ref', 'refs/heads/main', next, base]);
+      h.start = next;
+    }
     await h.gitEdit(ITEM, '# Item 0\n\n![Shared data](../../public.csv)\n\n[Records](../../records.csv)\n');
     const written = await h.sync();
     assert.equal(written.result.exitCode, 0, written.result.stderr);
     assert.deepEqual(written.report.sync?.leftOutAtWrite, []);
     assert.deepEqual((await h.ids() as Record<string, { plainFiles?: string[] }>)[ITEM]?.plainFiles, [SECRET]);
-    // The file comes back after the hold is released: a later sync does not upload it.
+    // A regular file comes back after the hold is released: a later sync does not upload it.
     await h.gitEdit(SECRET, 'name,value\nExample,44\n');
     await h.gitEdit(ITEM, `${await h.show(`refs/heads/main:${ITEM}`)}\nA repository edit.\n`);
     for (let attempt = 0; attempt < 3; attempt += 1) assert.equal((await h.sync()).result.exitCode, 0);
