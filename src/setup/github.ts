@@ -13,6 +13,7 @@ import { setTimeout } from 'node:timers/promises';
 import { type CommitIdentity, NEUTRAL_IDENTITY } from '../state/index.ts';
 import { type CheckResult, failed, notChecked, passed, warning } from './report.ts';
 import { message } from '../messages.ts';
+import { trimTrailingSlashes } from '../url.ts';
 
 export const DEFAULT_GITHUB_API_URL = 'https://api.github.com';
 
@@ -209,7 +210,7 @@ async function checkApp(target: GitHubTarget): Promise<{ app: CheckResult; ident
 
 /** Requests to the API under `prefix`: the repository's paths by default. */
 function requester(target: GitHubTarget, prefix = `/repos/${target.repository}`) {
-  const base = `${(target.apiUrl ?? DEFAULT_GITHUB_API_URL).replace(/\/+$/, '')}${prefix}`;
+  const base = `${trimTrailingSlashes(target.apiUrl ?? DEFAULT_GITHUB_API_URL)}${prefix}`;
   const fetchImpl = target.fetch ?? fetch;
   const send = async (method: string, path: string, body?: Record<string, unknown>): Promise<Answer> => {
     const response = await fetchImpl(`${base}${path}`, {

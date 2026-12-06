@@ -9,8 +9,9 @@ import { authMetadata, emitLog, requestTiming, type AuthContext } from './diagno
 import { readRateLimitHeaders } from './rate-limit.ts';
 import { LinearTokenError } from './errors.ts';
 import { RequestStats } from './stats.ts';
-import { DEFAULT_BASE_URL, defaultFetch, trimSlash, type LinearHooks, type LogEntry } from './transport.ts';
+import { DEFAULT_BASE_URL, defaultFetch, type LinearHooks, type LogEntry } from './transport.ts';
 import { message } from '../messages.ts';
+import { trimTrailingSlashes } from '../url.ts';
 
 export interface AppCredentials {
   clientId: string;
@@ -254,7 +255,7 @@ async function oauthPost(
   options.stats?.count(operation);
   let response: Response;
   try {
-    response = await fetchImpl(`${trimSlash(options.baseUrl ?? DEFAULT_BASE_URL)}${path}`, {
+    response = await fetchImpl(`${trimTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL)}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body,

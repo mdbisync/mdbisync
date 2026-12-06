@@ -4,6 +4,7 @@
 
 import { DEFAULT_GITHUB_API_URL, isRateLimited } from '../setup/github.ts';
 import { message } from '../messages.ts';
+import { trimTrailingSlashes } from '../url.ts';
 import { setTimeout } from 'node:timers/promises';
 
 export interface GitHubRepository {
@@ -245,7 +246,7 @@ function toPullRequest(value: unknown): PullRequest | null {
  * when the answer's body then cannot be read.
  */
 export async function request(target: GitHubRepository, method: string, path: string, body?: Record<string, unknown>, write?: WriteCall): Promise<{ status: number; json: unknown; rateLimited: boolean }> {
-  const base = `${(target.apiUrl ?? DEFAULT_GITHUB_API_URL).replace(/\/+$/, '')}/repos/${target.repository}`;
+  const base = `${trimTrailingSlashes(target.apiUrl ?? DEFAULT_GITHUB_API_URL)}/repos/${target.repository}`;
   let status: number;
   let text: string;
   let headers: Headers;
