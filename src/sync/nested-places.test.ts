@@ -143,6 +143,17 @@ describe('nestedPlaces', () => {
     assert.equal(assets('p')?.folder, 'docs/%61ssets');
   });
 
+  it('puts a new page under a tracked `.github` page in the tracked folder, for a person to review', () => {
+    // A page made in Linear under it is a change to the tracked folder, as an edit of a tracked template is: the sync
+    // pull request's head check refuses `.github` paths and waits for a person. An encoded `%2Egithub` beside it would
+    // read as the same title and take the page from the tracked folder.
+    const at = place({
+      docs: [{id: 'g', title: '.github', parentId: null}, {id: 't', title: 'pull_request_template', parentId: 'g'}, {id: 'n', title: 'new', parentId: 'g'}],
+      folders: {g: 'docs/.github'}, paths: {t: 'docs/.github/pull_request_template.md'}, record: ['docs/.github/pull_request_template.md'],
+    });
+    assert.deepEqual(at('n'), {kind: 'file', folder: 'docs/.github'});
+  });
+
   it('gives two parents with one title under one parent their own folders', () => {
     const docs = [
       {id: 'g1', title: 'guides', parentId: null}, {id: 'p1', title: 'one', parentId: 'g1'},
