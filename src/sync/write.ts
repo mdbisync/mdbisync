@@ -71,6 +71,7 @@ import { addRecordedPlainFiles, provenanceKnownTrailers, provenanceUnknownPathTr
 import { clearRelease, dropUnverifiedReleases } from './release-provenance.ts';
 import { type ConflictNotices, noConflictNotices, reconcileDocumentMark, releasedHold } from './marks.ts';
 import { stableId } from './stable-id.ts';
+import { listPaths } from '../state/objects.ts';
 import { suspendedPaths } from './suspended.ts';
 import { matchesObservedBody, matchesVerifiedObservedBody, observedBlobs, observedFields, recordedTrailers, verifiedObservedDigest } from './recorded.ts';
 import { message } from '../messages.ts';
@@ -325,7 +326,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const creates = merge.changes.filter((change): change is CreateChange => change.kind === 'create');
   // A document to restore keeps its own id; it is never adopted by title.
   const adoptable = await adoptableDocuments(creates.filter((change) => change.restore === undefined));
-  const { held, heldIds, released } = await heldDocuments(creates);
+  const { held, heldIds, movedFrom } = await heldDocuments(creates);
   // A held document's repository-file links leave it out rather than upload a file a Linear member may have linked.
   const unknownProvenance: ReadonlySet<string> = held;
   // A document restored where it already is (in that container's trash) adds nothing: the container counts it already.
@@ -707,29 +708,44 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     }
   }
 
-  /** Live, unmapped documents with the title of a new file in its place, from a run that created them and stopped. */
   /**
    * The files held for unknown plain-link provenance (see `provenanceUnknownPathTrailer`): a held path, or where git
    * moved it; the file the ids give a held document id, or a new file with the title of a listed document of a held
-   * id in its place. With the ids each hold came from, and the held paths git moved away from.
+   * id in its place. With the ids each hold came from, and the held paths each was moved from: those stay held too,
+   * so a later move from whichever path the record holds is followed, until the document is written.
    */
   async function heldDocuments(changes: readonly CreateChange[]) {
     const held = new Set<string>();
     const heldIds = new Map<string, Set<string>>();
-    const released = new Set<string>();
-    if (holds.paths.size === 0 && holds.ids.size === 0) return { held, heldIds, released };
+    const movedFrom = new Map<string, Set<string>>();
+    if (holds.paths.size === 0 && holds.ids.size === 0) return { held, heldIds, movedFrom };
     const hold = (path: string, id?: string) => {
       held.add(path);
       if (id !== undefined) heldIds.set(path, (heldIds.get(path) ?? new Set()).add(id));
     };
     const moved = [...holds.paths].filter((path) => !merge.result.has(path));
-    const renames = moved.length === 0 ? new Map<string, string>() : await renamesBetween(git, linearTip as Oid, candidate);
+    const heldAtRecord = moved.length === 0 ? [] : await listPaths(git, linearTip as Oid, moved);
+    const renames = new Map<Oid, Map<string, string>>();
+    /** Where git moved a held file: from the record, or from the last tracked commit that held it (a held file the record does not hold moved before). */
+    const movedTo = async (path: string): Promise<string | undefined> => {
+      let base = linearTip as Oid;
+      if (!heldAtRecord.some((entry) => entry.path === path)) {
+        const removed = (await git.text(['rev-list', '-1', candidate, '--', `:(top,literal)${path}`])).trim();
+        if (removed === '') return undefined;
+        base = (await git.text(['rev-parse', `${removed}^`])).trim() as Oid;
+      }
+      if (!renames.has(base)) renames.set(base, await renamesBetween(git, base, candidate));
+      return renames.get(base)!.get(path);
+    };
     for (const path of holds.paths) {
-      if (merge.result.has(path)) hold(path);
-      const to = renames.get(path);
+      if (merge.result.has(path)) {
+        hold(path);
+        continue;
+      }
+      const to = await movedTo(path);
       if (to !== undefined && merge.result.has(to)) {
         hold(to);
-        released.add(path);
+        movedFrom.set(to, (movedFrom.get(to) ?? new Set()).add(path));
       }
     }
     for (const [path, entry] of ids) if (holds.ids.has(entry.id)) hold(path, entry.id);
@@ -741,9 +757,10 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         if (holds.ids.has(document.id) && document.title.normalize('NFC') === title) hold(change.path, document.id);
       }
     }
-    return { held, heldIds, released };
+    return { held, heldIds, movedFrom };
   }
 
+  /** Live, unmapped documents with the title of a new file in its place, from a run that created them and stopped. */
   async function adoptableDocuments(changes: readonly CreateChange[]): Promise<Map<string, LinearDocument>> {
     const found = new Map<string, LinearDocument>();
     if (changes.length === 0) return found;
@@ -1243,12 +1260,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       .filter(target => !previousPlain.get(entry.id)?.has(target))
       .map(target => `Plain-link: ${encodeURIComponent(entry.id)} ${encodeURIComponent(target)}`));
     // A hold stays until the document is written; it follows the file where git moved it, and is kept by path.
-    const holdTrailers = [
-      ...[...released].sort(compare).flatMap((path) => held.has(path) ? [] : provenanceKnownTrailers(path)),
-      ...[...held].sort(compare).flatMap((path) => stored.has(path)
-        ? provenanceKnownTrailers(path, heldIds.get(path))
-        : holds.paths.has(path) ? [] : [provenanceUnknownPathTrailer(path)]),
-    ];
+    const holdTrailers = [...held].sort(compare).flatMap((path) => stored.has(path)
+      ? [...provenanceKnownTrailers(path, heldIds.get(path)), ...[...movedFrom.get(path) ?? []].sort(compare).flatMap((from) => provenanceKnownTrailers(from))]
+      : holds.paths.has(path) ? [] : [provenanceUnknownPathTrailer(path)]);
     const recordTrailers = [...plainTrailers, ...holdTrailers];
     const message = (merged ? MERGE_RECORD_MESSAGE : PARTIAL_RECORD_MESSAGE)
       + (recordTrailers.length === 0 ? '' : `\n\n${recordTrailers.join('\n')}`);

@@ -452,6 +452,20 @@ describe('an initial sync keeps plain-link provenance', () => {
     assert.ok(trailerLines(await h.fixture.remote.text(['log', '--format=%B', 'refs/mdbisync/linear'])).includes(`Provenance-unknown-path: ${encodeURIComponent(MOVED)}`));
   });
 
+  it('with every state ref deleted: the hold follows the left-out document through moves synced in between', async () => {
+    await leftOutForUnknownProvenance();
+    const MOVED = 'eng/notes/item-moved.md';
+    await gitDelete(ITEM);
+    await h.gitEdit(MOVED, `${await h.show(`refs/mdbisync/linear:${ITEM}`)}\nA repository edit.\n`);
+    await assertHeld(MOVED);
+    // A second move, from a path the record never held.
+    const AGAIN = 'eng/notes/item-again.md';
+    const text = await h.show(`refs/heads/main:${MOVED}`);
+    await gitDelete(MOVED);
+    await h.gitEdit(AGAIN, text);
+    await assertHeld(AGAIN);
+  });
+
   it('with every state ref deleted: a record that names the left-out document only by its id still holds it', async () => {
     await leftOutForUnknownProvenance();
     // An earlier version's record: the document's id only.
@@ -460,7 +474,8 @@ describe('an initial sync keeps plain-link provenance', () => {
     const [tree, ...parents] = (await git.text(['show', '-s', '--format=%T %P', tip])).trim().split(' ');
     const message = (await linearMessage()).split('\n').filter((line) => !line.startsWith('Provenance-unknown-path:') && !line.startsWith('Sync-signature:')).join('\n').trimEnd();
     assert.match(message, /^Provenance-unknown: /m);
-    const legacy = await git.text(['commit-tree', '--no-gpg-sign', tree!, ...parents.flatMap((parent) => ['-p', parent]), '-m', message]);
+    const identity = { GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.com' };
+    const legacy = await git.text(['commit-tree', '--no-gpg-sign', tree!, ...parents.flatMap((parent) => ['-p', parent]), '-m', message], { env: identity });
     await git.run(['update-ref', 'refs/mdbisync/linear', legacy.trim(), tip]);
     await signTip(git);
     await h.gitEdit(ITEM, `${await h.show(`refs/heads/main:${ITEM}`)}\nA repository edit.\n`);
