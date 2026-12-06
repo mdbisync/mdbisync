@@ -631,14 +631,14 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // A text-less parent's folder name enters the folders store without a file: the hooks read it like a new path. One
     // they reject or have not seen keeps its recorded folder, or its README and
     // file entry, until they pass it.
-    const uncheckedFolders = new Set<string>();
+    const uncheckedFolders = new Map<string, SecurityFinding[] | null>();
     if (gate.configured) for (const listedDoc of listed.values()) {
       // The read document, when there is one: its title is the one the placement named the folder after.
       const doc = work.get(listedDoc.id) ?? listedDoc;
       const at = placement(doc.id);
       if (at?.kind !== 'folder' || folderById.get(doc.id) === at.folder) continue;
       const findings = await checkTitle(gate, `${at.folder}/${ANNOTATION_FILE}`, [...ancestorTitles(doc), doc.title].join('\n'));
-      if (findings === null || findings.length > 0) uncheckedFolders.add(doc.id);
+      if (findings === null || findings.length > 0) uncheckedFolders.set(doc.id, findings);
     }
     // Keyed by the document's recorded path by default.
     const recordBlocked = (doc: LinearDocument, path: string, findings: BlockedFinding[], key = byId.get(doc.id)?.path ?? path) => {
@@ -668,8 +668,17 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       }
       if (folderOnly(doc)) {
         // Its text went back to the generated heading: the folder stays, its README goes, the id moves to the folders.
-        // Not before the hooks passed the folder's name: until then the README and its entry stay as accepted.
-        if (old !== undefined && !uncheckedFolders.has(doc.id)) {
+        // Not before the hooks passed the folder's name: until then the README and its entry stay as accepted, and the
+        // cursor holds (a name they have not seen) or the document is marked (one they refused), as for a file.
+        const unchecked = uncheckedFolders.get(doc.id);
+        if (unchecked !== undefined) {
+          if (unchecked === null || old === undefined) {
+            result.leftOut.push({id: doc.id, rule: 'security-unchecked'});
+            resetTarget(doc.id);
+          } else recordBlocked(doc, old.path, unchecked);
+          continue;
+        }
+        if (old !== undefined) {
           if (removeBody(old.path)) result.removed.push(old.path);
           ids.delete(old.path);
           documentIds.delete(old.path);

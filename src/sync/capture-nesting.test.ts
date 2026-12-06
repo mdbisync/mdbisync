@@ -128,6 +128,25 @@ describe('capture of nested Linear documents', () => {
     assert.equal((await idsOf()).get('g'), 'docs/guides/README.md');
     assert.ok((await files()).includes('docs/guides/README.md'));
     assert.equal((await foldersOf()).has('g'), false);
+    assert.deepEqual(result.blocked.map(({id}) => id), ['g']);
+  });
+
+  it('holds the cursor for a parent whose folder name the hooks have not seen', async () => {
+    add({ id: 'g', title: 'guides', content: '# guides\n\nMore.\n' });
+    add({ id: 'c', title: 'Install', content: 'Install it.\n', parentDocumentId: 'g' });
+    await run();
+    edit('g', { content: '# guides\n' });
+    edit('c', { content: 'Install it now.\n' });
+    const security = { configured: true, check: async (files: ReadonlyMap<string, unknown>) => [...files.values()].some((text) => text === 'guides\n') ? null : [] };
+    const result = await capture(context, { config, state: context.fetched.state, identity: IDENTITY, security });
+    assert.equal(result.ok, true, result.summary);
+    context.fetched = await fetchState(context.git, config);
+    assert.ok(result.leftOut.some(({id, rule}) => id === 'g' && rule === 'security-unchecked'));
+    assert.equal((await idsOf()).get('g'), 'docs/guides/README.md');
+    // The next run, with the hooks answering, takes the folder in.
+    await run();
+    assert.equal((await foldersOf()).get('g'), 'docs/guides');
+    assert.ok(!(await files()).includes('docs/guides/README.md'));
   });
 
   it('joins the levels past the fifth into the file name, and keeps v1.0.x title paths in their folders', async () => {
