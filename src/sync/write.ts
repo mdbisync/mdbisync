@@ -1468,13 +1468,15 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     for (const folder of gone) {
       const id = (nextFolders.get(folder) as { id: string }).id;
       const page = all.find((document) => document.id === id);
-      if (page !== undefined && all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null)) continue;
+      // Pages this run trashed (deeper folders' pages first) no longer hold their parent: the listing predates them.
+      if (page !== undefined && all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id))) continue;
       if (page !== undefined && !page.trashed && page.archivedAt === null) {
         // A page someone wrote in since it was made is kept: the next capture takes its text in as the folder's README.
         const read = await linear.getDocument(id, { withContent: true });
         if (read !== null && !read.trashed && read.archivedAt === null) {
           if (!isGeneratedHeading(read.title, read.content ?? '')) continue;
           await linear.trashDocument(id);
+          trashedIds.add(id);
           result.trashed.push(`${folder}/`);
         }
       }

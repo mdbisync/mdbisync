@@ -66,6 +66,8 @@ export interface MoveStep {
   title: string;
   /** A folder's text document becoming that folder's parent. */
   folderText: boolean;
+  /** The page of a folder without a text: a generated heading it still holds follows its new title. */
+  heading?: boolean;
 }
 
 /**
@@ -143,7 +145,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
    * titles (`q: why?` names `q%3A why%3F.md`); a 1.0.x title path whose folders are now the parents keeps the rest of
    * its spelling; any other title becomes the file's name, as a renamed file's does.
    */
-  const place = (path: string, id: string, nesting: Nesting, folderText: boolean, file: string, stem: string, isFolder: boolean): { state: 'placed' | 'pending' | 'waiting' | 'blocked'; waitFor?: string } => {
+  const place = (path: string, id: string, nesting: Nesting, folderText: boolean, file: string, stem: string, isFolder: boolean, heading = false): { state: 'placed' | 'pending' | 'waiting' | 'blocked'; waitFor?: string } => {
     const document = input.listed.get(id);
     if (document === undefined || document.removed) {
       plan.blocked.push(path);
@@ -175,7 +177,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
       plan.remaining += 1;
       return { state: 'waiting', ...(above === undefined ? {} : { waitFor: above }) };
     }
-    return add({ kind: 'move', id, path, parentId, title, folderText }, parent as Resolved | null) ? { state: 'pending', waitFor: id } : { state: 'waiting' };
+    return add({ kind: 'move', id, path, parentId, title, folderText, ...(heading ? { heading: true } : {}) }, parent as Resolved | null) ? { state: 'pending', waitFor: id } : { state: 'waiting' };
   };
 
   const settle = (folder: string, id: string, placed: ReturnType<typeof place>) => {
@@ -199,7 +201,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     const existing = input.folders.get(folder.folder);
     if (existing !== undefined && input.listed.has(existing)) {
       if (folder.text !== undefined && textId !== existing) plan.reserveTexts.set(folder.text, existing);
-      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, folder.folder, true));
+      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, folder.folder, true, folder.text === undefined));
       continue;
     }
     const known = textId ?? existing;

@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { type LinearClient, type LinearDocument, type DocumentPlace } from '../linear/client.ts';
 import { LinearError, LinearGraphQLError, LinearStoppedError } from '../linear/errors.ts';
-import { type Place, type Zone, type ZoneNesting, childFolder, placeOf, zoneFolder } from '../mapping/index.ts';
+import { type Place, type Zone, type ZoneNesting, childFolder, generatedHeading, isGeneratedHeading, placeOf, zoneFolder } from '../mapping/index.ts';
 import { message } from '../messages.ts';
 import { type FolderIds } from '../state/index.ts';
 import { MIGRATION_STEPS_PER_RUN, type MigrationCounts, type MigrationStep, type ZoneMigrationPlan, migrationCounts, planZoneMigration } from './nesting-migration.ts';
@@ -195,7 +195,12 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps): P
   }
 
   async function move(step: Extract<PlacementStep, { kind: 'move' }>): Promise<void> {
-    const patch = { title: step.title, parentDocumentId: step.parentId };
+    const patch: { title: string; parentDocumentId: string | null; content?: string } = { title: step.title, parentDocumentId: step.parentId };
+    // A renamed folder's page keeps reading as generated: its heading follows the title, unless someone wrote in it.
+    if (step.heading === true) {
+      const page = await deps.linear.getDocument(step.id, { withContent: true });
+      if (page !== null && page.title !== step.title && isGeneratedHeading(page.title, page.content ?? '')) patch.content = generatedHeading(step.title);
+    }
     try {
       run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
     } catch (error) {

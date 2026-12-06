@@ -939,6 +939,32 @@ describe('sync: the tracked branch to Linear', () => {
     await assertConverged();
   });
 
+  it('a renamed folder without a README renames its page, whose heading follows; the next runs keep it a folder', async () => {
+    await commit({ 'eng/notes/topics/one.md': `# One\n\nThe first topic. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const page = await pageOf('eng/notes/topics');
+    await commit({}, [['eng/notes/topics', 'eng/notes/subjects']]);
+    const renamed = await sync();
+    assert.equal(renamed.result.exitCode, 0, renamed.result.stderr);
+    assert.deepEqual([page.title, page.content], ['subjects', '# subjects\n']);
+    assert.equal((await folderPages())['eng/notes/subjects']?.id, page.id);
+    // Capture still reads the page as a folder without a text: no README comes back to git.
+    await assertConverged();
+    assert.equal(await fixture.remote.text(['ls-tree', '--name-only', 'refs/heads/main', 'eng/notes/subjects/README.md']), '');
+  });
+
+  it('a removed tree of folders without READMEs sends every folder page to the trash in one run, deepest first', async () => {
+    await commit({ 'eng/notes/deep/er/est/leaf.md': `# Leaf\n\nAt the bottom. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const pages = [await pageOf('eng/notes/deep'), await pageOf('eng/notes/deep/er'), await pageOf('eng/notes/deep/er/est')];
+    await commit({ 'eng/notes/deep/er/est/leaf.md': null });
+    const removed = await sync();
+    assert.equal(removed.result.exitCode, 0, removed.result.stderr);
+    assert.deepEqual(pages.map((document) => document.trashed === true), [true, true, true]);
+    assert.deepEqual(Object.keys(await folderPages()).filter((folder) => folder.startsWith('eng/notes/deep')), []);
+    await assertConverged();
+  });
+
   it('a placement pass cut by its limit keeps the record partial; the next run goes on though git has nothing new', async () => {
     await commit({
       'eng/notes/alpha/one.md': `# One\n\nThe first. ${CANARY}\n`,
