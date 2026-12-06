@@ -51,6 +51,12 @@ class FakeLinear {
       this.projects.delete(project.id);
       return { projectDelete: { success: true } };
     }
+    if (name === 'TeamDocumentParents') {
+      // Every document of the fake is at the top level.
+      const team = (variables as { team?: string }).team;
+      const nodes = [...this.documents.values()].filter((document) => document.teamId === team).map((document) => ({ id: document.id, parentDocument: null }));
+      return { documents: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } };
+    }
     throw new Error(`unexpected operation ${name}`);
   }
 

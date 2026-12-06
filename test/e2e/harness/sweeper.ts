@@ -69,7 +69,7 @@ export async function sweep(targets: SweepTargets, stateDir: string, now = Date.
   const report: SweepReport = { removedRefs: [], closedPullRequests: [], deletedProjects: [], archivedDocuments: 0, recovered: [], keptLive: [...live].sort(), errors: [] };
   // Dead runs whose Linear side is recovered from their records, not by name.
   const recorded = new Set(ownedRuns(stateDir).filter((runId) => dead.has(runId)));
-  const named = new Map<string, LinearDocument[]>();
+  const named = new Map<string, Array<LinearDocument & { runId: string }>>();
   const attempt = async (what: string, action: () => Promise<void>) => {
     try {
       await action();
@@ -107,8 +107,12 @@ export async function sweep(targets: SweepTargets, stateDir: string, now = Date.
     });
   }
 
+  // Runs known by their refs, projects or records: only these can own a top-level team-zone page titled with
+  // the bare run id (`runZoneDocuments`).
+  const known = new Set<string>([...byRun.keys(), ...recorded, ...dead]);
   await attempt('projects', async () => {
     for (const project of await targets.world.runProjects()) {
+      known.add(project.runId);
       if (recorded.has(project.runId) || !canSweep(project.runId, Date.parse(project.createdAt))) continue;
       await targets.world.deleteProject(project, project.runId);
       report.deletedProjects.push(project.name);
@@ -120,7 +124,7 @@ export async function sweep(targets: SweepTargets, stateDir: string, now = Date.
   for (const teamId of targets.teamIds) {
     await attempt('team-zone documents', async () => {
       const byRun = new Map<string, Awaited<ReturnType<typeof targets.world.runTeamDocuments>>>();
-      for (const document of await targets.world.runTeamDocuments(teamId)) {
+      for (const document of await targets.world.runTeamDocuments(teamId, { roots: known })) {
         if (!canSweep(document.runId, Date.parse(document.createdAt))) continue;
         // A recorded run's documents found by name (an engine that ran outside the proxy, in Actions) go to its
         // recovery, which checks its record first.

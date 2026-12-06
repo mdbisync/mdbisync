@@ -169,6 +169,13 @@ class FakeLinear {
           .map((document) => this.raw(document));
         return { status: 200, answer: { data: { documents: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } } };
       }
+      case 'TeamDocumentParents': {
+        // Every document of the fake is at the top level of its zone.
+        const nodes = [...this.documents.values()]
+          .filter((document) => document.teamId === variables.team && (variables.archived === true || document.archivedAt === null))
+          .map((document) => ({ id: document.id, parentDocument: null }));
+        return { status: 200, answer: { data: { documents: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } } };
+      }
       case 'RestoreDocument': {
         const document = this.documents.get(String(variables.id));
         if (document === undefined) return { status: 200, answer: { data: null, errors: [{ message: 'Entity not found: Document' }] } };

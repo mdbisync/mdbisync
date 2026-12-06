@@ -715,18 +715,19 @@ async function cleanup(ctx: RunContext): Promise<{ ok: boolean; detail?: string 
     // by title: the run's prefix) are archived through a run project of their team, never trashed: trashed
     // documents count against a team zone's cap and cannot be purged.
     // Reads go through the harness's own editor client, not the app whose budget the scenarios share.
-    const zone = new Map<string, LinearDocument>();
-    await attempt('team-zone documents by id', async () => {
-      for (const document of await live.world.client.getDocuments([...created])) if (document.projectId === null) zone.set(document.id, document);
-    });
+    const zone = new Map<string, LinearDocument & { runId?: string }>();
     for (const team of live.tree.teamZones.keys()) {
       const teamId = live.teams.get(team)?.id;
       if (teamId === undefined) continue;
-      // This run's own documents, trashed ones included: archiving them takes them out of the zone's trash.
+      // This run's own documents, trashed ones included: archiving them takes them out of the zone's trash. Its
+      // top-level page (titled with the run id) and the pages below it come too, parents first.
       await attempt(`team ${team} documents`, async () => {
-        for (const document of await live.world.runTeamDocuments(teamId, { trashed: true })) if (document.runId === ctx.names.runId) zone.set(document.id, document);
+        for (const document of await live.world.runTeamDocuments(teamId, { trashed: true, roots: new Set([ctx.names.runId]) })) if (document.runId === ctx.names.runId) zone.set(document.id, document);
       });
     }
+    await attempt('team-zone documents by id', async () => {
+      for (const document of await live.world.client.getDocuments([...created])) if (document.projectId === null && !zone.has(document.id)) zone.set(document.id, document);
+    });
     await attempt('archiving team-zone documents', () => live.world.archiveRunTeamDocuments([...zone.values()], ctx.names.runId, ctx.names.helperProject('archive'), (document) => created.has(document.id) || runOfTeamTitle(document.title) === ctx.names.runId));
   }
   return problems.length === 0 ? { ok: true } : { ok: false, detail: problems.join('; ') };

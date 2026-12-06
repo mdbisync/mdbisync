@@ -295,8 +295,8 @@ export async function recoverOwned(
   world: Reader,
   owned: Ownership,
   ledger: Pick<OwnershipLedger, 'project' | 'projectDeleted' | 'stateDir'>,
-  /** Live team-zone documents titled with the run's prefix that its record may lack; archived and checked too. */
-  named: ReadonlyArray<LinearDocument> = [],
+  /** Live team-zone documents of the run that its record may lack (`runTeamDocuments`); archived and checked too. */
+  named: ReadonlyArray<LinearDocument & { runId?: string }> = [],
 ): Promise<Recovery> {
   const { runId } = owned;
   const recovery: Recovery = { runId, deletedProjects: [], archivedDocuments: 0, alreadyArchived: 0, verifiedArchived: 0, gone: 0, trashedInDeletedProjects: 0, problems: [] };
@@ -331,7 +331,7 @@ export async function recoverOwned(
   }
   if (foreign.length > 0) throw new OwnershipRefusal(`refusing to recover run ${runId}: ${foreign.join('; ')}`);
   for (const document of named) {
-    if (runOfTeamTitle(document.title) !== runId || document.projectId !== null) throw new OwnershipRefusal(`refusing to recover run ${runId}: document ${document.id} is not a team-zone document of the run`);
+    if ((document.runId ?? runOfTeamTitle(document.title)) !== runId || document.projectId !== null) throw new OwnershipRefusal(`refusing to recover run ${runId}: document ${document.id} is not a team-zone document of the run`);
     if (!zone.some((known) => known.id === document.id) && !owned.documents.has(document.id)) zone.push(document);
   }
 

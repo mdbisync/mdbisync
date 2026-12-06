@@ -54,7 +54,11 @@ export interface RunNames {
    * deletes it when it takes the request.
    */
   scheduleRequest: string;
-  /** Title prefix of the run's team-zone documents. */
+  /**
+   * Title prefix of the run's team-zone documents while folders are title paths. With nested pages only the
+   * run's top-level page carries the run id, as its whole title; the pages below it are found by parent
+   * (`runZoneDocuments`).
+   */
   teamZonePrefix: string;
   /** The i-th project of the run (0-based), for the corpus's project placeholders. */
   project(index: number): string;

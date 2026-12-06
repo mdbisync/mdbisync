@@ -231,7 +231,7 @@ async function cleanup(input: LinearActionInput): Promise<number> {
   const before = await trashCounts(world, teams);
   const named: LinearDocument[] = [];
   // Trashed ones too: a document the engine trashed counts against the zone's cap until it is archived.
-  for (const team of teams) named.push(...(await world.runTeamDocuments(team.id, { trashed: true })).filter((document) => document.runId === runId));
+  for (const team of teams) named.push(...(await world.runTeamDocuments(team.id, { trashed: true, roots: new Set([runId]) })).filter((document) => document.runId === runId));
   const problems: string[] = [];
   // Refuses, changing nothing, when a recorded document or project is not the run's.
   const recovery = await recoverOwned(world, readOwnership(stateDir, runId)!, ledger, named);
