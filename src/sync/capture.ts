@@ -14,7 +14,7 @@ import { MAPPING_FILE_BYTES, MAPPING_TREE_BYTES, MappingBlobBudget, readableBlob
 import { fixLinearText, joinFile, linkedFileCheck, lintRecorded, sameAsLinear, splitFile } from '../format/index.ts';
 import { type LinearDocument, type StopReason, LinearError, LinearStoppedError, describeLinearError, isTransientLinearError } from '../linear/index.ts';
 import { renderStop } from '../run/stop.ts';
-import { documentUrlBase, hasDocumentLinks, linksFromLinear, linksLinearDocuments, linksToLinear, workspaceUrlKey, type LinkSpellings } from '../initial-sync/links.ts';
+import { documentUrlBase, hasDocumentLinks, linkDestinations, linksFromLinear, linksLinearDocuments, linksToLinear, workspaceUrlKey, type LinkSpellings } from '../initial-sync/links.ts';
 import { MarkdownLimitError, linearMarkersAsText, markdownBaseline, withoutTrailingNewlines } from '../format/markdown.ts';
 import { annotatedPlaces, placeId } from '../initial-sync/plan.ts';
 import { checkFileTargets, FileTargetsAddedError } from '../initial-sync/uploads.ts';
@@ -724,7 +724,9 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
         const {text: body, previousBody} = readable.get(doc.id)!;
         const assets = await downloadAssets(path, body, uploads, previousBody, old?.path, new Set(old?.entry.plainFiles));
         const candidate: Candidate = {doc, path, head, assets, files: new Map<string, FileContent>([[path, joinFile(head, assets.body)], ...assets.files])};
-        if (old?.path === path && previousBody !== undefined) candidate.previousBody = previousBody;
+        // A document that only moved keeps the file's text while Linear's is the same: its relative links, which a
+        // move would read from another folder, are compared only where it stays.
+        if (previousBody !== undefined && (old?.path === path || (old !== undefined && !hasRelativeLinks(previousBody)))) candidate.previousBody = previousBody;
         candidates.set(doc.id, candidate);
         resetTarget(doc.id);
         if (old !== undefined) documentIds.delete(old.path);
@@ -1403,4 +1405,13 @@ export async function prepareLfs(git: RunContext['git'], tracked: Oid, changes: 
     }
     return { changes: result, oids: [...new Set(oids)] };
   } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+/**
+ * Whether a body may link or embed anything by a path, which reads differently from another folder: any destination
+ * but a URL with a scheme, a protocol-relative URL or an anchor, and any HTML `src` or `href`.
+ */
+function hasRelativeLinks(body: string): boolean {
+  if (/\b(?:src|href)\s*=/i.test(body)) return true;
+  return linkDestinations(body).some(({url}) => !(url.startsWith('#') || url.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(url)));
 }
