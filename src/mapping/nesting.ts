@@ -11,6 +11,7 @@
 // never renames a document only because its file or folder name encodes the
 // title differently.
 
+import { isGitDirectoryName } from '../state/objects.ts';
 import { titleFolder } from '../sync/paths.ts';
 import { ANNOTATION_FILE } from './annotations.ts';
 import { isMarkdownPath } from './mapping.ts';
@@ -164,16 +165,22 @@ export function folderTextPath(folder: string): string {
   return `${folder}/${ANNOTATION_FILE}`;
 }
 
+/** A file's name that cannot name a folder of documents: `.`, a Git directory, `.github` or `assets`. */
+function unsafeFolderName(name: string): boolean {
+  return name === '.' || name === '..' || isGitDirectoryName(name) || name.toLowerCase() === '.github' || name === 'assets';
+}
+
 /**
  * Where a plain file `x.md` goes when its document gets pages in Linear: `x/README.md`. The file must be able to
- * become a parent (at most three folders deep); a name that would be an `assets` folder is escaped.
+ * become a parent (at most three folders deep). A name no folder of documents may have (`..md`, `.git.md`,
+ * `assets.md`) is escaped as file names from titles are; any other keeps its spelling.
  */
 export function asFolderText(path: string): string {
   if (!isMarkdownPath(path)) throw new Error(`not a plain document file: ${path}`);
   const parts = segments(path.slice(0, -EXTENSION.length));
   const name = parts.pop() as string;
   if (name === 'README' && isParentFolder(parts.join('/'))) throw new Error(`not a plain document file: ${path}`);
-  return folderTextPath([...parts, name === 'assets' ? titleFolder(name) : name].join('/'));
+  return folderTextPath([...parts, unsafeFolderName(name) ? titleFolder(name) : name].join('/'));
 }
 
 /**
@@ -190,7 +197,7 @@ export function childFolder(parent: string | null, title: string): string {
 }
 
 /** Markdown characters escaped in a generated heading, so the folder name reads as plain text. */
-const MARKDOWN = /[\\`*_[\]<>#|~!]/g;
+const MARKDOWN = /[\\`*_[\]<>#|~!&]/g;
 
 /** The text a parent folder without a text gets in Linear: its title as a level-1 heading. */
 export function generatedHeading(title: string): string {

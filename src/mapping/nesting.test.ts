@@ -164,6 +164,10 @@ describe('folder texts', () => {
     assert.equal(asFolderText('a/b/c/x.md'), 'a/b/c/x/README.md');
     assert.deepEqual(nestingOf(asFolderText('a/b/c/x.md')), { parent: 'a/b/c', title: 'x' });
     assert.equal(asFolderText('assets.md'), '%61ssets/README.md');
+    assert.equal(asFolderText('..md'), '%2E/README.md');
+    assert.equal(asFolderText('a/.git.md'), 'a/%2Egit/README.md');
+    assert.equal(asFolderText('.GitHub.md'), '%2EGitHub/README.md');
+    assert.equal(asFolderText('a%20b.md'), 'a%20b/README.md');
     // The zone's own README is a top-level document titled `README`.
     assert.equal(asFolderText('README.md'), 'README/README.md');
   });
@@ -218,7 +222,9 @@ describe('generated heading', () => {
   it('escapes Markdown in the name and reads it back', () => {
     assert.equal(generatedHeading('C #'), '# C \\#\n');
     assert.equal(generatedHeading('my *v2*'), '# my \\*v2\\*\n');
-    for (const title of ['C #', 'my *v2*', ' notes', 'a\\*b', '[x](y)', 'Café']) {
+    assert.equal(generatedHeading('Fish &copy;'), '# Fish \\&copy;\n');
+    assert.equal(isGeneratedHeading('Fish &copy;', '# Fish &copy;\n'), true);
+    for (const title of ['C #', 'my *v2*', ' notes', 'a\\*b', '[x](y)', 'Café', 'Fish &copy;']) {
       assert.equal(isGeneratedHeading(title, generatedHeading(title)), true, title);
     }
     assert.equal(isGeneratedHeading('a\\*b', '# a*b'), false);
