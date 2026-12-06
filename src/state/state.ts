@@ -436,11 +436,13 @@ export async function readIds(git: Git, commit: Oid | null): Promise<IdMap> {
   return map;
 }
 
-function checkUniqueDocumentIds(ids: IdMap): void {
+function checkUniqueDocumentIds(ids: IdMap, folders: ReadonlyMap<string, FolderEntry> = new Map()): void {
   const seen = new Set<string>();
-  for (const entry of ids.values()) {
-    if (seen.has(entry.id)) throw new Error(message('state.duplicate-document-id', {file: IDS_FILE}));
-    seen.add(entry.id);
+  for (const [file, entries] of [[IDS_FILE, ids.values()], [FOLDERS_FILE, folders.values()]] as const) {
+    for (const entry of entries) {
+      if (seen.has(entry.id)) throw new Error(message('state.duplicate-document-id', {file}));
+      seen.add(entry.id);
+    }
   }
 }
 
@@ -603,6 +605,36 @@ export function readSupersededIds(git: Git, commit: Oid | null): Promise<Superse
   return readStringMap(git, commit, SUPERSEDED_IDS_FILE);
 }
 
+/**
+ * Parent documents of folders without a text, by repository folder path (no trailing slash). A folder with a
+ * `README.md` (or a sibling `dir.md`) keeps its parent's id in `ids.json` under that file; one without gets a
+ * parent whose text Linear alone holds, so its id lives here. Kept beside `ids.json`, never in it: every entry
+ * there is a file. A document id is in one of the two at most.
+ */
+export const FOLDERS_FILE = 'folders.json';
+
+export interface FolderEntry {
+  /** The Linear document id of the folder's parent document. */
+  id: string;
+}
+
+/** Repository folder path → its parent document. */
+export type FolderIds = Map<string, FolderEntry>;
+
+/** The folders' parent documents; empty when the commit does not have the file. */
+export async function readFolders(git: Git, commit: Oid | null): Promise<FolderIds> {
+  const folders: FolderIds = new Map();
+  if (commit === null || await git.readBlob(`${commit}:${FOLDERS_FILE}`) === null) return folders;
+  const data = await readJsonFile(git, commit, FOLDERS_FILE);
+  for (const [folder, value] of Object.entries(data)) {
+    const id = (value as { id?: unknown } | null)?.id;
+    if (folder === '' || folder.endsWith('/') || typeof id !== 'string' || id === '') throw new Error(message('state.invalid-entry', { file: FOLDERS_FILE }));
+    folders.set(folder, { id });
+  }
+  checkUniqueDocumentIds(new Map(), folders);
+  return folders;
+}
+
 /** A JSON object of non-empty strings beside `ids.json`; empty when the commit does not have the file. */
 async function readStringMap(git: Git, commit: Oid | null, file: string): Promise<Map<string, string>> {
   if (commit === null) return new Map();
@@ -732,16 +764,19 @@ export async function readLaneBases(git: Git, commit: Oid | null): Promise<LaneB
  * top of `parent`. Returns `parent` when nothing changed, unless `always`.
  * `syncPushed` records the head the sync pushes on the sync branch together
  * with this commit, signed; left out, the record `parent` holds is kept as it is. `laneBases` does the same for the
- * suspended lane's bases (`LANE_BASES_FILE`); null drops them.
+ * suspended lane's bases (`LANE_BASES_FILE`); null drops them. `folders` replaces the folders' parent documents
+ * (`FOLDERS_FILE`), empty drops the file; left out, the folders `parent` holds are kept. A document id may be in
+ * `ids` or in `folders`, never both.
  */
 export async function commitIds(
   git: Git,
   parent: Oid | null,
   ids: IdMap,
   identity: CommitIdentity,
-  options: CommitStateOptions & { sign?: CommitSpec['sign']; reserved?: ReadonlyMap<string, string>; superseded?: ReadonlyMap<string, string>; written?: ReadonlyMap<string, string>; writtenMacs?: ReadonlyMap<string, string>; syncPushed?: PushedRecord; laneBases?: LaneBasesRecord | null } = {},
+  options: CommitStateOptions & { sign?: CommitSpec['sign']; reserved?: ReadonlyMap<string, string>; superseded?: ReadonlyMap<string, string>; written?: ReadonlyMap<string, string>; writtenMacs?: ReadonlyMap<string, string>; syncPushed?: PushedRecord; laneBases?: LaneBasesRecord | null; folders?: ReadonlyMap<string, FolderEntry> } = {},
 ): Promise<Oid> {
-  checkUniqueDocumentIds(ids);
+  const folders = options.folders ?? await readFolders(git, parent);
+  checkUniqueDocumentIds(ids, folders);
   const entries = [...ids.entries()].sort(([a], [b]) => compareStrings(a, b));
   const data = Object.fromEntries(entries.map(([path, entry]) => [path, entry]));
   const files = new Map<string, unknown>([[IDS_FILE, data]]);
@@ -750,6 +785,7 @@ export async function commitIds(
   if (options.superseded !== undefined && options.superseded.size > 0) files.set(SUPERSEDED_IDS_FILE, sorted(options.superseded));
   if (options.written !== undefined && options.written.size > 0) files.set(WRITTEN_FILE, sorted(options.written));
   if (options.writtenMacs !== undefined && options.writtenMacs.size > 0) files.set(WRITTEN_MACS_FILE, sorted(options.writtenMacs));
+  if (folders.size > 0) files.set(FOLDERS_FILE, Object.fromEntries([...folders.entries()].sort(([a], [b]) => compareStrings(a, b)).map(([folder, entry]) => [folder, { id: entry.id }])));
   const syncPushed = options.syncPushed ?? await readSyncPushed(git, parent);
   if (syncPushed !== undefined) files.set(SYNC_PUSHED_FILE, syncPushed.mac === undefined ? { head: syncPushed.head } : { head: syncPushed.head, mac: syncPushed.mac });
   const laneBases = options.laneBases === undefined ? await readLaneBases(git, parent) : options.laneBases;

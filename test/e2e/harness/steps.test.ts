@@ -1714,7 +1714,7 @@ class FakeLinear {
     this.#next += 1;
     const id = `doc-${this.#next}`;
     const now = new Date().toISOString();
-    const document: LinearDocument = { id, title, slugId: `${String(this.#next).padStart(12, '0')}`, icon: null, color: null, content, documentContentId: `content-${id}`, projectId: place.projectId ?? null, teamId: place.teamId ?? 'team-eng', trashed: false, archivedAt: null, createdAt: now, updatedAt: now };
+    const document: LinearDocument = { id, title, slugId: `${String(this.#next).padStart(12, '0')}`, icon: null, color: null, content, documentContentId: `content-${id}`, projectId: place.projectId ?? null, teamId: place.teamId ?? 'team-eng', parentId: null, trashed: false, archivedAt: null, createdAt: now, updatedAt: now };
     this.documents.set(id, document);
     return document;
   }

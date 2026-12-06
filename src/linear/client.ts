@@ -55,6 +55,8 @@ export interface LinearDocument {
   documentContentId: string | null;
   projectId: string | null;
   teamId: string | null;
+  /** The parent document of a page; `null` for a top-level document. */
+  parentId: string | null;
   trashed: boolean;
   archivedAt: string | null;
   createdAt: string;
@@ -71,6 +73,8 @@ export interface CreateDocumentInput {
   color?: string;
   /** A client-chosen id, so a retried create cannot make a duplicate. */
   id?: string;
+  /** Creates a page under this document, which must be in the same place. */
+  parentDocumentId?: string;
 }
 
 export interface CreateOptions {
@@ -92,6 +96,11 @@ export interface DocumentPatch {
   color?: string | null;
   projectId?: string | null;
   teamId?: string | null;
+  /**
+   * Moves the document under this parent (its pages follow), or to the top level with `null`. The place follows
+   * the parent; setting only `projectId` or `teamId` on a page detaches it from its parent.
+   */
+  parentDocumentId?: string | null;
 }
 
 export interface ListOptions {
@@ -143,12 +152,14 @@ const DOCUMENT_FIELDS = `
   id title slugId icon color trashed archivedAt createdAt updatedAt documentContentId
   content @include(if: $withContent)
   project { id }
-  team { id }`;
+  team { id }
+  parentDocument { id }`;
 
-interface RawDocument extends Omit<LinearDocument, 'projectId' | 'teamId' | 'trashed'> {
+interface RawDocument extends Omit<LinearDocument, 'projectId' | 'teamId' | 'parentId' | 'trashed'> {
   trashed: boolean | null;
   project: { id: string } | null;
   team: { id: string } | null;
+  parentDocument?: { id: string } | null;
 }
 
 interface PageInfo {
@@ -327,7 +338,8 @@ export class LinearClient {
         if (found !== undefined) {
           this.stats.wrote('CreateDocument');
           const contentAsSent = sameContent(found.content ?? '', input.content ?? '');
-          const samePlace = place.projectId !== undefined ? found.projectId === place.projectId : found.teamId === place.teamId && found.projectId === null;
+          const samePlace = (place.projectId !== undefined ? found.projectId === place.projectId : found.teamId === place.teamId && found.projectId === null)
+            && found.parentId === (input.parentDocumentId ?? null);
           if (!contentAsSent || !samePlace || found.title.normalize('NFC') !== input.title.normalize('NFC') || found.trashed || found.archivedAt !== null) throw new LinearCreateEditedError('CreateDocument', found, contentAsSent);
           return found;
         }
@@ -771,8 +783,8 @@ function succeeded<P extends { success: boolean }>(operation: string, payload: P
 }
 
 function toDocument(raw: RawDocument): LinearDocument {
-  const { project, team, trashed, ...rest } = raw;
-  return { ...rest, projectId: project?.id ?? null, teamId: team?.id ?? null, trashed: trashed === true };
+  const { project, team, parentDocument, trashed, ...rest } = raw;
+  return { ...rest, projectId: project?.id ?? null, teamId: team?.id ?? null, parentId: parentDocument?.id ?? null, trashed: trashed === true };
 }
 
 /** Linear no longer knows the page cursor the request sent. */

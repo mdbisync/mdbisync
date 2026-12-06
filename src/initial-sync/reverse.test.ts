@@ -1414,7 +1414,7 @@ describe('planning an initial sync from Linear', () => {
     content: '',
     documentContentId: null,
     projectId: 'project-api',
-    teamId: null,
+    teamId: null, parentId: null,
     trashed: false,
     archivedAt: null,
     createdAt,

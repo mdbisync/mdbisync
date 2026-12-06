@@ -9,7 +9,7 @@ import { FakeLinear } from './fake-linear.ts';
 const id = '11111111-1111-4111-8111-111111111111';
 const document: LinearDocument = {
   id: 'document-one', documentContentId: 'content-one', title: 'Notes', slugId: 'notes',
-  content: 'Resolved text.', icon: 'Alert', color: '#F2994A', projectId: null, teamId: 'team-one',
+  content: 'Resolved text.', icon: 'Alert', color: '#F2994A', projectId: null, teamId: 'team-one', parentId: null,
   trashed: false, archivedAt: null, createdAt: '', updatedAt: '',
 };
 

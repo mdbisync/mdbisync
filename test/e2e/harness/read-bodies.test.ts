@@ -159,7 +159,7 @@ it('refuses missing and out-of-run documents without writing a partial report', 
   };
   await assert.rejects(readHeldBodies(runDir, ['docs/garden.md'], deps), /document is missing/);
   documents = [{
-    id: 'doc-1', title: `${runId}/Garden notes`, content: 'Outside the run', projectId: null, teamId: 'other-team',
+    id: 'doc-1', title: `${runId}/Garden notes`, content: 'Outside the run', projectId: null, teamId: 'other-team', parentId: null,
     slugId: '', icon: null, color: null, documentContentId: null, trashed: false, archivedAt: null, createdAt: '', updatedAt: '',
   }];
   await assert.rejects(readHeldBodies(runDir, ['docs/garden.md'], deps), /outside the held run/);

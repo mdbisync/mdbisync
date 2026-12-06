@@ -40,7 +40,7 @@ function doc(title: string, extra: Partial<LinearDocument> = {}): LinearDocument
     color: null,
     documentContentId: null,
     projectId: null,
-    teamId: null,
+    teamId: null, parentId: null,
     trashed: false,
     archivedAt: null,
     createdAt: `2026-01-01T00:00:${String(created).padStart(2, '0')}Z`,

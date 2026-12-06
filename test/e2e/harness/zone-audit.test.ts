@@ -44,7 +44,7 @@ class SharedLinear {
     this.#next += 1;
     const id = `doc-${this.#next}`;
     const document: LinearDocument = { id, title, slugId: String(this.#next).padStart(12, '0'), icon: null, color: null, content, documentContentId: `content-${id}`,
-      projectId: place.projectId ?? null, teamId: place.teamId, trashed: false, archivedAt: null, createdAt: '', updatedAt: '' };
+      projectId: place.projectId ?? null, teamId: place.teamId, parentId: null, trashed: false, archivedAt: null, createdAt: '', updatedAt: '' };
     this.documents.set(id, document);
     return document;
   }

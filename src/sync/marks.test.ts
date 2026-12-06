@@ -10,7 +10,7 @@ const conflicted = `${MARKERS.git}\n\nfirst\n\n${MARKERS.linear}\n\nsecond\n\n${
 class World implements MarkClient {
   document: LinearDocument = {
     id: 'document-one', title: 'Release notes', slugId: 'release-notes', icon: ':fire:', color: '#123456',
-    content: conflicted, documentContentId: 'content-one', projectId: 'project-one', teamId: null,
+    content: conflicted, documentContentId: 'content-one', projectId: 'project-one', teamId: null, parentId: null,
     trashed: false, archivedAt: null, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
   };
   entry: IdEntry = { id: 'document-one' };

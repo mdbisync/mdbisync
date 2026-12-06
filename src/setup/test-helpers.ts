@@ -38,6 +38,8 @@ export interface FakeDocument {
   title: string;
   projectId?: string;
   teamId?: string;
+  /** The parent of a page, always in the same project or team zone. */
+  parentDocumentId?: string;
   createdAt: string;
   /** Moves forward on every change; `createdAt` when absent. */
   updatedAt?: string;
@@ -550,6 +552,8 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
       // As measured: Linear refuses to restore a trashed document whose project was deleted.
       return json(200, { errors: [{ message: 'Project not found', extensions: { code: 'INPUT_ERROR' } }], data: null });
     }
+    const refusal = nestingRefusal(world, operationName, variables);
+    if (refusal !== undefined) return json(200, { errors: [{ message: refusal[0], extensions: { code: 'INPUT_ERROR', userPresentableMessage: refusal[1] } }], data: null });
     // Linear refuses a client-chosen comment id it already holds (measured 2026-11-10: INPUT_ERROR "conflict on insert of Comment").
     const commentId = operationName === 'CommentOnDocument' ? (variables.input as { id?: string }).id : undefined;
     if (commentId !== undefined && world.linear.comments.has(commentId)) return json(200, { errors: [{ message: 'conflict on insert of Comment', extensions: { code: 'INPUT_ERROR' } }], data: null });
@@ -638,17 +642,78 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
   return json(400, { errors: [{ message: `unknown operation ${operationName}`, extensions: { code: 'INPUT_ERROR' } }] });
 }
 
+/** The most levels Linear nests documents, counting the top one (measured 2026-12-05). */
+const PAGE_LEVELS = 5;
+
+/** The level of a document: 1 at the top. */
+function levelOf(world: FakeWorld, document: FakeDocument): number {
+  const parent = world.linear.documents.find((d) => d.id === document.parentDocumentId);
+  return parent === undefined ? 1 : levelOf(world, parent) + 1;
+}
+
+/** The pages below a document, at every depth. */
+function descendantsOf(world: FakeWorld, document: FakeDocument): FakeDocument[] {
+  const children = world.linear.documents.filter((d) => d.parentDocumentId === document.id);
+  return children.flatMap((child) => [child, ...descendantsOf(world, child)]);
+}
+
+/** How many levels a document and its pages take: 1 without pages. */
+function heightOf(world: FakeWorld, document: FakeDocument): number {
+  const children = world.linear.documents.filter((d) => d.parentDocumentId === document.id);
+  return 1 + Math.max(0, ...children.map((child) => heightOf(world, child)));
+}
+
+function samePlace(document: FakeDocument, place: { projectId?: string | null; teamId?: string | null }): boolean {
+  if (place.projectId != null) return document.projectId === place.projectId;
+  if (place.teamId != null) return document.projectId === undefined && document.teamId === place.teamId;
+  return true;
+}
+
+/** Moves a document to a project or a team zone, without touching its `updatedAt`. */
+function placeIn(document: FakeDocument, place: { projectId?: string; teamId?: string }): void {
+  if (place.projectId !== undefined) {
+    document.projectId = place.projectId;
+    delete document.teamId;
+  } else if (place.teamId !== undefined) {
+    document.teamId = place.teamId;
+    delete document.projectId;
+  }
+}
+
+/**
+ * Linear's refusals of a page create or move, as measured on 2026-12-05: a parent in another place, a sixth level,
+ * a parent in the trash. `[message, userPresentableMessage]`; undefined when the write may go ahead.
+ */
+function nestingRefusal(world: FakeWorld, operation: string, variables: Record<string, unknown>): [string, string] | undefined {
+  if (operation !== 'CreateDocument' && operation !== 'UpdateDocument') return undefined;
+  const input = variables.input as { parentDocumentId?: string | null; projectId?: string | null; teamId?: string | null };
+  if (typeof input.parentDocumentId !== 'string') return undefined;
+  const parent = world.linear.documents.find((d) => d.id === input.parentDocumentId);
+  if (parent === undefined) return ['Entity not found: Document', 'Could not find referenced Document.'];
+  if (parent.trashed === true) return ['Entity is trashed: document', 'Could not modify trashed document.'];
+  if (!samePlace(parent, input)) return ['Page container mismatch', 'A page must be in the same project, initiative, team, issue, release, or cycle as its parent.'];
+  const moved = operation === 'UpdateDocument' ? world.linear.documents.find((d) => d.id === variables.id) : undefined;
+  if (moved !== undefined && (moved.id === parent.id || descendantsOf(world, moved).includes(parent))) return ['Page parent invalid', 'A document cannot be moved under itself.'];
+  const height = moved === undefined ? 1 : heightOf(world, moved);
+  if (levelOf(world, parent) + height > PAGE_LEVELS) return ['Page depth exceeded', `Document pages can only be nested ${PAGE_LEVELS} levels deep.`];
+  return undefined;
+}
+
 /** Applies a document create, update or trash to the fake's documents and answers like Linear; undefined for other mutations. */
 function documentMutation(world: FakeWorld, operation: string, variables: Record<string, unknown>): Record<string, unknown> | undefined {
   const documents = world.linear.documents;
   if (operation === 'CreateDocument') {
-    const input = variables.input as { id?: string; title: string; content?: string; projectId?: string; teamId?: string };
+    const input = variables.input as { id?: string; title: string; content?: string; projectId?: string; teamId?: string; parentDocumentId?: string };
+    // A page lives in its parent's place (a refused mismatch was answered already).
+    const parent = documents.find((d) => d.id === input.parentDocumentId);
+    const place = parent !== undefined ? parent : input;
     const document: FakeDocument = {
       id: input.id ?? `doc-${documents.length + 1}`,
       title: input.title,
       content: world.linear.store(input.content ?? ''),
       createdAt: new Date(Date.UTC(2026, 0, 2, 0, 0, documents.length)).toISOString(),
-      ...(input.projectId !== undefined ? { projectId: input.projectId } : { teamId: input.teamId as string }),
+      ...(place.projectId !== undefined ? { projectId: place.projectId } : { teamId: place.teamId as string }),
+      ...(parent !== undefined ? { parentDocumentId: parent.id } : {}),
     };
     documents.push(document);
     return { documentCreate: { success: true, document: documentNode(document, true) } };
@@ -663,19 +728,22 @@ function documentMutation(world: FakeWorld, operation: string, variables: Record
       color?: string | null;
       projectId?: string | null;
       teamId?: string | null;
+      parentDocumentId?: string | null;
     };
     if (input.content !== undefined) document.content = world.linear.store(input.content);
     if (input.title !== undefined) document.title = input.title;
     if (input.icon !== undefined) document.icon = input.icon;
     if (input.color !== undefined) document.color = input.color;
-    // A document belongs to a project or, without one, to a team (the team zone).
-    if (input.projectId != null) {
-      document.projectId = input.projectId;
-      delete document.teamId;
-    } else if (input.teamId != null) {
-      document.teamId = input.teamId;
-      delete document.projectId;
-    }
+    // A document belongs to a project or, without one, to a team (the team zone). A page follows its parent, and
+    // its own pages follow it without a change of their `updatedAt`. As measured, a place set without a parent
+    // detaches a page.
+    const parent = typeof input.parentDocumentId === 'string' ? documents.find((d) => d.id === input.parentDocumentId) : undefined;
+    const place = parent !== undefined
+      ? { ...(parent.projectId !== undefined ? { projectId: parent.projectId } : { teamId: parent.teamId as string }) }
+      : { ...(input.projectId != null ? { projectId: input.projectId } : input.teamId != null ? { teamId: input.teamId } : {}) };
+    if (parent !== undefined) document.parentDocumentId = parent.id;
+    else if (input.parentDocumentId === null || input.projectId != null || input.teamId != null) delete document.parentDocumentId;
+    for (const moved of [document, ...descendantsOf(world, document)]) placeIn(moved, place);
     touch(document);
     return { documentUpdate: { success: true, document: documentNode(document, variables.withContent === true) } };
   }
@@ -693,9 +761,11 @@ function documentMutation(world: FakeWorld, operation: string, variables: Record
   if (operation === 'TrashDocument') {
     const document = documents.find((d) => d.id === variables.id);
     if (document !== undefined) {
-      // `documentDelete` only moves the document to the trash, and sets `archivedAt` with it.
+      // `documentDelete` only moves the document to the trash, and sets `archivedAt` with it. Its pages are archived
+      // with the same time, not trashed, and keep their `updatedAt`.
       document.trashed = true;
       document.archivedAt = new Date().toISOString();
+      for (const page of descendantsOf(world, document)) page.archivedAt ??= document.archivedAt;
       touch(document);
     }
     return { documentDelete: { success: document !== undefined } };
@@ -737,6 +807,9 @@ function documentMutation(world: FakeWorld, operation: string, variables: Record
   if (operation === 'RestoreDocument') {
     const document = documents.find((d) => d.id === variables.id);
     if (document !== undefined) {
+      // Restoring a parent restores the pages archived with it; a page trashed on its own stays in the trash.
+      const archivedAt = document.archivedAt;
+      for (const page of descendantsOf(world, document)) if (page.trashed !== true && page.archivedAt === archivedAt) delete page.archivedAt;
       delete document.trashed;
       delete document.archivedAt;
       touch(document);
@@ -792,6 +865,7 @@ function documentNode(d: FakeDocument, withContent: boolean) {
     updatedAt: d.updatedAt ?? d.createdAt,
     project: d.projectId !== undefined ? { id: d.projectId } : null,
     team: d.projectId === undefined && d.teamId !== undefined ? { id: d.teamId } : null,
+    parentDocument: d.parentDocumentId !== undefined ? { id: d.parentDocumentId } : null,
     ...(withContent ? { content: d.content ?? '' } : {}),
   };
 }

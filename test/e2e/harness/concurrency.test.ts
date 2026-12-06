@@ -57,7 +57,7 @@ it('requires the audited contract and excludes workspace-wide scenarios', () => 
 });
 
 function doc(id: string, projectId: string | null, teamId: string, title: string): LinearDocument {
-  return { id, projectId, teamId, title, content: 'Ordinary notes.\n', slugId: id, icon: null, color: null, documentContentId: id, trashed: false, archivedAt: null, createdAt: '', updatedAt: '' };
+  return { id, projectId, teamId, parentId: null, title, content: 'Ordinary notes.\n', slugId: id, icon: null, color: null, documentContentId: id, trashed: false, archivedAt: null, createdAt: '', updatedAt: '' };
 }
 
 it('interleaves two runs through production reads, content checks and assertion subjects with solo-equivalent results', async () => {

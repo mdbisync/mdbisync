@@ -30,7 +30,7 @@ class FakeLinear {
   }
 
   document(id: string, fields: Partial<LinearDocument>): void {
-    this.documents.set(id, { id, title: id, slugId: id, icon: null, color: null, content: 'Body\n', documentContentId: null, projectId: null, teamId: null,
+    this.documents.set(id, { id, title: id, slugId: id, icon: null, color: null, content: 'Body\n', documentContentId: null, projectId: null, teamId: null, parentId: null,
       trashed: false, archivedAt: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...fields });
   }
 
