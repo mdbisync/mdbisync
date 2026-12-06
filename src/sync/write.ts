@@ -72,6 +72,7 @@ import { clearRelease, dropUnverifiedReleases } from './release-provenance.ts';
 import { type ConflictNotices, noConflictNotices, reconcileDocumentMark, releasedHold } from './marks.ts';
 import { stableId } from './stable-id.ts';
 import { listPaths } from '../state/objects.ts';
+import { pathLinks } from '../initial-sync/provenance.ts';
 import { suspendedPaths } from './suspended.ts';
 import { matchesObservedBody, matchesVerifiedObservedBody, observedBlobs, observedFields, recordedTrailers, verifiedObservedDigest } from './recorded.ts';
 import { message } from '../messages.ts';
@@ -1251,6 +1252,15 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       changes.set(path, oid === undefined ? null : (tipBlobs.get(oid) as Buffer));
     }
 
+    // A held document written now had no link to a repository file that exists; a plain link to one that is absent
+    // keeps its provenance unknown, so the file stays plain should it come back after the hold is released.
+    for (const path of held) {
+      const entry = nextIds.get(path);
+      const file = merge.result.get(path);
+      if (!stored.has(path) || entry === undefined || file === undefined) continue;
+      const absent = pathLinks(path, splitFile(textOf(file)).body).filter((target) => !resultFiles.has(target));
+      if (absent.length > 0) nextIds.set(path, {...entry, plainFiles: [...new Set([...entry.plainFiles ?? [], ...absent])]});
+    }
     const parents = merged ? [linearTip as Oid, tracked] : [linearTip as Oid];
     // The ids ref can be rebuilt from this first-parent history. A move changes
     // which repository paths a repaired relative link protects, even when

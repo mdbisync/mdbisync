@@ -466,6 +466,22 @@ describe('an initial sync keeps plain-link provenance', () => {
     await assertHeld(AGAIN);
   });
 
+  it('with every state ref deleted: a held document written while a file it links is absent keeps that link plain', async () => {
+    await leftOutForUnknownProvenance();
+    // The file the member linked is gone, and the other link is now an image: nothing holds the document back.
+    await gitDelete(SECRET);
+    await h.gitEdit(ITEM, '# Item 0\n\n![Shared data](../../public.csv)\n\n[Records](../../records.csv)\n');
+    const written = await h.sync();
+    assert.equal(written.result.exitCode, 0, written.result.stderr);
+    assert.deepEqual(written.report.sync?.leftOutAtWrite, []);
+    assert.deepEqual((await h.ids() as Record<string, { plainFiles?: string[] }>)[ITEM]?.plainFiles, [SECRET]);
+    // The file comes back after the hold is released: a later sync does not upload it.
+    await h.gitEdit(SECRET, 'name,value\nExample,44\n');
+    await h.gitEdit(ITEM, `${await h.show(`refs/heads/main:${ITEM}`)}\nA repository edit.\n`);
+    for (let attempt = 0; attempt < 3; attempt += 1) assert.equal((await h.sync()).result.exitCode, 0);
+    assert.ok(!h.world.linear.uploads.some((upload) => upload.filename === SECRET), 'a sync uploaded the file once it came back');
+  });
+
   it('with every state ref deleted: a record that names the left-out document only by its id still holds it', async () => {
     await leftOutForUnknownProvenance();
     // An earlier version's record: the document's id only.
