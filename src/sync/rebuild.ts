@@ -21,7 +21,7 @@
 
 import { lintRecorded } from '../format/index.ts';
 import { type DocumentPlace, type LinearClient, type LinearFacts, lengthRefusal } from '../linear/index.ts';
-import { type MappedDocument, type Nesting, type Place } from '../mapping/index.ts';
+import { type MappedDocument, type Nesting, type Place, childFolder, folderTitle } from '../mapping/index.ts';
 import { type PlaceCheck } from './tracked-places.ts';
 import { INITIAL_RECORD_SUBJECTS } from '../initial-sync/index.ts';
 import { placeId } from '../initial-sync/plan.ts';
@@ -30,6 +30,7 @@ import { resolveTargets } from '../setup/linear.ts';
 import { type FolderIds, type Git, type IdMap, type Oid, isAncestor } from '../state/index.ts';
 import { type Side, lastSynchronized } from './merge.ts';
 import { documentPath, fileTitle } from './paths.ts';
+import { suffixedFolder } from './placement.ts';
 
 export interface RebuildInput {
   git: Git;
@@ -54,6 +55,9 @@ export interface RebuiltIds {
   folders: FolderIds;
 }
 
+/** A folder name with capture's collision suffix: `~` and 12 hex characters of a hash of its page's id. */
+const SUFFIXED = /~[0-9a-f]{12}$/;
+
 export async function rebuildIds({ git, record, linear, facts, targets, allowedPlace, documents, files: treeFiles, unmapped }: RebuildInput): Promise<RebuiltIds> {
   const placeKeyOf = (place: DocumentPlace) => ('projectId' in place ? `project:${place.projectId}` : `team:${place.teamId}`);
   /** A title under a parent folder (`null` at the top level) in a place. */
@@ -66,6 +70,8 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
   const folderSlots = new Map<string, string>();
   /** Folders whose page is a text file's document, by that file. */
   const textFolders = new Map<string, string>();
+  /** Folders named `<title>~<hash of the page's id>`, by their own name, with their text file if they have one. */
+  const suffixedSlots = new Map<string, { folder: string; text?: string }>();
   const places = new Map<string, DocumentPlace>();
   /** Files by place, for the paths capture gives: the zone folder, the parent folder, and the path. */
   const byPlace = new Map<string, Array<{ zone: string; parent: string | null; path: string }>>();
@@ -117,10 +123,14 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     for (let folder = nesting.parent; folder !== null;) {
       const slash = folder.lastIndexOf('/');
       const above = slash < 0 || folder.slice(0, slash) === zone || folder.slice(0, slash).length < zone.length ? null : folder.slice(0, slash);
-      const key = keyOf(place, above, folder.slice(slash + 1));
+      const name = folder.slice(slash + 1);
+      // A folder name is the title it is written for (`%2Ddraft` for `-draft`).
+      const key = keyOf(place, above, folderTitle(name));
       const text = files.get(key);
       if (text !== undefined) textFolders.set(text, folder);
       else if (!folderSlots.has(key)) folderSlots.set(key, folder);
+      // A folder capture named for a page whose title another page took first: matched by the page's id below.
+      if (SUFFIXED.test(name)) suffixedSlots.set(keyOf(place, above, name), { folder, ...(text === undefined ? {} : { text }) });
       folder = above;
     }
   }
@@ -155,8 +165,9 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     const parent = document.parentId === null ? null : pageFolders.get(document.parentId);
     if (parent === undefined) continue;
     const key = keyOf(place, parent, fileTitle(document.title));
-    const path = files.get(key) ?? (parent === null ? legacyFiles.get(legacyKeyOf(place, fileTitle(document.title))) : undefined);
-    const folder = folderSlots.get(key);
+    const suffixed = suffixedSlots.get(keyOf(place, parent, suffixedFolder(childFolder(null, document.title), document.id)));
+    const path = files.get(key) ?? suffixed?.text ?? (parent === null ? legacyFiles.get(legacyKeyOf(place, fileTitle(document.title))) : undefined);
+    const folder = folderSlots.get(key) ?? suffixed?.folder;
     if (path !== undefined && !ids.has(path)) mapFile(path, document.id);
     else if (folder !== undefined && !folders.has(folder) && !gone(document)) {
       folders.set(folder, { id: document.id });

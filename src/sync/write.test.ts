@@ -839,6 +839,86 @@ describe('sync: the tracked branch to Linear', () => {
     await assertIdempotent();
   });
 
+  it('a removed folder\'s page is not trashed while a page under it stays: its own trash waits', async () => {
+    await commit({
+      'eng/notes/guides/README.md': `# Guides\n\nHow to do things. ${CANARY}\n`,
+      'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n`,
+      'eng/notes/guides/upgrade.md': `# Upgrade\n\nRun the upgrade. ${CANARY}\n`,
+    });
+    assert.equal((await sync()).result.exitCode, 0);
+    const page = await documentOf('eng/notes/guides/README.md');
+    const upgrade = await documentOf('eng/notes/guides/upgrade.md');
+    afterCapture(() => { upgrade.content = `# Upgrade\n\nTyped in Linear meanwhile. ${CANARY}`; touch(upgrade); });
+    await commit({ 'eng/notes/guides/README.md': null, 'eng/notes/guides/install.md': null, 'eng/notes/guides/upgrade.md': null });
+    const { result, report } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.sync?.skipped, [
+      { path: 'eng/notes/guides/upgrade.md', reason: 'edited-in-linear' },
+      { path: 'eng/notes/guides/README.md', reason: 'pages-remain' },
+    ]);
+    assert.deepEqual(report.sync?.trashed, ['eng/notes/guides/install.md']);
+    assert.deepEqual([page.trashed, upgrade.trashed, upgrade.parentDocumentId], [undefined, undefined, page.id]);
+  });
+
+  it('a removed folder\'s page someone wrote in since it was made stays, for capture to take in', async () => {
+    await commit({ 'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const page = await pageOf('eng/notes/guides');
+    afterCapture(() => { page.content = `# guides\n\nNotes typed in Linear. ${CANARY}`; touch(page); });
+    await commit({ 'eng/notes/guides/install.md': null });
+    const { result, report } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.sync?.trashed, ['eng/notes/guides/install.md']);
+    assert.equal(page.trashed, undefined);
+    assert.equal((await folderPages())['eng/notes/guides']?.id, page.id);
+  });
+
+  it('a folder git moves to another project with its README keeps its page: no second page is made', async () => {
+    await commit({
+      'eng/notes/guides/README.md': `# Guides\n\nHow to do things. ${CANARY}\n`,
+      'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n`,
+    });
+    assert.equal((await sync()).result.exitCode, 0);
+    const page = await documentOf('eng/notes/guides/README.md');
+    const install = await documentOf('eng/notes/guides/install.md');
+    const before = world.linear.documents.length;
+    await commit({}, [['eng/notes/guides', 'combined/guides']]);
+    const { result, writes, report } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.ok(!writes.includes('CreateDocument'), writes.join(', '));
+    assert.equal(world.linear.documents.length, before);
+    assert.equal((await documentOf('combined/guides/README.md')).id, page.id);
+    assert.deepEqual([page.projectId, page.parentDocumentId ?? null], [install.projectId, null]);
+    assert.equal(install.parentDocumentId, page.id);
+    await assertConverged();
+  });
+
+  it('a folder whose README is left out gets a page with only its heading; its files go under it', async () => {
+    await commit({
+      'eng/notes/guides/README.md': `# Guides\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n`,
+      'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n`,
+    });
+    const { result, report } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.ok(report.sync?.leftOut.some((entry) => entry.path === 'eng/notes/guides/README.md'));
+    const page = await pageOf('eng/notes/guides');
+    assert.deepEqual([page.title, page.content], ['guides', '# guides\n']);
+    assert.equal((await documentOf('eng/notes/guides/install.md')).parentDocumentId, page.id);
+    assert.equal((await ids())['eng/notes/guides/README.md'], undefined);
+  });
+
+  it('a file git renames whose document was moved under another page in Linear since the capture is not written', async () => {
+    await commit({ 'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const install = await documentOf('eng/notes/guides/install.md');
+    afterCapture(() => { delete install.parentDocumentId; touch(install); });
+    await commit({}, [['eng/notes/guides/install.md', 'eng/notes/guides/setup.md']]);
+    const { result, report } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/setup.md', reason: 'edited-in-linear' }]);
+    assert.deepEqual([install.title, install.parentDocumentId], ['install', undefined]);
+  });
+
   it('a document edited in Linear since the capture is not overwritten; the record is an ordinary commit', async () => {
     const document = await documentOf('eng/notes/review.md');
     afterCapture(() => { document.content = `# Review\n\nTyped in Linear meanwhile. ${CANARY}`; touch(document); });

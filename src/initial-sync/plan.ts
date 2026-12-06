@@ -73,6 +73,8 @@ export interface InitialSyncPlan {
   leftOut: LeftOutEntry[];
   /** Absent: none. */
   pages?: PageEntry[];
+  /** Folders without a text that no listed page matches: the run creates a page for each, in its place. */
+  newPages?: Array<{ folder: string; place: Place }>;
 }
 
 /** One place's documents; the planner ignores archived and trashed ones. */
@@ -194,6 +196,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   // has; a folder's text has its folder's title path, and so has the page of a folder without a text.
   const titlePaths = new Map<string, string>();
   const pageSlots = new Map<string, string>();
+  const slotPlaces = new Map<string, Place>();
   for (const { place, folder } of annotatedPlaces(mapping.zones)) {
     const nesting = mapping.nesting.get(folder);
     if (nesting === undefined) continue;
@@ -209,7 +212,10 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     const inZone = (relative: string) => (folder === '' ? relative : `${folder}/${relative}`);
     for (const parent of nesting.folders) {
       if (parent.text !== undefined) titlePaths.set(inZone(parent.text), folderPath(parent.folder));
-      else pageSlots.set(titleIn(place, folderPath(parent.folder)), inZone(parent.folder));
+      else {
+        pageSlots.set(titleIn(place, folderPath(parent.folder)), inZone(parent.folder));
+        slotPlaces.set(inZone(parent.folder), place);
+      }
     }
     for (const [relative, own] of nesting.documents) {
       if (!titlePaths.has(inZone(relative))) titlePaths.set(inZone(relative), own.parent === null ? own.title : `${folderPath(own.parent)}/${own.title}`);
@@ -293,6 +299,8 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   plan.trash = byPath(plan.trash);
   plan.leftOut = byPath([...leftOut.values()]);
   pages.sort((a, b) => compare(a.folder, b.folder));
+  const kept = new Set(pages.map((page) => page.folder));
+  plan.newPages = [...slotPlaces].filter(([folder]) => !kept.has(folder)).map(([folder, place]) => ({ folder, place })).sort((a, b) => compare(a.folder, b.folder));
   return plan;
 }
 
@@ -347,11 +355,6 @@ export function leaveOutAtWrite(plan: InitialSyncPlan, entries: ReadonlyArray<{ 
 }
 
 /**
- * A document matches a file when its title equals the file's title in the
- * same place, compared in Unicode NFC (a file name may be stored decomposed)
- * and with case: a title that differs only in case is another document.
- */
-/**
  * A listed document's title path: its parents' titles and its own, joined by `/`. A parent that is not a live listed
  * document of the place ends the path there, as at the top level.
  */
@@ -368,6 +371,11 @@ function listedTitlePaths(documents: readonly LinearDocument[]): (document: Line
   };
 }
 
+/**
+ * A document matches a file when its title equals the file's title in the
+ * same place, compared in Unicode NFC (a file name may be stored decomposed)
+ * and with case: a title that differs only in case is another document.
+ */
 function titleIn(place: Place, title: string): string {
   return `${placeKey(place)}\0${title.normalize('NFC')}`;
 }

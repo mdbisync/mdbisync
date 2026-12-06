@@ -228,7 +228,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
 
   const sources = await readPlanSources(context, { withContent: true });
   const plan = planInitialSync(sources.input);
-  plan.capacity = assessCapacity(context, sources.containers, plan.create, options.documentCap);
+  plan.capacity = assessCapacity(context, sources.containers, [...plan.create, ...(plan.newPages ?? [])], options.documentCap);
   const texts = sources.input.texts;
 
   const expected: StateSnapshot = { ...fetched.state };
@@ -736,6 +736,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         nesting: sources.input.mapping.nesting,
         ids: new Map([...ids].filter(([path]) => synced.has(path)).map(([path, entry]) => [path, entry.id])),
         folders,
+        // A folder text this run left out (too long, a refused upload) gets a page with only its heading.
+        synchronized: synced,
         listed: (place) => listing.get(containerKey(context, place)) ?? [],
         reservedIds: new Set(),
         newId,

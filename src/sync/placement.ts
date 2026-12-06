@@ -30,7 +30,8 @@ export interface PlacementInput {
   limit?: number;
   /**
    * The files that are synchronized, by repository path. A folder gets a page only while one of them lies below it:
-   * a folder whose files are all left out has nothing to hold.
+   * a folder whose files are all left out has nothing to hold. A folder whose text file is not one of them is planned
+   * as a folder without a text.
    */
   synchronized?: ReadonlySet<string>;
 }
@@ -59,7 +60,12 @@ export function planPlacement(input: PlacementInput): Placement {
     const all = input.nesting.get(folder) as ZoneNesting;
     const synchronized = input.synchronized;
     const holds = (parent: string) => synchronized === undefined || [...synchronized].some((path) => path.startsWith(`${inZoneOf(folder, parent)}/`));
-    const nesting: ZoneNesting = { ...all, folders: all.folders.filter((parent) => holds(parent.folder)) };
+    // A folder whose text file is left out is a folder without a text here: its page holds only its heading.
+    const textSynchronized = (text: string) => synchronized === undefined || synchronized.has(inZoneOf(folder, text));
+    const nesting: ZoneNesting = {
+      ...all,
+      folders: all.folders.filter((parent) => holds(parent.folder)).map(({ text, ...parent }) => (text === undefined || !textSynchronized(text) ? parent : { ...parent, text })),
+    };
     const place = placeOf(zone);
     const inZone = (path: string) => inZoneOf(folder, path);
     const paths = new Set([...nesting.documents.keys(), ...nesting.folders.flatMap((parent) => (parent.text === undefined ? [] : [parent.text]))]);
@@ -104,7 +110,7 @@ export function planPlacement(input: PlacementInput): Placement {
 }
 
 /** The folder name capture gives a parent whose title's folder another parent took first. */
-function suffixedFolder(folder: string, id: string): string {
+export function suffixedFolder(folder: string, id: string): string {
   return `${folder}~${createHash('sha256').update(id).digest('hex').slice(0, 12)}`;
 }
 

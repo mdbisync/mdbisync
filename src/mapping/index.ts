@@ -40,6 +40,7 @@ export {
   childFolder,
   folderNesting,
   folderTextPath,
+  folderTitle,
   generatedHeading,
   isGeneratedHeading,
   isParentFolder,

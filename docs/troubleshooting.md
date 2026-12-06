@@ -324,6 +324,7 @@ this time:
 | `suspended` | Waits for its suspended changes to reach the main branch. |
 | `renamed-to-unwritable` | Its file was renamed to one that is in conflict or left out; the document stays as it is until that is fixed. |
 | `parent-waiting` | Its folder's page in Linear is not in place yet; a later run writes it once the page is. |
+| `pages-remain` | A removed folder's page still has pages under it in Linear, as a move or trash of one did not happen; a later run sends it to the trash once they are gone. |
 
 None needs action unless the same document stays skipped.
 

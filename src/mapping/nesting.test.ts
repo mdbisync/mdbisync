@@ -139,6 +139,18 @@ describe('nestZone', () => {
     assert.deepEqual([...zone.documents.keys()], ['Guide/start.md', 'a/Café/x.md', 'a/other.md']);
   });
 
+  it('gives one page to two folders that read alike, displacing the other folder\'s files, text and subfolders', () => {
+    const byPath = (zone: ReturnType<typeof nestZone>) => zone.displaced.map((file) => `${file.path} < ${file.by}`).sort();
+    // A sibling text of the hidden folder goes with it.
+    const sibling = nestZone(['Guides/a.md', 'guides/b.md', 'guides.md', 'guides/deep/c.md', '%2Egithub/x.md', '%2EGitHub/y.md']);
+    assert.deepEqual(sibling.folders.map((folder) => [folder.folder, folder.title]), [['%2EGitHub', '.GitHub'], ['Guides', 'Guides']]);
+    assert.deepEqual(byPath(sibling), ['%2Egithub/x.md < %2EGitHub', 'guides.md < Guides', 'guides/b.md < Guides', 'guides/deep/c.md < Guides']);
+    assert.deepEqual([...sibling.documents.keys()].sort(), ['%2EGitHub/y.md', 'Guides/a.md']);
+    // So does its README.
+    const readme = nestZone(['Guides/a.md', 'guides/README.md', 'guides/b.md']);
+    assert.deepEqual(byPath(readme), ['guides/README.md < Guides', 'guides/b.md < Guides']);
+  });
+
   it('leaves out names that are not documents', () => {
     const zone = nestZone(['a/.md', 'a/b.md']);
     assert.deepEqual([...zone.documents.keys()], ['a/b.md']);

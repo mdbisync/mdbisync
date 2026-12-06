@@ -20,6 +20,7 @@ export const SKIP_REASON_TEXTS: Record<SkipReason, string> = {
   suspended: 'waits for its suspended changes to reach the main branch',
   'renamed-to-unwritable': 'its file was renamed to one that is in conflict or left out; the document stays as it is until that is fixed',
   'parent-waiting': "its folder's page in Linear is not in place yet; a later run writes it once the page is",
+  'pages-remain': 'pages are still under it in Linear; a later run sends it to the trash once they are gone',
 };
 
 export function renderSync(result: CycleResult): string {

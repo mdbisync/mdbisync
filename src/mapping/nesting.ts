@@ -182,7 +182,8 @@ export function nestZone(paths: Iterable<string>): ZoneNesting {
     folders.push(parent);
   }
   const shadowedBy = (path: string) => [...shadowed].find(([gone]) => path.startsWith(`${gone}/`) || texts.get(gone) === path)?.[1];
-  for (const path of readmes) {
+  // Every folder text, a sibling `dir.md` too: a hidden folder's text goes with its files.
+  for (const path of new Set(texts.values())) {
     const by = shadowedBy(path);
     if (by !== undefined) displaced.push({ path, by });
   }

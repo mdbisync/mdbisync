@@ -73,7 +73,7 @@ export async function planFromRepository(context: RunContext, options: { remote:
   const sources = await readPlanSources(context);
   const plan = planInitialSync(sources.input);
   // Counted as the confirmed run counts them: before the uploads leave any document out.
-  plan.capacity = assessCapacity(context, sources.containers, plan.create, options.cap);
+  plan.capacity = assessCapacity(context, sources.containers, [...plan.create, ...(plan.newPages ?? [])], options.cap);
   const uploads = await readUploads(context.git, context.fetched.state.uploads, context.pushedKey);
   // The provenance the confirmed run rebuilds, so the dry run leaves out what it would.
   const { plainFiles, unknown } = await readPlainLinkProvenance(context.git, context.fetched.state, context.fetched.tracked, plan, 'git-to-linear');
