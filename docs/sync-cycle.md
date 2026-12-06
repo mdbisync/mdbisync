@@ -87,9 +87,15 @@ upload cache is unavailable.
    with the file's front matter kept from git; a new title moves the file
    (one rule turns titles into file names, see
    [file names for titles](usage.md#file-names-for-titles)); a move to
-   another project moves the file to that project's folder; a trashed
-   document, or one moved out of the synchronized projects, removes the
-   file; a restored one brings it back. If capture is blocked, the restored
+   another project moves the file to that project's folder; a page
+   (a document under another document) is the file in its parent's
+   folder, so moving a page to another parent moves its file there; a
+   document that gets its first page becomes a folder, its text moving
+   from `x.md` to `x/README.md`; a parent whose text is only its folder
+   heading (`# x`) has no `README.md`, and one appears once more text is
+   written; a trashed document, or one moved out of the synchronized
+   projects, removes the file, and a trashed parent removes the files of
+   its pages too; a restored one brings it back. If capture is blocked, the restored
    document stays live in Linear with a finding until you fix the problem.
    Images and files the document
    embeds from Linear are downloaded into the `assets/` folder beside it.
