@@ -19,7 +19,7 @@
 // The plan is pure; the writer runs it.
 
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
-import { type Nesting, type ZoneNesting, generatedHeading } from '../mapping/nesting.ts';
+import { type Nesting, type ZoneNesting, childFolder, generatedHeading } from '../mapping/nesting.ts';
 import { documentPath, titlePath } from './paths.ts';
 
 /** The most updates and creates one run's pass makes; the rest waits for the next run. */
@@ -139,7 +139,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
 
   /**
    * Plans a document that exists: whether it is (or will be this run) in place, or why not, and the step its pages
-   * wait for. The parent is compared by id. The title is kept while it names the file (`file`), as file names encode
+   * wait for. The parent is compared by id. The title is kept while it names the file or folder (`file`), as names encode
    * titles (`q: why?` names `q%3A why%3F.md`); a 1.0.x title path whose folders are now the parents keeps the rest of
    * its spelling; any other title becomes the file's name, as a renamed file's does.
    */
@@ -154,7 +154,10 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
       plan.blocked.push(path);
       return { state: 'blocked' };
     }
-    const names = (title: string) => documentPath(nesting.parent ?? '', title, id, new Set(), file) === file;
+    // A file's title names it as file names encode titles; a folder's names it as one folder name, `/` included.
+    const names = file.endsWith('.md')
+      ? (title: string) => documentPath(nesting.parent ?? '', title, id, new Set(), file) === file
+      : (title: string) => childFolder(nesting.parent, title) === file || (!title.includes('/') && (nesting.parent === null ? title : `${nesting.parent}/${title}`) === file);
     let title = document.title;
     if (!names(title)) {
       const legacy = document.parentId === null ? legacyTitle(title, stem, nesting.parent, folderText) : undefined;
@@ -185,7 +188,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     if (folder.text !== undefined && textId !== undefined && !unmade(textId)) {
       // A README's 1.0.x title path is `dir/README`; the title it gets names the folder, as a sibling `dir.md` does.
       const readme = folder.text.endsWith(`/${ANNOTATION_FILE}`);
-      settle(folder.folder, textId, place(folder.folder, textId, folder, readme, `${folder.folder}.md`, folder.text.slice(0, -'.md'.length)));
+      settle(folder.folder, textId, place(folder.folder, textId, folder, readme, folder.folder, folder.text.slice(0, -'.md'.length)));
       continue;
     }
     // A folder text Linear has no document for yet keeps the parent the folder has, or gets one created here; the
@@ -193,7 +196,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     const existing = input.folders.get(folder.folder);
     if (existing !== undefined && input.listed.has(existing)) {
       if (folder.text !== undefined && textId !== existing) plan.reserveTexts.set(folder.text, existing);
-      settle(folder.folder, existing, place(folder.folder, existing, folder, false, `${folder.folder}.md`, folder.folder));
+      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, folder.folder));
       continue;
     }
     const known = textId ?? existing;

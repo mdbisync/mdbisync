@@ -295,6 +295,19 @@ describe('planZoneMigration', () => {
     assert.deepEqual(plan.steps.map((step) => [step.id, step.after]), [[idOf('a/README.md'), []], [idOf('a/b/c.md'), [idOf('a/README.md')]]]);
   });
 
+  it('keeps a folder page whose title holds a `/`, named as one folder', () => {
+    const world = legacyWorld(['x%2Fy/page.md']);
+    const listed = new Map(world.listed);
+    listed.set('parent', { id: 'parent', title: 'x/y', parentId: null, removed: false, asRecorded: true });
+    listed.set(idOf('x%2Fy/page.md'), { ...listed.get(idOf('x%2Fy/page.md'))!, parentId: 'parent', title: 'page' });
+    const plan = planZoneMigration({ ...world, listed, folders: new Map([['x%2Fy', 'parent']]) }, MIGRATION_STEPS_PER_RUN, counter());
+    assert.deepEqual(plan.steps, []);
+    // A folder page whose title no longer names its folder takes the folder's name.
+    listed.set('parent', { ...listed.get('parent')!, title: 'other' });
+    const renamed = planZoneMigration({ ...world, listed, folders: new Map([['x%2Fy', 'parent']]) }, MIGRATION_STEPS_PER_RUN, counter());
+    assert.deepEqual(renamed.steps.map((step) => [step.id, step.title]), [['parent', 'x%2Fy']]);
+  });
+
   it('repairs a title someone gave a `/` in Linear', () => {
     const { world } = migrate(legacyWorld(['guides/install.md']));
     const listed = new Map(world.listed);
