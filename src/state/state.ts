@@ -440,7 +440,9 @@ function checkUniqueDocumentIds(ids: IdMap, folders: ReadonlyMap<string, FolderE
   const seen = new Set<string>();
   for (const [file, entries] of [[IDS_FILE, ids.values()], [FOLDERS_FILE, folders.values()]] as const) {
     for (const entry of entries) {
-      if (seen.has(entry.id)) throw new Error(message('state.duplicate-document-id', {file}));
+      if (seen.has(entry.id)) throw new Error(file === FOLDERS_FILE && [...ids.values()].some((other) => other.id === entry.id)
+        ? message('state.folder-id-in-ids', {file, ids: IDS_FILE})
+        : message('state.duplicate-document-id', {file}));
       seen.add(entry.id);
     }
   }
@@ -624,15 +626,19 @@ export type FolderIds = Map<string, FolderEntry>;
 /** The folders' parent documents; empty when the commit does not have the file. */
 export async function readFolders(git: Git, commit: Oid | null): Promise<FolderIds> {
   const folders: FolderIds = new Map();
-  if (commit === null || await git.readBlob(`${commit}:${FOLDERS_FILE}`) === null) return folders;
-  const data = await readJsonFile(git, commit, FOLDERS_FILE);
+  const data = await readJsonFile(git, commit, FOLDERS_FILE, { optional: true });
   for (const [folder, value] of Object.entries(data)) {
     const id = (value as { id?: unknown } | null)?.id;
-    if (folder === '' || folder.endsWith('/') || typeof id !== 'string' || id === '') throw new Error(message('state.invalid-entry', { file: FOLDERS_FILE }));
+    if (!isFolderPath(folder) || typeof id !== 'string' || id === '') throw new Error(message('state.invalid-entry', { file: FOLDERS_FILE }));
     folders.set(folder, { id });
   }
   checkUniqueDocumentIds(new Map(), folders);
   return folders;
+}
+
+/** A relative repository folder path: no leading or trailing `/`, no empty, `.` or `..` part, no backslash. */
+function isFolderPath(folder: string): boolean {
+  return folder !== '' && !folder.includes('\\') && !folder.includes('\0') && folder.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 }
 
 /** A JSON object of non-empty strings beside `ids.json`; empty when the commit does not have the file. */
@@ -766,7 +772,8 @@ export async function readLaneBases(git: Git, commit: Oid | null): Promise<LaneB
  * with this commit, signed; left out, the record `parent` holds is kept as it is. `laneBases` does the same for the
  * suspended lane's bases (`LANE_BASES_FILE`); null drops them. `folders` replaces the folders' parent documents
  * (`FOLDERS_FILE`), empty drops the file; left out, the folders `parent` holds are kept. A document id may be in
- * `ids` or in `folders`, never both.
+ * `ids` or in `folders`, never both: a writer that moves a folder's id into `ids` (the folder gained a text) passes
+ * `folders` without it in the same call.
  */
 export async function commitIds(
   git: Git,
@@ -776,6 +783,8 @@ export async function commitIds(
   options: CommitStateOptions & { sign?: CommitSpec['sign']; reserved?: ReadonlyMap<string, string>; superseded?: ReadonlyMap<string, string>; written?: ReadonlyMap<string, string>; writtenMacs?: ReadonlyMap<string, string>; syncPushed?: PushedRecord; laneBases?: LaneBasesRecord | null; folders?: ReadonlyMap<string, FolderEntry> } = {},
 ): Promise<Oid> {
   const folders = options.folders ?? await readFolders(git, parent);
+  // Written only in the form `readFolders` reads back, so a later commit that keeps them does not fail.
+  for (const [folder, entry] of folders) if (!isFolderPath(folder) || entry.id === '') throw new Error(message('state.invalid-entry', { file: FOLDERS_FILE }));
   checkUniqueDocumentIds(ids, folders);
   const entries = [...ids.entries()].sort(([a], [b]) => compareStrings(a, b));
   const data = Object.fromEntries(entries.map(([path, entry]) => [path, entry]));

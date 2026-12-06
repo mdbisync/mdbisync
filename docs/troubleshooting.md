@@ -610,6 +610,7 @@ content).
 - `a push names the same ref twice`
 - `ids.json has an invalid entry for a path`; `reserved-ids.json`, `superseded-ids.json`, `uploads.json` or `written.json` `has an invalid entry`
 - `ids.json maps a document id to more than one path`: the recorded state assigns the same Linear document to multiple files. Recover with an initial sync if it repeats.
+- `folders.json and ids.json both map the same document id`, `folders.json maps a document id to more than one path`, `folders.json has an invalid entry`: the recorded state assigns one Linear document to a folder and to a file, or to two folders. Recover with an initial sync if it repeats.
 - `<file> is missing in state commit <commit>`, `<file> in <commit> is not valid JSON`, `<file> in <commit> is not a JSON object`
 - `run initial sync first`
 - ``the sync writes to Linear only after initial sync has recorded `linear` ``

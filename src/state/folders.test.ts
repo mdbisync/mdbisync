@@ -35,7 +35,19 @@ describe('folders.json beside ids.json', () => {
 
   it('refuses an id that is in both stores, or twice in one', async () => {
     const ids = new Map([['notes/guides/README.md', { id: 'doc-guides' }]]);
-    await assert.rejects(commitIds(git, null, ids, IDENTITY, { folders: new Map([['notes/guides', { id: 'doc-guides' }]]) }));
-    await assert.rejects(commitIds(git, null, new Map(), IDENTITY, { folders: new Map([['a', { id: 'doc-x' }], ['b', { id: 'doc-x' }]]) }));
+    await assert.rejects(commitIds(git, null, ids, IDENTITY, { folders: new Map([['notes/guides', { id: 'doc-guides' }]]) }), /folders\.json and ids\.json both map/);
+    await assert.rejects(commitIds(git, null, new Map(), IDENTITY, { folders: new Map([['a', { id: 'doc-x' }], ['b', { id: 'doc-x' }]]) }), /folders\.json maps a document id to more than one path/);
+  });
+
+  it('refuses a folder key that is not a relative repository folder', async () => {
+    for (const folder of ['', '/abs', '../x', 'a//b', 'a/./b', 'a/', 'a\\b']) {
+      await assert.rejects(commitIds(git, null, new Map(), IDENTITY, { folders: new Map([[folder, { id: 'doc-x' }]]) }), /folders\.json has an invalid entry/, JSON.stringify(folder));
+    }
+    await assert.rejects(commitIds(git, null, new Map(), IDENTITY, { folders: new Map([['a', { id: '' }]]) }), /folders\.json has an invalid entry/);
+    // A file written by hand is checked when read.
+    const handmade = await commitIds(git, null, new Map(), IDENTITY);
+    const tree = await git.run(['mktree'], { input: `100644 blob ${(await git.run(['hash-object', '-w', '--stdin'], { input: '{"../x": {"id": "doc-x"}}\n' })).stdout.toString().trim()}\tfolders.json\n` });
+    const commit = (await git.run(['commit-tree', tree.stdout.toString().trim(), '-p', handmade, '-m', 'hand'])).stdout.toString().trim();
+    await assert.rejects(readFolders(git, commit), /folders\.json has an invalid entry/);
   });
 });

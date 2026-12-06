@@ -73,7 +73,8 @@ describe('pages', () => {
     assert.deepEqual([below.projectId, below.parentDocumentId, below.updatedAt], [OTHER_PROJECT.projectId, middle!.id, before]);
     const toTop = await client.updateDocument(middle!.id, { parentDocumentId: null });
     assert.deepEqual([toTop.parentId, toTop.projectId], [null, OTHER_PROJECT.projectId]);
-    assert.equal(top!.parentId, null);
+    const unmoved = world.linear.documents.find((d) => d.id === top!.id)!;
+    assert.deepEqual([unmoved.parentDocumentId, unmoved.projectId, unmoved.updatedAt ?? unmoved.createdAt], [undefined, PROJECT.projectId, top!.updatedAt]);
   });
 
   it('are detached by a place set without a parent, and their pages follow', async () => {

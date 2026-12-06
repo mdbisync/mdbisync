@@ -316,7 +316,7 @@ export class LinearClient {
    * safe: Linear cannot hold two documents with it.
    *
    * A document found that way is this create's write only while it is as
-   * sent: in the place and under the title sent, not trashed or archived, and holding the
+   * sent: in the place, under the parent and under the title sent, not trashed or archived, and holding the
    * content sent (`sameContent(stored, sent)`, or exact equality without it).
    * Someone may have edited, renamed, moved or trashed it between the lost
    * answer and the read, so any other one throws `LinearCreateEditedError`
@@ -362,7 +362,7 @@ export class LinearClient {
   }
 
   /**
-   * Updates a document: content, rename (title), move (projectId or teamId),
+   * Updates a document: content, rename (title), move (projectId or teamId, or parentDocumentId for a page),
    * icon and color. Like `createDocument`, refuses a too-long title or
    * content without a request and returns the stored content of a content
    * change: one request as measured, two when the facts call for a read-back.

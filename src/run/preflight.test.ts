@@ -430,7 +430,7 @@ describe('preflight', () => {
       });
     }
 
-    for (const field of ['Document.team', 'DocumentFilter.team', 'DocumentCreateInput.teamId', 'DocumentUpdateInput.teamId'] as const) {
+    for (const field of ['Document.team', 'DocumentFilter.team', 'DocumentCreateInput.teamId', 'DocumentUpdateInput.teamId', 'Document.parentDocument', 'DocumentCreateInput.parentDocumentId', 'DocumentUpdateInput.parentDocumentId'] as const) {
       it(`stops before writing when Linear removes ${field}`, async () => {
         const world = fakeWorld();
         world.linear.missingDocumentField = field;

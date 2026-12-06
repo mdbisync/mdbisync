@@ -73,9 +73,14 @@ export function linearCredentialFailure(detail: string): CheckResult {
 // Linear can hide fields from introspection while still accepting them.
 // GraphQL validates the entire document, then runs only the named SetupTargets
 // query. Its skipped selection and the unselected mutation have no side effects.
-const TEAM_DOCUMENT_INPUTS = `mutation ValidateTeamDocumentInputs {
+const TEAM_DOCUMENT_INPUTS = `
   documentCreate(input: { title: "Planning notes", teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
-  documentUpdate(id: "00000000-0000-4000-8000-000000000000", input: { teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+  documentUpdate(id: "00000000-0000-4000-8000-000000000000", input: { teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }`;
+// Every place may hold pages, so the parent inputs are checked for every repository.
+const PARENT_DOCUMENT_INPUTS = `
+  pageCreate: documentCreate(input: { title: "Planning notes", parentDocumentId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+  pageUpdate: documentUpdate(id: "00000000-0000-4000-8000-000000000000", input: { parentDocumentId: null }) @skip(if: true) { success }`;
+const documentInputs = (teamZones: boolean) => `mutation ValidateDocumentInputs {${teamZones ? TEAM_DOCUMENT_INPUTS : ''}${PARENT_DOCUMENT_INPUTS}
 }`;
 const TEAM_DOCUMENT_FILTER = ', filter: { team: { id: { eq: "00000000-0000-4000-8000-000000000000" } } }';
 
@@ -84,6 +89,9 @@ const DOCUMENT_TEAM_ERRORS = [
   [/^Field "team" is not defined by type "DocumentFilter"\./, 'DocumentFilter.team'],
   [/^Field "teamId" is not defined by type "DocumentCreateInput"\./, 'DocumentCreateInput.teamId'],
   [/^Field "teamId" is not defined by type "DocumentUpdateInput"\./, 'DocumentUpdateInput.teamId'],
+  [/^Cannot query field "parentDocument" on type "Document"\./, 'Document.parentDocument'],
+  [/^Field "parentDocumentId" is not defined by type "DocumentCreateInput"\./, 'DocumentCreateInput.parentDocumentId'],
+  [/^Field "parentDocumentId" is not defined by type "DocumentUpdateInput"\./, 'DocumentUpdateInput.parentDocumentId'],
 ] as const;
 
 /**
@@ -110,7 +118,7 @@ export async function resolveTargets(
   const zoneList = [...zones];
   const validateTeamZones = validateDocumentSchema && zoneList.some((zone) => zone.project === undefined);
   const documentCheck = validateDocumentSchema
-    ? `documents(first: 1${validateTeamZones ? TEAM_DOCUMENT_FILTER : ''}) @skip(if: true) { nodes { team { id } } }`
+    ? `documents(first: 1${validateTeamZones ? TEAM_DOCUMENT_FILTER : ''}) @skip(if: true) { nodes { team { id } parentDocument { id } } }`
     : '';
   const teamRefs = new Set<string>();
   const projectRefs = new Map<string, { team: string; project: string }>();
@@ -149,7 +157,7 @@ export async function resolveTargets(
           ${first ? 'visible: teams(first: 1) { nodes { id } }' : ''}
           ${first ? documentCheck : ''}
         }
-        ${first && validateTeamZones ? TEAM_DOCUMENT_INPUTS : ''}`,
+        ${first && validateDocumentSchema ? documentInputs(validateTeamZones) : ''}`,
         withProjects ? { refs: batch, first: batch.length * 2, names } : { refs: batch, first: batch.length * 2 },
       );
       teamNodes.push(...data.teams.nodes.filter((team) => !teamNodes.some((known) => known.id === team.id)));

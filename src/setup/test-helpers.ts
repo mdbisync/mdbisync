@@ -48,6 +48,8 @@ export interface FakeDocument {
   /** In the trash; Linear then sets `archivedAt` too. */
   trashed?: boolean;
   archivedAt?: string;
+  /** The trashed ancestor whose trash archived this page; restoring that ancestor restores it. */
+  archivedWith?: string;
   /**
    * Left out of every `documents(...)` query, even with `includeArchived`,
    * while `document(id:)` still answers for it. Not Linear's measured
@@ -216,7 +218,8 @@ export interface FakeWorld {
      */
     teamsHidden?: number;
     /** A field Linear rejects during document validation. */
-    missingDocumentField?: 'Document.team' | 'DocumentFilter.team' | 'DocumentCreateInput.teamId' | 'DocumentUpdateInput.teamId';
+    missingDocumentField?: 'Document.team' | 'DocumentFilter.team' | 'DocumentCreateInput.teamId' | 'DocumentUpdateInput.teamId'
+      | 'Document.parentDocument' | 'DocumentCreateInput.parentDocumentId' | 'DocumentUpdateInput.parentDocumentId';
     /**
      * Documents every read leaves out (the listing, reads by id, and
      * `document(id:)`, which answers not found), as a blank answer from
@@ -565,7 +568,10 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
     if (missingField !== undefined) {
       const [type, field] = missingField.split('.');
       const selections = {
-        'Document.team': /nodes \{ team \{ id \} \}/,
+        'Document.team': /nodes \{ team \{ id \}/,
+        'Document.parentDocument': /nodes \{ team \{ id \} parentDocument \{ id \} \}/,
+        'DocumentCreateInput.parentDocumentId': /documentCreate\(input: \{[^}]*\bparentDocumentId:/,
+        'DocumentUpdateInput.parentDocumentId': /documentUpdate\([^)]*\bparentDocumentId:/,
         'DocumentFilter.team': /filter: \{ team:/,
         'DocumentCreateInput.teamId': /documentCreate\(input: \{[^}]*\bteamId:/,
         'DocumentUpdateInput.teamId': /documentUpdate\([^)]*\bteamId:/,
@@ -765,7 +771,11 @@ function documentMutation(world: FakeWorld, operation: string, variables: Record
       // with the same time, not trashed, and keep their `updatedAt`.
       document.trashed = true;
       document.archivedAt = new Date().toISOString();
-      for (const page of descendantsOf(world, document)) page.archivedAt ??= document.archivedAt;
+      for (const page of descendantsOf(world, document)) {
+        if (page.archivedAt !== undefined) continue;
+        page.archivedAt = document.archivedAt;
+        page.archivedWith = document.id;
+      }
       touch(document);
     }
     return { documentDelete: { success: document !== undefined } };
@@ -808,8 +818,11 @@ function documentMutation(world: FakeWorld, operation: string, variables: Record
     const document = documents.find((d) => d.id === variables.id);
     if (document !== undefined) {
       // Restoring a parent restores the pages archived with it; a page trashed on its own stays in the trash.
-      const archivedAt = document.archivedAt;
-      for (const page of descendantsOf(world, document)) if (page.trashed !== true && page.archivedAt === archivedAt) delete page.archivedAt;
+      for (const page of descendantsOf(world, document)) {
+        if (page.archivedWith !== document.id) continue;
+        delete page.archivedAt;
+        delete page.archivedWith;
+      }
       delete document.trashed;
       delete document.archivedAt;
       touch(document);
