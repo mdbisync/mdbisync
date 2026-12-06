@@ -88,8 +88,8 @@ most; a folder without a text has a generated heading; a page created under a fi
   page made by `linear.create-page`), `none` (the top level, for `parent`) or a document selector. A parent in
   another container takes the page and its subtree there. Only a project page moves to the top level: a
   team-zone page there would be below no page of the run, where cleanup does not look.
-- `linear.edit-parent` appends a sentence to the page of the folder its `target` names. That page must hold
-  only its generated heading. The sentence is recorded as an edit of `<folder>/README.md`.
+- `linear.edit-parent` appends a sentence to the page of the folder its `target` names. That folder must have
+  no `README.md` yet, and its page must hold only its generated heading. The sentence is recorded as an edit of `<folder>/README.md`.
 - The `title-paths` fixture runs the setup and the steps before `run.upgrade` with the last title-path
   release (`v1.0.4`). That release is extracted from its tag's `dist/` and passed as `MDBISYNC_ENGINE`.
   `run.upgrade` records both sides as they are and switches later runs to the engine under test. A missing
@@ -106,10 +106,10 @@ These subjects read Linear's page tree by id:
 - `nesting.createdUnderTarget` says whether the created page is still under the page it was made under, in
   Linear and in git (its file in that page's folder).
 
-These read only the tracked branch, so `runs.<n>.` takes them right after a run too:
-
 - `nesting.readmesAdded` lists folder READMEs the sync added.
-- `nesting.createdFolder` gives the folder of the created page's file below its zone (`""` at the top).
+- `nesting.createdFolder` gives the folder of the created page's file below its zone (`""` at the top), and
+  `nesting.createdFolderBeforeMove` the same as the last `linear.move-page` found it, after the runs before
+  that step. A settle may take several runs, so `runs.<n>.` cannot name that moment.
 
 `nesting.changedSinceUpgrade` lists the documents `run.upgrade` recorded that are no longer mapped, and the
 files whose text changed since.

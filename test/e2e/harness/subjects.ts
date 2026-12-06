@@ -1001,6 +1001,19 @@ function normalizedObservation(name: string, normalize: (raw: unknown, env: Env)
   return async (env) => normalize(observed(env.ctx, name), env);
 }
 
+/** Where `linear.move-page` records the created page's folder before it moves the page. */
+export const CREATED_FOLDER_BEFORE_MOVE = 'nesting.createdFolderBeforeMove';
+
+/** The folder of the file of the page `linear.create-page` made, below its zone ('' at the top); null unmapped. */
+export function createdFolderIn(ctx: RunContext, view: View): string | null {
+  const created = observed(ctx, 'linear.created') as string;
+  const path = [...view.ids].find(([, entry]) => entry.id === created)?.[0];
+  if (path === undefined) return null;
+  const zone = owningFolder(path, view.folders)?.folder ?? '';
+  const below = zone === '' ? path : path.slice(zone.length + 1);
+  return below.includes('/') ? below.slice(0, below.lastIndexOf('/')) : '';
+}
+
 /** The page tree of a view, read once per view (`readTree`). */
 const trees = new WeakMap<View, Promise<Map<string, Page>>>();
 function treeOf(env: Env, view: View): Promise<Map<string, Page>> {
@@ -1049,16 +1062,9 @@ const NESTING_SUBJECTS: Record<string, Compute> = {
     const prefix = zone === '' ? '' : `${zone}/`;
     return path === `${prefix}${asFolderText(origin.slice(prefix.length))}`;
   },
-  // The folder of the file of the page `linear.create-page` made, below its zone ('' at the top); null unmapped.
-  'nesting.createdFolder': async (env) => {
-    const view = await env.view();
-    const created = observed(env.ctx, 'linear.created') as string;
-    const path = [...view.ids].find(([, entry]) => entry.id === created)?.[0];
-    if (path === undefined) return null;
-    const zone = owningFolder(path, view.folders)?.folder ?? '';
-    const below = zone === '' ? path : path.slice(zone.length + 1);
-    return below.includes('/') ? below.slice(0, below.lastIndexOf('/')) : '';
-  },
+  // The folder of the created page's file now, and as the last `linear.move-page` found it, after the runs before it.
+  'nesting.createdFolder': async (env) => createdFolderIn(env.ctx, await env.view()),
+  'nesting.createdFolderBeforeMove': async (env) => observed(env.ctx, CREATED_FOLDER_BEFORE_MOVE),
   // The created page is still under the page it was made under, in Linear and in git: its file sits in the folder
   // whose README is that page's file.
   'nesting.createdUnderTarget': async (env) => {
@@ -2725,7 +2731,7 @@ function setupFailureValue(ctx: RunContext, subject: string): string {
  * Subjects that also name one run, `runs.<n|last>.<subject>`: computed on the
  * world the harness snapshotted right after that run (`harness.runView.<n>`).
  */
-export const RUN_VIEW_SUBJECT = /^runs\.(\d+|last)\.(documents\.content|documents\.body|linear\.body|golden\.linearForm|documents\.brokenImageUrls|documents\.imageUploaded|suspended\.(?:count|contentsCurrent|markedCount|trackedUnchanged|commentCount|commentsDetailed|commentsTimedOut|commentsResolved|commentsRefused|marksRestored|comments)|normal\.(?:open|merged|closedEmpty)|tracked\.addedFileExists|nesting\.(?:createdFolder|readmesAdded))$/;
+export const RUN_VIEW_SUBJECT = /^runs\.(\d+|last)\.(documents\.content|documents\.body|linear\.body|golden\.linearForm|documents\.brokenImageUrls|documents\.imageUploaded|suspended\.(?:count|contentsCurrent|markedCount|trackedUnchanged|commentCount|commentsDetailed|commentsTimedOut|commentsResolved|commentsRefused|marksRestored|comments)|normal\.(?:open|merged|closedEmpty)|tracked\.addedFileExists)$/;
 
 /**
  * The runs whose world the scenario asserts on (`runs.<n|last>.` document subjects, and the target outcome

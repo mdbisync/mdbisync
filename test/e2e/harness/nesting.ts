@@ -205,7 +205,8 @@ export function nestingProblems(
     }
   }
   for (const [key, pages] of folderPages) {
-    const folder = key.replace('|', '/');
+    const bar = key.indexOf('|');
+    const folder = `${key.slice(0, bar)}/${key.slice(bar + 1)}`;
     if (pages.size > 1) {
       problems.push(`folder ${folder} is ${pages.size} pages`);
       continue;

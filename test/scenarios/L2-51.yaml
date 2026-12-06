@@ -80,11 +80,6 @@
         "expected": []
       },
       {
-        "subject": "runs.0.nesting.readmesAdded",
-        "operator": "equal",
-        "expected": []
-      },
-      {
         "subject": "nesting.readmesAdded",
         "operator": "equal",
         "expected": [

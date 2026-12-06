@@ -17,7 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { delayDistribution, observedTokens } from './soak-report.ts';
 import { pathVersions, missingEdits, presenceOf, tokenVerdicts, writeSoakFailure, SoakLedger, type SoakFailureReport, type SoakPresence } from './soak-evidence.ts';
 import { cleanupKilledTokens } from './token-cleanup.ts';
-import { recordRunView, takeView, tokenActive, watchesRunViews } from './subjects.ts';
+import { createdFolderIn, CREATED_FOLDER_BEFORE_MOVE, recordRunView, takeView, tokenActive, watchesRunViews } from './subjects.ts';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2093,6 +2093,8 @@ const LINEAR: Record<string, Executor> = {
         'query PagePlace($id: String!) { document(id: $id) { project { id } } }', { id });
       if (document.project === null) throw new Error('linear.move-page moves only a project page to the top level');
     }
+    // Where the runs so far left the created page's file: a settle may take several runs, so `runs.<n>` cannot say.
+    if (ctx.observations.has('linear.created')) ctx.observations.set(CREATED_FOLDER_BEFORE_MOVE, createdFolderIn(ctx, await takeView(ctx, false)));
     // parentDocumentId alone: a parent in another container takes the page and its subtree there; null keeps the container.
     await editor.request('MovePage', 'mutation', 'mutation MovePage($id: String!, $input: DocumentUpdateInput!) { documentUpdate(id: $id, input: $input) { success } }',
       { id, input: { parentDocumentId } });
@@ -2104,6 +2106,8 @@ const LINEAR: Record<string, Executor> = {
     const editor = live(ctx).editors[editorOf(args)];
     const folder = resolveDestination(ctx, targetPath(ctx, 'project-document'), String(args.target));
     const ids = await readRunIds(ctx);
+    // The folder has no text in git yet: the runs before did not write one from its generated heading.
+    if (ids?.has(`${folder}/README.md`)) throw new ProductError(`${folder}/README.md exists before its page holds any text`);
     const below = [...(ids ?? new Map())].filter(([path]) => path.startsWith(`${folder}/`) && !path.slice(folder.length + 1).includes('/'));
     if (below.length === 0) throw new ProductError(`no synchronized file directly in ${folder}`);
     const { document: child } = await editor.request<{ document: { parentDocument: { id: string } | null } }>('FolderPage', 'query',
