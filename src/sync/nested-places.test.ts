@@ -148,6 +148,20 @@ describe('nestedPlaces', () => {
     assert.equal(next('p1')?.folder, at('p1')?.folder);
   });
 
+  it('never lets a renamed parent take an unchanged parent\'s folder, whichever page is placed first', () => {
+    const at = place({
+      docs: [
+        // Renamed from `old` to `guides`; its page sorts before the parent that owns `docs/guides`.
+        {id: 'r', title: 'guides', parentId: null}, {id: 'a-child', title: 'a', parentId: 'r'},
+        {id: 'z-incumbent', title: 'guides', parentId: null}, {id: 'z-page', title: 'z', parentId: 'z-incumbent'},
+      ],
+      paths: {'a-child': 'docs/old/a.md', 'z-page': 'docs/guides/z.md'},
+      folders: {r: 'docs/old', 'z-incumbent': 'docs/guides'},
+    });
+    assert.equal(at('z-page')?.folder, 'docs/guides');
+    assert.match(at('a-child')?.folder ?? '', /^docs\/guides~[0-9a-f]{12}$/);
+  });
+
   it('keeps a renamed parent without pages a folder with its README', () => {
     const at = place({docs: [{id: 'g', title: 'manual', parentId: null}], paths: {g: 'docs/guide/README.md'}});
     assert.deepEqual(at('g'), {kind: 'text', folder: 'docs/manual', path: 'docs/manual/README.md'});

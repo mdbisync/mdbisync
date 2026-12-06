@@ -85,6 +85,10 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
   const visiting = new Set<string>();
   // Folders taken so far, by their case-insensitive key: two parents with one title under one parent get two folders.
   const claimed = new Map<string, string>();
+  // Recorded folders that still name their parents' titles, reserved before any is placed: a page placed first, which
+  // places its parent first, never lets a renamed parent take an unchanged parent's folder.
+  const reserved = new Map<string, string>();
+  const ownerOf = (key: string): string | undefined => claimed.get(key) ?? reserved.get(key);
 
   /** The repository folder a document's pages go in, or null when it cannot hold pages (too deep, a cycle). */
   const folderOf = (id: string): string | null => {
@@ -103,9 +107,9 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
     const recorded = recordedFolderOf(doc);
     let folder = recorded !== undefined && dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title, id)
       ? recorded : join(doc.zone, childFolder(under, doc.title));
-    const owner = claimed.get(pathKey(folder));
+    const owner = ownerOf(pathKey(folder));
     if (owner !== undefined && owner !== id) folder = suffixed(folder, id);
-    const allowed = segmentCount(relative(doc.zone, folder)) <= 4 && inputs.allowsFolder?.(id, folder) !== false && !claimed.has(pathKey(folder));
+    const allowed = segmentCount(relative(doc.zone, folder)) <= 4 && inputs.allowsFolder?.(id, folder) !== false && (ownerOf(pathKey(folder)) ?? id) === id;
     folders.set(id, allowed ? folder : null);
     if (allowed) claimed.set(pathKey(folder), id);
     return allowed ? folder : null;
@@ -147,6 +151,10 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       return {id: doc.id, rank: recorded !== undefined && namesTitle(posix.basename(recorded), doc.title, doc.id) ? 0 : 1};
     })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const {id, rank} of order) {
+    const key = pathKey(recordedFolderOf(documents.get(id)!) ?? '');
+    if (rank === 0 && !reserved.has(key)) reserved.set(key, id);
+  }
   for (const {id} of order) folderOf(id);
 
   return (id) => {
