@@ -254,10 +254,16 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     const heldBefore = await readHeld(context, state);
     const gone = new Set<string>();
     const held = new Set<string>();
-    // A text-less parent Linear no longer has leaves the folders store; its pages' own removals go as above.
-    const goneFolders = new Set(notFound.filter((id) => !byId.has(id)));
+    // A text-less parent Linear no longer has leaves the folders store, under the same rule as a file: only when its
+    // place listed documents in this run. A blank answer keeps it.
+    const goneFolders = new Set(notFound.filter((id) => {
+      if (byId.has(id)) return false;
+      const place = recordedPlace(`${folderById.get(id)!}/${ANNOTATION_FILE}`);
+      return place !== undefined && answered.has(place);
+    }));
+    const keptFolders = new Set(notFound.filter((id) => !byId.has(id) && !goneFolders.has(id)));
     for (const id of notFound) {
-      if (goneFolders.has(id)) continue;
+      if (goneFolders.has(id) || keptFolders.has(id)) continue;
       if (unreadIds.has(id)) continue;
       const place = recordedPlace(byId.get(id)!.path);
       if ((place !== undefined && answered.has(place)) || (heldBefore.has(id) && answered.size > 0)) gone.add(id);
@@ -622,6 +628,18 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       }
     };
     const resetTarget = (id: string, targets: Map<string, string> = documentIds) => resetTargets(new Set([id]), targets);
+    // A text-less parent's folder name enters the folders store without a file: the hooks read it like a new path. One
+    // they reject or have not seen keeps its recorded folder, or its README and
+    // file entry, until they pass it.
+    const uncheckedFolders = new Set<string>();
+    if (gate.configured) for (const listedDoc of listed.values()) {
+      // The read document, when there is one: its title is the one the placement named the folder after.
+      const doc = work.get(listedDoc.id) ?? listedDoc;
+      const at = placement(doc.id);
+      if (at?.kind !== 'folder' || folderById.get(doc.id) === at.folder) continue;
+      const findings = await checkTitle(gate, `${at.folder}/${ANNOTATION_FILE}`, [...ancestorTitles(doc), doc.title].join('\n'));
+      if (findings === null || findings.length > 0) uncheckedFolders.add(doc.id);
+    }
     // Keyed by the document's recorded path by default.
     const recordBlocked = (doc: LinearDocument, path: string, findings: BlockedFinding[], key = byId.get(doc.id)?.path ?? path) => {
       const old = byId.get(doc.id);
@@ -650,7 +668,8 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       }
       if (folderOnly(doc)) {
         // Its text went back to the generated heading: the folder stays, its README goes, the id moves to the folders.
-        if (old !== undefined) {
+        // Not before the hooks passed the folder's name: until then the README and its entry stay as accepted.
+        if (old !== undefined && !uncheckedFolders.has(doc.id)) {
           if (removeBody(old.path)) result.removed.push(old.path);
           ids.delete(old.path);
           documentIds.delete(old.path);
@@ -830,17 +849,6 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
         candidate.checked = text;
         if (observed !== undefined) candidate.observed = observed;
       }
-    }
-    // A text-less parent's folder name enters the folders store without a file: the hooks read it like a new path. One
-    // they reject or have not seen keeps its recorded folder, or none, until they pass it.
-    const uncheckedFolders = new Set<string>();
-    if (gate.configured) for (const listedDoc of listed.values()) {
-      // The read document, when there is one: its title is the one the placement named the folder after.
-      const doc = work.get(listedDoc.id) ?? listedDoc;
-      const at = placement(doc.id);
-      if (at?.kind !== 'folder' || folderById.get(doc.id) === at.folder) continue;
-      const findings = await checkTitle(gate, `${at.folder}/${ANNOTATION_FILE}`, [...ancestorTitles(doc), doc.title].join('\n'));
-      if (findings === null || findings.length > 0) uncheckedFolders.add(doc.id);
     }
     // The stage step stops here: the reads it kept end, and the rest of the run reads Linear itself.
     linear.transport.reads?.end();

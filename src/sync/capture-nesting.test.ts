@@ -115,6 +115,21 @@ describe('capture of nested Linear documents', () => {
     assert.ok((await files()).includes('docs/guides/Install.md'));
   });
 
+  it('keeps a parent\'s README while the hooks have not passed its folder name', async () => {
+    add({ id: 'g', title: 'guides', content: '# guides\n\nMore.\n' });
+    add({ id: 'c', title: 'Install', content: 'Install it.\n', parentDocumentId: 'g' });
+    await run();
+    edit('g', { content: '# guides\n' });
+    // The hooks refuse the folder's name, read as a title.
+    const security = { configured: true, check: async (files: ReadonlyMap<string, unknown>) => [...files.values()].some((text) => text === 'guides\n') ? [{ hook: 'names', line: 0 }] : [] };
+    const result = await capture(context, { config, state: context.fetched.state, identity: IDENTITY, security });
+    assert.equal(result.ok, true, result.summary);
+    context.fetched = await fetchState(context.git, config);
+    assert.equal((await idsOf()).get('g'), 'docs/guides/README.md');
+    assert.ok((await files()).includes('docs/guides/README.md'));
+    assert.equal((await foldersOf()).has('g'), false);
+  });
+
   it('joins the levels past the fifth into the file name, and keeps v1.0.x title paths in their folders', async () => {
     add({ id: 'l1', title: 'l1', content: '# l1\n' });
     add({ id: 'l2', title: 'l2', content: '# l2\n', parentDocumentId: 'l1' });
