@@ -360,6 +360,14 @@ export interface SuspensionEpisode {
   edited?: true;
   /** The same for other files of the lane, those without an entry of their own (assets): on the lane's first episode. */
   editedFiles?: string[];
+  /**
+   * The sync's signature of this episode for its document (`PushedKey.episodeMac`), renewed with every lane push. An
+   * episode without a valid one (written by someone else, by an earlier version or under another secret) is never
+   * signed by the sync later: a value in any other form is no signature. It vouches that the sync wrote the episode
+   * as it stands with that push, not where each value came from: the first episode's `paths` hold the whole lane's,
+   * those of episodes the sync could not verify included.
+   */
+  mac?: string;
 }
 
 export interface IdEntry {

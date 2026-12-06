@@ -564,8 +564,22 @@ function lintTree(file: string, tree: Root, body: string, report: (rule: LintRul
       if (!(error instanceof MarkdownLimitError)) throw error;
       report('markdown-complexity', 1);
     }
-    for (const at of firstInItem) report('block-first-in-list-item', escaped.slice(0, at).split('\n').length);
-    for (const at of plusText) report('section-marker-text', body.slice(0, at).split('\n').length);
+    for (const line of linesAtOffsets(escaped, firstInItem)) report('block-first-in-list-item', line);
+    for (const line of linesAtOffsets(body, plusText)) report('section-marker-text', line);
+  }
+}
+
+/** Find the lines of sorted offsets by visiting each newline once. */
+function* linesAtOffsets(body: string, offsets: readonly number[]): Iterable<number> {
+  if (offsets.length === 0) return;
+  let line = 1;
+  let newline = body.indexOf('\n');
+  for (const at of offsets) {
+    while (newline !== -1 && newline < at) {
+      line++;
+      newline = body.indexOf('\n', newline + 1);
+    }
+    yield line;
   }
 }
 

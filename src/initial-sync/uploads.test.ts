@@ -14,7 +14,8 @@ import { fixLinearText, fixText } from '../format/index.ts';
 import { INCOMPLETE_EXIT_CODE } from '../commands.ts';
 import { LinearClient, isUploadUrl } from '../linear/index.ts';
 import { type RunReport } from '../run/finish.ts';
-import { Git, commitTree } from '../state/index.ts';
+import { Git, commitTree, resolveStateConfig } from '../state/index.ts';
+import { captureAssets } from '../sync/assets.ts';
 import { type FakeUpload, type FakeWorld, GITHUB_API, LINEAR_API, UPLOADS_HOST, fakeFetch, fakeWorld } from '../setup/test-helpers.ts';
 import { type Fixture, IDENTITY, countLocalLfsObjects, createFixture } from '../state/test-helpers.ts';
 import { DEFAULT_UPLOAD_LIMIT, FileTargetsAddedError, checkFileTargets, findFileLinks, replaceRanges, resolveTarget, restoreFileLinks } from './uploads.ts';
@@ -115,6 +116,27 @@ describe('uploads of linked files in an initial sync', () => {
   };
   const document = (world: FakeWorld, title: string) => world.linear.documents.find((d) => d.title === title && d.trashed !== true);
   const uploadOf = (world: FakeWorld, content: Buffer) => world.linear.uploads.filter((upload) => upload.bytes?.equals(content));
+
+  it('captures an ICO uploaded from Git when a document has no previous file link', async () => {
+    const icon = await readFile(new URL('../../test/fixtures/assets/icon.ico', import.meta.url));
+    await fixture.seed({ 'eng/notes/icon.md': '# Icon\n\n![Icon](icon.ico)\n', 'eng/notes/icon.ico': icon });
+    const world = fakeWorld();
+    const { result } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const [upload] = uploadOf(world, icon);
+    assert.ok(upload);
+    assert.equal(upload.contentType, 'image/x-icon');
+    const uploadedBody = document(world, 'icon')?.content;
+    assert.ok(uploadedBody);
+    assert.ok(uploadedBody.includes(`![Icon](${upload.assetUrl})`));
+
+    const git = await fixture.clone('capture-icon');
+    const base = await git.text(['rev-parse', 'origin/main']);
+    const hash = sha(icon);
+    const captured = await captureAssets(git, resolveStateConfig({}), base, 'eng/notes/restored.md', uploadedBody, new Map([[hash, upload.assetUrl]]), fakeFetch(world));
+    assert.equal(captured.body, uploadedBody.replace(upload.assetUrl, `assets/${hash}.ico`));
+    assert.deepEqual([...captured.files], [[`eng/notes/assets/${hash}.ico`, icon]]);
+  });
 
   for (const { count, size, firstBatch, stopOnBudget } of [
     { count: 100, size: 1024 * 1024, firstBatch: 20, stopOnBudget: true },

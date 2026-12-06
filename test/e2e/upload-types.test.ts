@@ -30,7 +30,7 @@ it('the CLI blocks unsupported upload bytes and captures every supported type af
     const world = fakeWorld();
     const document = {id:'plan',title:'plan',content:'',projectId:'project-api',icon:'Fire',color:'#123456',createdAt:'2026-01-01T00:00:00Z'};
     world.linear.documents.push(document);
-    const files = ['pixel.png','photo.jpg','blink.gif','pixel.webp','summary.pdf','clip.mp4','clip.webm','shapes.svg'];
+    const files = ['pixel.png','photo.jpg','blink.gif','pixel.webp','summary.pdf','clip.mp4','clip.webm','shapes.svg','icon.ico'];
     const assets = await Promise.all(files.map(async (file) => ({file,bytes:await readFile(new URL(`../fixtures/assets/${file}`,import.meta.url))})));
     assets.push({file:'upload-pixel.avif',bytes:await readFile(new URL('../data/upload-pixel.avif',import.meta.url))});
     const expected = assets.map(({file,bytes},index) => {

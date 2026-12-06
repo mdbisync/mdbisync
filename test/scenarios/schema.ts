@@ -69,7 +69,7 @@ export const operationArguments: Record<string, readonly string[]> = {
   "linear.edit": ["actor", "fixture", "target"],
   "linear.edit-inside-markers": ["actor"],
   "linear.edit-many": ["actor", "documents", "teams"],
-  "linear.image-add": ["actor"],
+  "linear.image-add": ["actor", "target", "fixture"],
   "linear.image-path": ["actor", "target"],
   "linear.inspect-image-repair": ["actor"],
   "linear.metadata": ["actor", "variants"],
@@ -181,6 +181,7 @@ function validateArguments(kind: string, action: string, args: ObjectValue): voi
     } else assert.fail(`unknown argument ${key}`);
   }
   for (const field of requiredArguments[`${kind}.${action}`] ?? []) assert.ok(Object.hasOwn(args, field), `missing argument ${field}`);
+  if (kind === 'linear' && action === 'image-add' && args.fixture !== undefined) oneOf(args.fixture, ['bmp'], 'image fixture');
   if (kind === 'fault' && action === 'checks') {
     oneOf(args.status, ['pending', 'passed', 'failed'], 'check status');
     assert.ok(!(args.flaky === true && args.document === true), 'check fixture modes are mutually exclusive');

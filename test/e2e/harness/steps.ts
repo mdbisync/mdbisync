@@ -2198,6 +2198,15 @@ const LINEAR: Record<string, Executor> = {
     const world = live(ctx);
     const path = targetPath(ctx, args.target);
     const editor = world.editors[editorOf(args)];
+    if (args.fixture === 'bmp') {
+      // This attachment is expected to stay in Linear while its document is blocked.
+      const bytes = readFileSync(join(REPO_ROOT, 'test/fixtures/assets/pixel.bmp'));
+      await editorEdit(ctx, editorOf(args), path, async (text) => {
+        const upload = await editor.uploadFile({ filename: 'diagram.bmp', contentType: 'image/bmp', bytes });
+        return `${text.replace(/\n*$/, '\n')}\n![diagram](${upload.assetUrl})\n`;
+      });
+      return;
+    }
     await editorEdit(ctx, editorOf(args), path, async (text, token) => {
       const bytes = seededPng(token);
       const upload = await editor.uploadFile({ filename: `diagram-${token}.png`, contentType: 'image/png', bytes: new Uint8Array(bytes) });

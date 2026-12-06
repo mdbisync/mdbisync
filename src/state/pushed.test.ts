@@ -96,6 +96,37 @@ describe('state: signed records of the sync\'s own pushes', () => {
     assert.equal(new PushedKey('other', 'owner/repo').verifiedLaneBases(lane, record), undefined);
   });
 
+  it('binds a suspension episode to its lane, document and every field, not to its path', () => {
+    const lane = 'refs/heads/mdbisync/suspended';
+    const episode = { noticeId: '0b6f4c1e-8f4c-4c2a-9d7e-2f5a1b3c4d5e', head, pushed: head, pushedMac: 'b'.repeat(64), paths: ['docs/a.md', 'docs/b.png'], checks: ['ci'], timedOut: ['lint'], edited: true as const, editedFiles: ['docs/b.png'] };
+    const mac = key.episodeMac(lane, 'doc-a', episode);
+    assert.match(mac, /^[0-9a-f]{64}$/);
+    assert.equal(key.verifiesEpisode(lane, 'doc-a', { ...episode, mac }), true);
+    assert.equal(new PushedKey('secret', 'owner/repo').verifiesEpisode(lane, 'doc-a', { ...episode, mac }), true);
+    const { timedOut: _timedOut, edited: _edited, editedFiles: _editedFiles, pushedMac: _pushedMac, ...plain } = episode;
+    for (const forged of [
+      { ...episode, noticeId: '1b6f4c1e-8f4c-4c2a-9d7e-2f5a1b3c4d5e' },
+      { ...episode, head: 'c'.repeat(40) },
+      { ...episode, pushed: 'c'.repeat(40) },
+      { ...episode, pushedMac: 'c'.repeat(64) },
+      { ...episode, paths: ['docs/a.md'] },
+      { ...episode, paths: ['docs/b.png', 'docs/a.md'] },
+      { ...episode, checks: ['ci', 'deploy'] },
+      { ...episode, timedOut: [] },
+      { ...episode, editedFiles: [] },
+      plain,
+    ]) assert.equal(key.verifiesEpisode(lane, 'doc-a', { ...forged, mac }), false);
+    for (const value of [undefined, 42, mac.toUpperCase(), 'not hex']) assert.equal(key.verifiesEpisode(lane, 'doc-a', { ...episode, mac: value }), false);
+    assert.equal(key.verifiesEpisode(lane, 'doc-b', { ...episode, mac }), false);
+    assert.equal(key.verifiesEpisode(ref, 'doc-a', { ...episode, mac }), false);
+    assert.equal(new PushedKey('secret', 'owner/other').verifiesEpisode(lane, 'doc-a', { ...episode, mac }), false);
+    assert.equal(new PushedKey('other', 'owner/repo').verifiesEpisode(lane, 'doc-a', { ...episode, mac }), false);
+    // An episode signed without its edit marks does not take them on later.
+    const unmarked = key.episodeMac(lane, 'doc-a', plain);
+    assert.equal(key.verifiesEpisode(lane, 'doc-a', { ...plain, mac: unmarked }), true);
+    assert.equal(key.verifiesEpisode(lane, 'doc-a', { ...plain, edited: true, mac: unmarked }), false);
+  });
+
   it('keeps the secret out of its serialized form', () => {
     assert.equal(JSON.stringify(key), '{}');
   });

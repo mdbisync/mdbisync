@@ -50,15 +50,16 @@ line; after the merge, the link version is written back to Linear.
 
 ## What is accepted
 
-New uploads must contain PNG, JPEG, GIF, WebP, AVIF, PDF, MP4, WebM or SVG,
+New uploads must contain PNG, JPEG, GIF, WebP, AVIF, PDF, MP4, WebM, SVG or ICO,
 identified from their bytes. An SVG is blocked when it has `script` or
 `foreignObject` elements, animation elements, event attributes,
 `xml:base` or non-fragment `href` references.
 
-Files already in the repository keep working, except a file an earlier sync
-captured (named `<sha256>.<ext>` or `<sha256>-<n>.<ext>`) that the check now refuses: a document
-that links it again from Linear is blocked, and `mdbisync lint` names the
-file (`upload-file-refused`) for you to remove or replace.
+The sync rechecks repository files named in its capture format
+(`<sha256>.<ext>` or `<sha256>-<n>.<ext>` with a supported extension). If
+the bytes fail the check or disagree with the extension, a document that
+links the file from Linear is blocked. `mdbisync lint` names the file
+(`upload-file-refused`) for you to remove or replace.
 
 ## When a file cannot be synced
 
