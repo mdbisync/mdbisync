@@ -209,6 +209,31 @@ describe('capture of nested Linear documents', () => {
     assert.equal(bytes, 'Original.\n');
   });
 
+  it('puts a Linear edit of a folder page on the README git holds without a document, never in a second file', async () => {
+    add({ id: 'g', title: 'guides', content: '# guides\n' });
+    add({ id: 'c', title: 'Install', content: 'Install it.\n', parentDocumentId: 'g' });
+    await run();
+    assert.equal((await foldersOf()).get('g'), 'docs/guides');
+    // The write left git's README out: the record holds it, with no document.
+    const state = context.fetched.state;
+    const linear = await commitTree(context.git, { parents: [state.linear!], base: state.linear!, changes: new Map([['docs/guides/README.md', 'From git.\n']]), message: 'Left out', identity: IDENTITY });
+    assert.equal((await pushAtomic(context.git, config, [{ ref: stateRef(config, 'linear'), expected: state.linear, next: linear }])).ok, true);
+    context.fetched = await fetchState(context.git, config);
+    edit('g', { content: '# guides\n\nFrom Linear.\n' });
+    await run();
+    const ids = await idsOf();
+    assert.equal(ids.get('g'), 'docs/guides/README.md');
+    assert.equal((await foldersOf()).has('g'), false);
+    assert.match(await text('docs/guides/README.md'), /From Linear\./);
+    // Linear never had git's text: the merge meets the two as added on both sides.
+    assert.equal((await readIds(context.git, context.fetched.state.ids)).get('docs/guides/README.md')?.overLeftOut, true);
+    // The mark stays with later Linear edits: only the writer drops it, once the merge settled the file.
+    edit('g', { content: '# guides\n\nFrom Linear, again.\n' });
+    await run();
+    assert.equal((await readIds(context.git, context.fetched.state.ids)).get('docs/guides/README.md')?.overLeftOut, true);
+    assert.deepEqual((await files()).filter((path) => path.startsWith('docs/guides')), ['docs/guides/Install.md', 'docs/guides/README.md']);
+  });
+
   it('keeps a parent\'s README name free for its text when a page is titled README', async () => {
     add({ id: 'g', title: 'guides', content: '# guides\n' });
     add({ id: 'r', title: 'README', content: 'A page.\n', parentDocumentId: 'g' });

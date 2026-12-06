@@ -404,6 +404,12 @@ export interface IdEntry {
   releaseMac?: string;
   /** The document's own decoration while the sync shows a mark. */
   saved?: { icon: string | null; color: string | null; notice?: MarkNotice; hold?: HoldNotice };
+  /**
+   * Capture took a folder page's Linear text into a `README.md` the record held without a document (left out when it
+   * was written): Linear never had git's text, so the merge meets the two as added on both sides, never as a Linear
+   * edit of git's. The writer drops it once git's text or a person's resolution is the file's.
+   */
+  overLeftOut?: true;
 }
 
 /**
@@ -842,6 +848,7 @@ function isIdEntry(value: unknown): value is IdEntry {
   if (entry.plainFiles !== undefined && (!Array.isArray(entry.plainFiles) || !entry.plainFiles.every(path => typeof path === 'string'))) return false;
   if (entry.releasePaths !== undefined && (!Array.isArray(entry.releasePaths) || !entry.releasePaths.every((path) => typeof path === 'string'))) return false;
   if (entry.capturedWith !== undefined && typeof entry.capturedWith !== 'string') return false;
+  if (entry.overLeftOut !== undefined && entry.overLeftOut !== true) return false;
   if (entry.releaseBase !== undefined && (typeof entry.releaseBase !== 'string' || !/^[0-9a-f]{40,64}$/.test(entry.releaseBase))) return false;
   if (entry.suspended !== undefined) {
     const episode = entry.suspended as SuspensionEpisode | null;
