@@ -88,7 +88,8 @@ active run to finish, save the edit, then enable sync again.
 
 ## AR-006: A document edit pushed to the sync branch merges without review
 
-**Accepted.** 2026-11-26.
+**Accepted.** 2026-11-26, on the condition that the security hooks run in
+CI (2026-12-06).
 
 **The risk.** When the sync's GitHub App may bypass required reviews on the
 tracked branch and other people with write access may push to the sync
@@ -97,28 +98,50 @@ someone can push a commit there that changes only synchronized documents or
 their assets. The sync's scope check accepts it, and the sync merges it once
 its checks pass, without the review the tracked branch otherwise requires.
 Both lanes do this: the sync pull request and the suspended pull request.
-Such a commit does not pass the hooks you mark `alias: security`: the sync
-runs them only on content it captures from Linear. So a secret, or other
-content those hooks would reject, can reach your tracked documents, and
-after the merge the sync writes it to Linear as well. Code, workflows and
-configuration cannot enter this way: a change to any other file, to a
-file's mode, to anything under a `.github` folder or to a folder's Linear
-annotation leaves the pull request to a person.
+The sync's own run of the hooks you mark `alias: security` does not check
+such a commit: the sync runs them only on content it captures from Linear.
+Code, workflows and configuration cannot enter this way: a change to any
+other file, to a file's mode, to anything under a `.github` folder or to a
+folder's Linear annotation leaves the pull request to a person.
 
 **Why it is accepted.** It is a property of the design. The App merges
 document-only changes so that the sync runs unattended, and updates to the
 sync branches stay open where the `pre-commit` workflow must push its
 formatter fixes. The risk needs write access to the repository and a
-bypass for the App on the tracked branch. It can bring in only document
-content, about what any member of the Linear team can already change through
-Linear, and CI still runs on it: the `pre-commit` workflow, when you use it,
-runs your whole configuration on the pull request, including security hooks
-in its stage, though a commit pushed to a sync branch is on GitHub before
-any check runs.
+bypass for the App on the tracked branch, and it can bring in only document
+content, about what any member of the Linear team can already change
+through Linear. The acceptance holds only while your security hooks run in
+CI on every pull request and the sync waits for them (step 1 below): then
+a secret, or other content those hooks reject, fails the check and the
+sync does not merge it. A writer who also posts a passing check (see "A
+workflow in the repository can post a passing check on a sync pull
+request" above) is not stopped by it. A commit pushed to a sync branch is
+still on GitHub before any check runs.
 
 **What you can do.**
 
-1. Keep the sync branches to the sync. Add the ruleset from
+1. Required: run the hooks you mark `alias: security` in CI on every pull
+   request, the sync and suspended pull requests included, and make the
+   sync wait for them:
+   - Add the
+     [`pre-commit` workflow](https://github.com/mdbisync/mdbisync/blob/main/examples/pre-commit.yml).
+     It runs the hooks of the `pre-commit` stage, so give each hook marked
+     `alias: security` that stage, as the
+     [security hooks](https://github.com/mdbisync/mdbisync/blob/main/docs/quickstart.md#security-hooks)
+     setup does.
+   - Give the sync step that merges (`security-step: apply` in the
+     example workflow) `required-checks: pre-commit @ actions`. The sync
+     does not read the tracked branch's required checks; this input makes
+     it merge neither lane before the `pre-commit` check has passed on the
+     head.
+   - Make the check required on the tracked branch for pull requests by
+     people, as in
+     [two layers of checks](https://github.com/mdbisync/mdbisync/blob/main/docs/quickstart.md#two-layers-of-checks).
+
+   Without the first two, a document edit pushed to a sync branch can
+   reach the tracked branch, and then Linear, without your security hooks:
+   a secret in it is published in both.
+2. Keep the sync branches to the sync. Add the ruleset from
    [who may push to the sync branches](https://github.com/mdbisync/mdbisync/blob/main/docs/quickstart.md#who-may-push-to-the-sync-branches)
    with **Restrict creations**, **Restrict updates** and **Restrict
    deletions**, and the sync's App as its only bypass actor. The trade-off:
@@ -127,7 +150,38 @@ any check runs.
    check fail whenever your hooks would change a document, and the sync does
    not merge that document until it passes. If you rely on those fixes,
    leave **Restrict updates** off and keep the other two; a person who can
-   push can then still add a document edit to a sync pull request.
-2. Limit write access to the repository to people you trust.
-3. Review the sync's merged pull requests and the history of the sync
+   push can then still add a document edit to a sync pull request, which
+   step 1 checks.
+3. Limit write access to the repository to people you trust.
+4. Review the sync's merged pull requests and the history of the sync
    branches for commits the sync did not make.
+
+## AR-009: A rewritten state ref lets the sync run past an unmerged initial sync
+
+**Accepted.** 2026-12-06.
+
+**The risk.** After an initial sync from Linear, the sync refuses to run
+until a person reviews and merges that initial pull request. It finds the
+unmerged initial sync in the history of its `linear` state ref
+(`refs/mdbisync/linear` by default). Someone with write access can move
+that ref back to an earlier commit, for example the tracked branch's tip.
+The check before each run then lets the sync run, and the documents in
+Linear reach the tracked branch as ordinary changes from Linear, merged
+once their checks pass, without that person's review.
+
+**Why it is accepted.** Moving the ref needs write access to the
+repository, and whoever can rewrite the sync's state refs can already
+present other content as changes from Linear; closing this would not stop
+that person. The documents still pass your security hooks before they are
+pushed and your CI before the sync merges them, as every change from
+Linear does. What is lost is the person's review of the initial sync; its
+own commit, with the files it would remove, is not merged.
+
+**What you can do.**
+
+1. Limit write access to the repository to people you trust.
+2. After an initial sync from Linear, merge its pull request soon, or start
+   over as in
+   [starting over instead of merging](https://github.com/mdbisync/mdbisync/blob/main/docs/initial-sync-linear-to-git.md#starting-over-instead-of-merging).
+3. Review the sync's merged pull requests after an initial sync for
+   changes you did not expect.
