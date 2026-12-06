@@ -66,8 +66,11 @@ function textFolder(zone: string, path: string, sibling: boolean): string | unde
  * Whether a recorded folder name still reads as the title: its own spelling, or the one a title gets. A name the
  * title encoding would change (`assets`, `.git`, `..`) is never kept, whatever spelling recorded it.
  */
-const namesTitle = (name: string, title: string): boolean => name === childFolder(null, title)
+const namesTitle = (name: string, title: string, id: string): boolean => name === childFolder(null, title)
+  || name === suffixed(childFolder(null, title), id)
   || (name.normalize('NFC') === title.normalize('NFC') && childFolder(null, name) === name);
+/** The folder name a parent gets when another parent took its title's name first. */
+const suffixed = (folder: string, id: string): string => `${folder}~${createHash('sha256').update(id).digest('hex').slice(0, 12)}`;
 const segmentCount = (folder: string): number => folder === '' ? 0 : folder.split('/').length;
 
 /** Places the documents of a run's places by their parent chains. */
@@ -98,10 +101,10 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       return null;
     }
     const recorded = recordedFolderOf(doc);
-    let folder = recorded !== undefined && dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title)
+    let folder = recorded !== undefined && dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title, id)
       ? recorded : join(doc.zone, childFolder(under, doc.title));
     const owner = claimed.get(pathKey(folder));
-    if (owner !== undefined && owner !== id) folder = `${folder}~${createHash('sha256').update(id).digest('hex').slice(0, 12)}`;
+    if (owner !== undefined && owner !== id) folder = suffixed(folder, id);
     const allowed = segmentCount(relative(doc.zone, folder)) <= 4 && inputs.allowsFolder?.(id, folder) !== false && !claimed.has(pathKey(folder));
     folders.set(id, allowed ? folder : null);
     if (allowed) claimed.set(pathKey(folder), id);
@@ -138,7 +141,11 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
   // Folders are claimed in a fixed order, those with a recorded folder first, so a run's answer does not depend on
   // which document it asks about first.
   const order = [...documents.values()].filter((doc) => pages.has(doc.id) || recordedFolderOf(doc) !== undefined)
-    .map((doc) => ({id: doc.id, rank: recordedFolderOf(doc) === undefined ? 1 : 0}))
+    .map((doc) => {
+      // A recorded folder that still names the title (its own suffixed spelling included) keeps it before any new one.
+      const recorded = recordedFolderOf(doc);
+      return {id: doc.id, rank: recorded !== undefined && namesTitle(posix.basename(recorded), doc.title, doc.id) ? 0 : 1};
+    })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const {id} of order) folderOf(id);
 

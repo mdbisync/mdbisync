@@ -142,6 +142,10 @@ describe('nestedPlaces', () => {
     // The same answer whichever document is asked about first.
     const again = place({docs, folders: {g2: 'docs/Guides'}});
     assert.equal(again('p1')?.folder, at('p1')?.folder);
+    // The next run, with both folders recorded, moves neither.
+    const next = place({docs, folders: {g2: 'docs/Guides', g1: at('p1')!.folder}});
+    assert.equal(next('p2')?.folder, 'docs/Guides');
+    assert.equal(next('p1')?.folder, at('p1')?.folder);
   });
 
   it('keeps a renamed parent without pages a folder with its README', () => {

@@ -834,7 +834,9 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // A text-less parent's folder name enters the folders store without a file: the hooks read it like a new path. One
     // they reject or have not seen keeps its recorded folder, or none, until they pass it.
     const uncheckedFolders = new Set<string>();
-    if (gate.configured) for (const doc of listed.values()) {
+    if (gate.configured) for (const listedDoc of listed.values()) {
+      // The read document, when there is one: its title is the one the placement named the folder after.
+      const doc = work.get(listedDoc.id) ?? listedDoc;
       const at = placement(doc.id);
       if (at?.kind !== 'folder' || folderById.get(doc.id) === at.folder) continue;
       const findings = await checkTitle(gate, `${at.folder}/${ANNOTATION_FILE}`, [...ancestorTitles(doc), doc.title].join('\n'));
