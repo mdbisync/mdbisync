@@ -154,6 +154,15 @@ describe('nestedPlaces', () => {
     assert.deepEqual(at('n'), {kind: 'file', folder: 'docs/.github'});
   });
 
+  it('keeps a title path of an earlier version as folders when the document gets a page', () => {
+    const at = place({
+      docs: [{id: 'p', title: 'briefs/equipment', parentId: null}, {id: 'c', title: 'Checklist', parentId: 'p'}],
+      paths: {p: 'docs/briefs/equipment.md', c: 'docs/Checklist.md'}, record: ['docs/briefs/equipment.md', 'docs/Checklist.md'],
+    });
+    assert.deepEqual(at('p'), {kind: 'text', folder: 'docs/briefs/equipment', path: 'docs/briefs/equipment/README.md'});
+    assert.deepEqual(at('c'), {kind: 'file', folder: 'docs/briefs/equipment'});
+  });
+
   it('gives two parents with one title under one parent their own folders', () => {
     const docs = [
       {id: 'g1', title: 'guides', parentId: null}, {id: 'p1', title: 'one', parentId: 'g1'},

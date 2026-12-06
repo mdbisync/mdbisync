@@ -181,6 +181,21 @@ describe('capture of nested Linear documents', () => {
     assert.equal(ids.get('old'), 'docs/notes/2025/review.md');
   });
 
+  it('nests a page under a title path of an earlier version in that path\'s folders, after an upgrade', async () => {
+    add({ id: 'p', title: 'briefs/equipment', content: 'Equipment.\n' });
+    // An earlier version read no parents: the page was captured flat.
+    add({ id: 'c', title: 'Checklist', content: 'Check it.\n' });
+    await run();
+    assert.equal((await idsOf()).get('p'), 'docs/briefs/equipment.md');
+    assert.equal((await idsOf()).get('c'), 'docs/Checklist.md');
+    edit('c', { parentDocumentId: 'p' });
+    await run();
+    const ids = await idsOf();
+    assert.equal(ids.get('p'), 'docs/briefs/equipment/README.md');
+    assert.equal(ids.get('c'), 'docs/briefs/equipment/Checklist.md');
+    assert.ok(!(await files()).some((path) => path.includes('%2F')));
+  });
+
   it('keeps a parent\'s README name free for its text when a page is titled README', async () => {
     add({ id: 'g', title: 'guides', content: '# guides\n' });
     add({ id: 'r', title: 'README', content: 'A page.\n', parentDocumentId: 'g' });
