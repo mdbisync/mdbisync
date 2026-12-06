@@ -8,7 +8,8 @@
     "fixtures": [
       "mini"
     ],
-    "teamZoneLock": true
+    "teamZoneLock": true,
+    "mergeGraceSeconds": 120
   },
   "steps": [
     {
@@ -86,6 +87,16 @@
           "workflow_dispatch",
           "schedule"
         ]
+      },
+      {
+        "subject": "runs.1.writes.pullRequests.opened",
+        "operator": "equal",
+        "expected": 1
+      },
+      {
+        "subject": "runs.1.writes.pullRequests.merged",
+        "operator": "equal",
+        "expected": 1
       },
       {
         "subject": "pullRequests.author",

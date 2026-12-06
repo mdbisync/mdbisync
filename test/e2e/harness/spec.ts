@@ -33,7 +33,11 @@ export interface Scenario {
   id: string;
   slice: Slice;
   mode: Mode;
-  setup: { state: SetupState; fixtures: string[]; teamZoneLock: boolean };
+  /**
+   * `mergeGraceSeconds`: actions mode only, the merge-grace-seconds input of the run's own sync workflow (its push and
+   * dispatch runs); the shared scheduled workflow keeps the action's default. The action's default when absent.
+   */
+  setup: { state: SetupState; fixtures: string[]; teamZoneLock: boolean; mergeGraceSeconds?: number };
   steps: Step[];
   checks: {
     invariants: Record<InvariantId, { required: boolean; reason?: string }>;

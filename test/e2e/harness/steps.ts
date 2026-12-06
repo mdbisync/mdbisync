@@ -546,6 +546,7 @@ async function installWorkflows(ctx: RunContext, command: CommandName = 'sync'):
     refPrefix: ctx.names.refPrefix,
     group: runGroup(ctx.names.runId),
     ...dispatchOnlyDrivers(ctx),
+    ...(ctx.scenario.setup.mergeGraceSeconds === undefined ? {} : { mergeGraceSeconds: ctx.scenario.setup.mergeGraceSeconds }),
     actionSha,
   }, wanted);
   if (files.size === 0) return;

@@ -227,7 +227,16 @@ export function validateScenario(value: unknown, filename: string): void {
   oneOf(value.slice, ['mini', 'bank', 'mid', 'full'], 'slice');
   oneOf(value.mode, ['local', 'actions', 'ui'], 'mode');
   object(value.setup);
-  keys(value.setup, ['state', 'fixtures', 'teamZoneLock']);
+  keys(value.setup, ['state', 'fixtures', 'teamZoneLock'], ['mergeGraceSeconds']);
+  if (value.setup.mergeGraceSeconds !== undefined) {
+    // The action's merge-grace-seconds input, written into the run's rendered sync workflow.
+    assert.equal(value.mode, 'actions', 'mergeGraceSeconds needs actions mode');
+    // A timed soak syncs only on the shared scheduled workflow, which keeps the action's default.
+    const soak = Array.isArray(value.steps) && value.steps.some((step) => (step as { kind?: unknown }).kind === 'run' && (step as { action?: unknown }).action === 'soak');
+    assert.ok(!soak, 'mergeGraceSeconds does not reach scheduled-only syncs');
+    const grace = value.setup.mergeGraceSeconds;
+    assert.ok(Number.isInteger(grace) && (grace as number) >= 0 && (grace as number) <= 120, 'mergeGraceSeconds must be an integer from 0 to 120');
+  }
   oneOf(value.setup.state, states, 'setup state');
   assert.equal(typeof value.setup.teamZoneLock, 'boolean');
   list(value.setup.fixtures);

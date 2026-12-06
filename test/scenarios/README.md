@@ -50,6 +50,12 @@ resolves these groups, including custom images, comments, archived documents,
 security hooks and conflict markers; it must reject unknown fixture groups.
 Slice membership alone must not substitute for a requested fixture group.
 `teamZoneLock` requires serialization for any team zones used by that setup.
+`mergeGraceSeconds` (actions mode only, 0 to 120, the action's range) sets the
+`merge-grace-seconds` input of the run's own sync workflow, for a scenario whose
+pull request checks take longer than the action's default grace. It covers the
+run's push and dispatch runs; the shared scheduled workflow keeps the default,
+so a scenario with a `run.soak` step may not set it.
+Without it the default applies.
 Every setup must isolate branches, refs and documents, enforce the shared API
 budget and clean up in a finalizer, including after faults or cancellation. Seeded fixture documents exist before
 the baseline snapshot; fixture setup writes do not count as scenario writes.

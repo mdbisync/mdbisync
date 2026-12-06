@@ -136,3 +136,21 @@ test('check fixture modes reject contradictory states', () => {
     assert.throws(() => validateScenario(scenario, 'L5-26.yaml'));
   }
 });
+
+test('schema takes a merge grace only in actions mode, as an integer from 0 to 120', () => {
+  const scenario = JSON.parse(readFileSync(join(scenarioDirectory, 'L2-37.yaml'), 'utf8'));
+  for (const grace of [0, 60, 120]) {
+    scenario.setup.mergeGraceSeconds = grace;
+    validateScenario(scenario, 'L2-37.yaml');
+  }
+  for (const grace of [-1, 121, 1.5, '120']) {
+    scenario.setup.mergeGraceSeconds = grace;
+    assert.throws(() => validateScenario(scenario, 'L2-37.yaml'), /mergeGraceSeconds must be an integer from 0 to 120/);
+  }
+  const local = JSON.parse(readFileSync(join(scenarioDirectory, 'L1-12.yaml'), 'utf8'));
+  local.setup.mergeGraceSeconds = 120;
+  assert.throws(() => validateScenario(local, 'L1-12.yaml'), /mergeGraceSeconds needs actions mode/);
+  const soak = JSON.parse(readFileSync(join(scenarioDirectory, 'L4-13.yaml'), 'utf8'));
+  soak.setup.mergeGraceSeconds = 0;
+  assert.throws(() => validateScenario(soak, 'L4-13.yaml'), /does not reach scheduled-only syncs/);
+});

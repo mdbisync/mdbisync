@@ -145,6 +145,14 @@ describe('workflow templates rendered for a run', () => {
     assert.equal(action?.with?.['tracked-branch'], RUN.trackedBranch);
   });
 
+  it('sets a scenario\'s merge grace on the sync\'s applying step only, and keeps the template\'s otherwise', () => {
+    const actionSteps = (text: string) => jobsOf(text).flatMap((job) => job.steps).filter((step) => step.uses?.startsWith(`${ACTION_REPOSITORY}@`));
+    const sync = actionSteps(renderForRun(readTemplate(WORKFLOW_FILES.sync), { ...RUN, mergeGraceSeconds: 120 }));
+    assert.deepEqual(sync.map((step) => [step.with?.['security-step'], step.with?.['merge-grace-seconds']]), [['stage', undefined], ['apply', '120']]);
+    for (const step of actionSteps(renderForRun(readTemplate(WORKFLOW_FILES.sync), RUN))) assert.equal(step.with?.['merge-grace-seconds'], undefined);
+    for (const step of actionSteps(renderForRun(readTemplate(WORKFLOW_FILES['initial-sync']), { ...RUN, mergeGraceSeconds: 120 }))) assert.equal(step.with?.['merge-grace-seconds'], undefined);
+  });
+
   it('wires the known key only into the separate hook step and retains stage/apply', () => {
     for (const file of [WORKFLOW_FILES.sync, WORKFLOW_FILES['initial-sync']]) {
       const [job] = jobsOf(renderForRun(readTemplate(file), { ...RUN, securityCanary: true }));

@@ -66,6 +66,8 @@ export interface RunWorkflowOptions {
   securityCanary?: boolean;
   /** A timed soak runs sync only on scheduler ticks, so edits do not start extra syncs. */
   scheduledOnly?: boolean;
+  /** The merge-grace-seconds input of the sync's applying step; the template's (the action's default) when absent. */
+  mergeGraceSeconds?: number;
 }
 
 export function readTemplate(file: string): string {
@@ -345,6 +347,8 @@ function patchSteps(doc: Document, job: YAMLMap, options: RunWorkflowOptions): v
     inputs.set('tracked-branch', options.trackedBranch);
     inputs.set('sync-branch', options.syncBranch);
     inputs.set('state-ref-prefix', options.refPrefix);
+    // Only the sync's applying step merges; the stage step only reads.
+    if (options.mergeGraceSeconds !== undefined && inputs.get('operation') === 'sync' && inputs.get('security-step') !== 'stage') inputs.set('merge-grace-seconds', String(options.mergeGraceSeconds));
     if (index !== last) continue;
     inputs.set('report-file', `${REPORT_DIR}/report.json`);
     steps.items.splice(index + 1, 0, doc.createNode({
