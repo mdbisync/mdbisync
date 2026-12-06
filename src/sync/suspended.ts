@@ -107,12 +107,21 @@ export class LaneBasesUnknown extends LaneConflict {}
 const ownEpisodes = new WeakSet<SuspensionEpisode>();
 
 /** Whether the sync signed `entry`'s episode for the lane `ref` (see `PushedKey.episodeMac`). */
-export function verifiedEpisode(key: PushedKey, ref: string, entry: IdEntry): boolean {
+function verifiedEpisode(key: PushedKey, ref: string, entry: IdEntry): boolean {
   return entry.suspended !== undefined && key.verifiesEpisode(ref, entry.id, entry.suspended);
 }
 
-function trustSignedEpisodes(context: RunContext, options: LaneOptions, ids: IdMap): void {
-  for (const entry of ids.values()) if (entry.suspended !== undefined && verifiedEpisode(context.pushedKey, laneRef(options), entry)) ownEpisodes.add(entry.suspended);
+/**
+ * Notes the episodes the sync signed for the lane as it last pushed it. A signature alone does not date an episode:
+ * one copied back from the history of the ids ref still verifies. Every push signs its episodes for the head it
+ * records with the signed lane bases (see `push`), so an episode for any other head is an old copy, and not trusted.
+ */
+async function trustSignedEpisodes(context: RunContext, options: LaneOptions, ids: IdMap): Promise<void> {
+  const lane = context.pushedKey.verifiedLaneBases(laneRef(options), await readLaneBases(context.git, options.state.ids));
+  if (lane === undefined) return;
+  for (const entry of ids.values()) {
+    if (entry.suspended?.head === lane.head && verifiedEpisode(context.pushedKey, laneRef(options), entry)) ownEpisodes.add(entry.suspended);
+  }
 }
 
 export function suspendedPaths(ids: IdMap): Set<string> {
@@ -260,7 +269,7 @@ async function push(context: RunContext, options: LaneOptions, ids: IdMap, head:
   const paths = suspendedPaths(ids);
   // Only a push that moves the suspended branch is the sync's own head; a run that finds someone else's commit there
   // keeps the earlier one, as it was recorded. The sync signs the heads it pushes (see `PushedKey`).
-  const own = updateLane && head !== expected ? context.pushedKey.record(branchRef(suspendedBranch(options.config)), head) : recordedPushed(ids);
+  const own = updateLane && head !== expected ? context.pushedKey.record(branchRef(suspendedBranch(options.config)), head) : recordedPushed(ids, true);
   let first = true;
   for (const [path, entry] of ids) if (entry.suspended !== undefined) {
     entry.suspended.paths = first ? [...paths].sort() : [path];
@@ -290,9 +299,15 @@ async function push(context: RunContext, options: LaneOptions, ids: IdMap, head:
   return pushed.updated.length > 0;
 }
 
-/** The last head the sync itself pushed on the suspended branch, as its episodes record it, with its signature. */
-function recordedPushed(ids: IdMap): PushedRecord | undefined {
-  const episode = [...ids.values()].find((entry) => entry.suspended?.pushed !== undefined)?.suspended;
+/**
+ * The last head the sync itself pushed on the suspended branch, as its episodes record it, with its signature. With
+ * `own`, as the episodes the sync signed record it, when there are any: a record the sync signs again into its own
+ * episodes is never taken from someone else's.
+ */
+function recordedPushed(ids: IdMap, own = false): PushedRecord | undefined {
+  const recording = [...ids.values()].filter((entry) => entry.suspended?.pushed !== undefined);
+  const trusted = own ? recording.filter((entry) => ownEpisodes.has(entry.suspended!)) : [];
+  const episode = (trusted.length > 0 ? trusted : recording)[0]?.suspended;
   if (episode?.pushed === undefined) return undefined;
   // A signature in any other form is no signature (`PushedKey.verified` also checks its form).
   const mac: unknown = episode.pushedMac;
@@ -355,7 +370,7 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
   const linear = options.state.linear;
   if (linear === null) return undefined;
   const ids = await readIds(git, options.state.ids);
-  trustSignedEpisodes(context, options, ids);
+  await trustSignedEpisodes(context, options, ids);
   // The lane writes these ids back: a release the sync cannot vouch for is not carried along.
   await dropUnverifiedReleases(git, ids, context.pushedKey, context.fetched.tracked);
   const paths = suspendedPaths(ids);
@@ -572,7 +587,7 @@ export async function suspendBatch(context: RunContext, options: LaneOptions, fa
   const tracked = context.fetched.tracked;
   const linear = options.state.linear as Oid;
   const ids = await readIds(git, options.state.ids);
-  trustSignedEpisodes(context, options, ids);
+  await trustSignedEpisodes(context, options, ids);
   await dropUnverifiedReleases(git, ids, context.pushedKey, tracked);
   const batchTree = await mergeTree(git, failed, tracked, undefined, ids, options.state.ids);
   const batch = await treeCommit(git, batchTree, failed);

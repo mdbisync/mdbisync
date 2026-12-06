@@ -564,6 +564,31 @@ describe('sync: pull request suspension', () => {
     assert.ok(signed(after[renamed[0]]), 'the sync stopped signing its own episode');
   });
 
+  // A signature does not date an episode: an older one the sync signed, copied back from the history of the ids ref,
+  // still verifies. It was signed for an earlier head of the lane, so the sync does not take it as its own again.
+  it('does not sign again an older episode of its own put back into the state', async () => {
+    const key = new PushedKey('client-secret', 'owner/repo');
+    const path = 'eng/notes/plan.md';
+    await suspendOne(path);
+    const old = (await ids() as Record<string, IdEntry>)[path]!;
+    assert.ok(old.suspended !== undefined && key.verifiesEpisode(SUSPENDED, old.id, old.suspended));
+    const first = await rev(SUSPENDED);
+    await editInLinear(path, '# Plan\n\nA later held Linear edit.\n');
+    checksOn(first, FAILED);
+    await sync();
+    assert.notEqual(await rev(SUSPENDED), first, 'the lane did not take the Linear edit');
+    const state = await ids() as Record<string, IdEntry>;
+    assert.notEqual(state[path]?.suspended?.head, old.suspended.head);
+    state[path] = { ...state[path]!, suspended: old.suspended };
+    await h.editRef('refs/mdbisync/ids', 'ids.json', `${JSON.stringify(state, null, 2)}\n`, 'Record');
+    checksOn(await rev(SUSPENDED), FAILED);
+    const run = await sync();
+    assert.equal(run.result.exitCode, 0, run.result.stderr);
+    const after = (await ids() as Record<string, IdEntry>)[path];
+    assert.equal(after?.suspended?.noticeId, old.suspended.noticeId);
+    assert.equal(after?.suspended?.mac, undefined, 'the sync signed an older episode again');
+  });
+
   it('does not release a suspended batch on a commit status named after the check run its earlier head ran', async () => {
     const path = 'eng/notes/plan.md';
     await suspendOne(path);
