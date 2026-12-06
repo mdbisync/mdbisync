@@ -654,6 +654,44 @@ describe('sweeper', () => {
     live.done();
   });
 
+  it('leaves an unregistered run\'s pages together while any of them is young', async () => {
+    const root = fresh('sweep-');
+    const remote = join(root, 'sandbox.git');
+    const identity = { GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
+    await new Git(root, identity).run(['init', '--quiet', '--bare', '--initial-branch=main', remote]);
+    const bare = new Git(remote, identity);
+    const tree = (await bare.text(['hash-object', '-t', 'tree', '-w', '--stdin'], { input: '' })).trim();
+    await bare.run(['update-ref', 'refs/heads/main', (await bare.text(['commit-tree', tree, '-m', 'x'])).trim()]);
+    const stateDir = join(root, 'state');
+    const sandbox = new Sandbox({ url: remote, token: 'unused', stateDir, runId: 'sweep0' });
+    await sandbox.refreshCache();
+    const old = new Date(0).toISOString();
+    const archived: string[] = [];
+    const deleted: string[] = [];
+    const report = await sweep({
+      sandbox,
+      rest: { pullRequests: async () => [], closePullRequest: async () => {} } as never,
+      world: {
+        runProjects: async () => [{ id: 'p4', name: 'Field notes 444444', createdAt: old, runId: '444444' }],
+        deleteProject: async (project: { name: string }) => void deleted.push(project.name),
+        // The run page is old, a page below it was made just now.
+        runTeamDocuments: async () => [
+          { id: 'root', title: '444444', projectId: null, createdAt: old, runId: '444444' },
+          { id: 'page', title: 'notes', projectId: null, createdAt: new Date().toISOString(), runId: '444444' },
+        ],
+        archiveRunTeamDocuments: async (documents: Array<{ id: string }>) => {
+          archived.push(...documents.map((document) => document.id));
+          return documents.length;
+        },
+      } as never,
+      teamIds: ['team-1'],
+    }, stateDir);
+    assert.deepEqual(report.errors, []);
+    assert.deepEqual(archived, []);
+    // Its project is the evidence a later sweep finds the run page by.
+    assert.deepEqual(deleted, []);
+  });
+
   it('keeps a run\'s refs and projects when its team-zone pages could not be archived or listed', async () => {
     const root = fresh('sweep-');
     const remote = join(root, 'sandbox.git');

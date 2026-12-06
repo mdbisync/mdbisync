@@ -116,8 +116,12 @@ export async function sweep(targets: SweepTargets, stateDir: string, now = Date.
       continue;
     }
     const zoneByRun = new Map<string, typeof listed>();
+    // A run's pages go together or not at all: a young page left behind under an archived run page could no
+    // longer be found through it.
+    const young = new Set(listed.filter((document) => !canSweep(document.runId, Date.parse(document.createdAt))).map((document) => document.runId));
+    for (const unswept of young) unarchived.add(unswept);
     for (const document of listed) {
-      if (!canSweep(document.runId, Date.parse(document.createdAt))) continue;
+      if (young.has(document.runId)) continue;
       // A recorded run's documents found by name (an engine that ran outside the proxy, in Actions) go to its
       // recovery, which checks its record first.
       if (recorded.has(document.runId)) {
