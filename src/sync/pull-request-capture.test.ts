@@ -49,6 +49,26 @@ describe('sync: pull request capture', () => {
     assert.ok(!Object.keys(await h.ids()).some((path) => path.includes('%2Egithub')));
   });
 
+  it('puts a page made in Linear under a tracked `.github` page in that folder, and leaves the pull request for a person', async () => {
+    const template = 'eng/notes/.github/pull_request_template.md';
+    await h.gitEdit(template, 'Template.\n');
+    await h.settle();
+    const page = (await h.documentOf(template)).parentDocumentId;
+    assert.ok(page !== undefined);
+    h.world.linear.documents.push({ id: 'under-github', title: 'new', projectId: 'project-api', parentDocumentId: page, content: 'From Linear.\n', createdAt: '2026-01-02T00:00:00Z' });
+    const path = 'eng/notes/.github/new.md';
+
+    const opened = await sync();
+    assert.equal(opened.report.pullRequest?.pullRequest?.opened, true, JSON.stringify(opened.report.pullRequest));
+    assert.match(h.world.github.pullRequests[0]?.body ?? '', /eng\/notes\/\.github\/new\.md/);
+    // A change to `.github` made from Linear, as an edit of a tracked template is: it waits for a person.
+    const waiting = await sync();
+    assert.equal(waiting.report.pullRequest?.code, 'head-unverified');
+    for (const run of [opened, waiting, await sync()]) assert.ok(!run.writes.some((write) => write.endsWith('/merge')), run.writes.join('\n'));
+    assert.equal(h.world.github.pullRequests[0]?.merged, false);
+    assert.equal((await h.fixture.remote.run(['cat-file', '-e', `refs/heads/main:${path}`], { okCodes: [0, 128] })).code, 128);
+  });
+
   it('L2-20: a Linear edit reaches the tracked branch through the sync pull request, merged with a merge commit, front matter kept', async () => {
     await editInLinear('eng/notes/plan.md', `# Plan\n\nSteps one, two and three. ${CANARY}\n`);
 
