@@ -308,6 +308,15 @@ describe('planZoneMigration', () => {
     assert.deepEqual(renamed.steps.map((step) => [step.id, step.title]), [['parent', 'x%2Fy']]);
   });
 
+  it('keeps a folder page whose folder name ends in `.md`', () => {
+    const world = legacyWorld(['notes.md/page.md']);
+    const listed = new Map(world.listed);
+    listed.set('parent', { id: 'parent', title: 'notes.md', parentId: null, removed: false, asRecorded: true });
+    listed.set(idOf('notes.md/page.md'), { ...listed.get(idOf('notes.md/page.md'))!, parentId: 'parent', title: 'page' });
+    const plan = planZoneMigration({ ...world, listed, folders: new Map([['notes.md', 'parent']]) }, MIGRATION_STEPS_PER_RUN, counter());
+    assert.deepEqual(plan.steps, []);
+  });
+
   it('repairs a title someone gave a `/` in Linear', () => {
     const { world } = migrate(legacyWorld(['guides/install.md']));
     const listed = new Map(world.listed);

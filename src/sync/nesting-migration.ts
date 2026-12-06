@@ -143,7 +143,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
    * titles (`q: why?` names `q%3A why%3F.md`); a 1.0.x title path whose folders are now the parents keeps the rest of
    * its spelling; any other title becomes the file's name, as a renamed file's does.
    */
-  const place = (path: string, id: string, nesting: Nesting, folderText: boolean, file: string, stem: string): { state: 'placed' | 'pending' | 'waiting' | 'blocked'; waitFor?: string } => {
+  const place = (path: string, id: string, nesting: Nesting, folderText: boolean, file: string, stem: string, isFolder: boolean): { state: 'placed' | 'pending' | 'waiting' | 'blocked'; waitFor?: string } => {
     const document = input.listed.get(id);
     if (document === undefined || document.removed) {
       plan.blocked.push(path);
@@ -155,7 +155,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
       return { state: 'blocked' };
     }
     // A file's title names it as file names encode titles; a folder's names it as one folder name, `/` included.
-    const names = file.endsWith('.md')
+    const names = !isFolder
       ? (title: string) => documentPath(nesting.parent ?? '', title, id, new Set(), file) === file
       : (title: string) => childFolder(nesting.parent, title) === file || (!title.includes('/') && (nesting.parent === null ? title : `${nesting.parent}/${title}`) === file);
     let title = document.title;
@@ -188,7 +188,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     if (folder.text !== undefined && textId !== undefined && !unmade(textId)) {
       // A README's 1.0.x title path is `dir/README`; the title it gets names the folder, as a sibling `dir.md` does.
       const readme = folder.text.endsWith(`/${ANNOTATION_FILE}`);
-      settle(folder.folder, textId, place(folder.folder, textId, folder, readme, folder.folder, folder.text.slice(0, -'.md'.length)));
+      settle(folder.folder, textId, place(folder.folder, textId, folder, readme, folder.folder, folder.text.slice(0, -'.md'.length), true));
       continue;
     }
     // A folder text Linear has no document for yet keeps the parent the folder has, or gets one created here; the
@@ -196,7 +196,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     const existing = input.folders.get(folder.folder);
     if (existing !== undefined && input.listed.has(existing)) {
       if (folder.text !== undefined && textId !== existing) plan.reserveTexts.set(folder.text, existing);
-      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, folder.folder));
+      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, folder.folder, true));
       continue;
     }
     const known = textId ?? existing;
@@ -234,7 +234,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     const id = input.ids.get(path);
     // A new file, or one whose create a stopped run reserved: the ordinary writer creates its document in place.
     if (id === undefined || unmade(id)) continue;
-    place(path, id, nesting, false, path, path.slice(0, -'.md'.length));
+    place(path, id, nesting, false, path, path.slice(0, -'.md'.length), false);
   }
   return plan;
 }
