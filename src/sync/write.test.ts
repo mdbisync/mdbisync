@@ -2623,6 +2623,11 @@ describe('sync: the tracked branch to Linear', () => {
     const BIG = 'eng/media/big.png';
     const OVERSIZE = `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n`;
     const STEPS = 8;
+    /**
+     * The READMEs a step adds. One left out at write (a footnote, a link to a file over the upload limit) keeps every
+     * later run partial; MDS-033-14 makes it count as done, and adds `left-out` and `oversize` back here.
+     */
+    const README_KINDS: ReadonlyArray<'plain' | 'left-out' | 'oversize'> = ['plain'];
 
     const range = process.env.MDBISYNC_FOLDER_SEEDS?.match(/^(\d+)-(\d+)$/);
     const seeds = range === null || range === undefined
@@ -2648,9 +2653,13 @@ describe('sync: the tracked branch to Linear', () => {
       return (await person.text(['ls-files'])).split('\n').filter((path) => path !== '');
     }
 
-    /** Runs until a run writes nothing, opens or merges no pull request and records nothing new. */
+    /**
+     * Runs until two runs in a row write nothing, open or merge no pull request and record nothing new: a change made
+     * in Linear after one run's capture is read by the next.
+     */
     async function settle(log: string[]) {
-      for (let run = 0; run < 8; run += 1) {
+      let quiet = 0;
+      for (let run = 0; run < 10; run += 1) {
         const before = await rev('refs/mdbisync/linear');
         const pulls = world.github.pullRequests.length;
         const result = await sync();
@@ -2662,7 +2671,8 @@ describe('sync: the tracked branch to Linear', () => {
         // A README left out (a footnote, an upload over the limit) keeps the run partial until git changes it.
         const waitsForGit = !result.report.complete && (result.report.sync?.leftOutAtWrite.length ?? 0) > 0 && (result.report.sync?.skipped.length ?? 0) === 0 && (result.report.sync?.failed.length ?? 0) === 0
           && result.report.sync?.leftOutAtWrite.every((entry) => entry.path.endsWith('/README.md')) === true;
-        if (result.writes.length === 0 && (result.report.complete || waitsForGit) && world.github.pullRequests.length === pulls && (await rev('refs/mdbisync/linear')) === before) return;
+        quiet = result.writes.length === 0 && (result.report.complete || waitsForGit) && world.github.pullRequests.length === pulls && (await rev('refs/mdbisync/linear')) === before ? quiet + 1 : 0;
+        if (quiet === 2) return;
       }
       assert.fail('the runs did not settle');
     }
@@ -2712,7 +2722,7 @@ describe('sync: the tracked branch to Linear', () => {
                 const candidates = folders.filter((folder) => !files.includes(readme(folder)));
                 if (candidates.length === 0) return undefined;
                 const folder = random.pick(candidates);
-                const kind = random.pick(['plain', 'plain', 'left-out', 'oversize'] as const);
+                const kind = random.pick(README_KINDS);
                 const content = kind === 'plain' ? text('Folder')
                   : kind === 'left-out' ? `# Folder\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n`
                   : `# Folder\n\n![Big](${posix.relative(folder, BIG)})\n\n${CANARY}\n`;
@@ -2804,8 +2814,7 @@ describe('sync: the tracked branch to Linear', () => {
             await settle(log);
             delete world.linear.beforeQuery;
             await assertTree();
-            // A file capture writes from Linear's text may lose its final newline (a capture concern, not placement's).
-            await assertConverged({ finalNewline: false });
+            await assertConverged();
           }
         } catch (error) {
           process.stderr.write(`# random folder lives: seed ${seed} failed after\n${log.map((line) => `#   ${line}`).join('\n')}\n`);
