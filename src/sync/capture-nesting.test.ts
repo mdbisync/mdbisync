@@ -191,6 +191,26 @@ describe('capture of nested Linear documents', () => {
     assert.equal((await idsOf()).get('g'), 'docs/guides/README.md');
   });
 
+  it('holds a text-less parent Linear no longer has over a blank answer, then drops it so the cursor moves on', async () => {
+    add({ id: 'g', title: 'guides', content: '# guides\n' });
+    add({ id: 'c', title: 'Install', content: 'Install it.\n', parentDocumentId: 'g' });
+    await run();
+    assert.equal((await foldersOf()).get('g'), 'docs/guides');
+    // Linear answers nothing at all: the parent is held, as a file's removal is.
+    const all = world.linear.documents.splice(0);
+    await run();
+    assert.equal((await foldersOf()).get('g'), 'docs/guides');
+    assert.match(await context.git.text(['log', '-1', '--format=%B', context.fetched.state.ids!]), /^Removal-held: g$/m);
+    // The place answers again without the parent: it leaves, nothing stays held, and the cursor can advance.
+    world.linear.documents.push(...all.filter(({id}) => id === 'plan'));
+    edit('plan', { content: 'Later.\n' });
+    await run();
+    assert.equal((await foldersOf()).has('g'), false);
+    assert.doesNotMatch(await context.git.text(['log', '-1', '--format=%B', context.fetched.state.ids!]), /Removal-held/);
+    await run();
+    assert.doesNotMatch(await context.git.text(['log', '-1', '--format=%B', context.fetched.state.ids!]), /Removal-held/);
+  });
+
   it('removes a trashed parent\'s subtree', async () => {
     add({ id: 'g', title: 'guides', content: 'Guides.\n' });
     add({ id: 'c', title: 'Install', content: 'Install it.\n', parentDocumentId: 'g' });
