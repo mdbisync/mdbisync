@@ -638,13 +638,17 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     }
     // A folder whose page the pass did not make, rename or move: the files git put in it wait, so the record does
     // not name a place Linear does not have yet (the next capture would read the old page back as a Linear rename).
-    for (const step of placement.steps) {
-      const folder = step.kind === 'create' ? step.folder : step.path;
-      if (placed?.done.has(step.id) === true || !resultFolders.has(folder)) continue;
+    // So is a folder whose page's correction waits, as Linear changed the page since the capture.
+    const unplaced = [
+      ...placement.steps.filter((step) => placed?.done.has(step.id) !== true).map((step) => ({ folder: step.kind === 'create' ? step.folder : step.path, id: step.id as string | undefined })),
+      ...placement.deferred.map((folder) => ({ folder, id: undefined })),
+    ];
+    for (const { folder, id } of unplaced) {
+      if (!resultFolders.has(folder)) continue;
       unplacedFolders.add(folder);
       const old = followed.get(folder);
       const entry = nextFolders.get(folder);
-      if (old !== undefined && entry !== undefined && entry.id === step.id) {
+      if (old !== undefined && entry !== undefined && (id === undefined || entry.id === id)) {
         nextFolders.delete(folder);
         nextFolders.set(old, entry);
       }
@@ -748,7 +752,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   await checkpoint('after-write-before-record');
   // Placement left for the next run (a step that failed or did not run, or a pass cut by its limit) keeps the record
   // partial, so the next run plans the pass again though git has nothing new.
-  const placementLeft = placement.steps.length >= placementLimit || placement.steps.some((step) => placed?.done.has(step.id) !== true);
+  const placementLeft = placement.steps.length >= placementLimit || placement.steps.some((step) => placed?.done.has(step.id) !== true) || unplacedFolders.size > 0;
   const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === 0 && pendingRepairs.size === 0 && !placementLeft && !cleanupLeft;
   const recorded = await record(allDone);
   if (recorded === null) {

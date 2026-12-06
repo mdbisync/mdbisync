@@ -105,6 +105,8 @@ export interface ZoneMigrationPlan {
   remaining: number;
   /** Documents the pass cannot place: their parent folder's document is trashed or archived, or missing. */
   blocked: string[];
+  /** Folders whose page needs a correction this run does not make, as Linear changed the page since the capture. */
+  deferred: string[];
 }
 
 interface Resolved {
@@ -119,7 +121,7 @@ interface Resolved {
  * parent it needs.
  */
 export function planZoneMigration(input: ZoneMigrationInput, limit: number, newId: () => string): ZoneMigrationPlan {
-  const plan: ZoneMigrationPlan = { steps: [], reserve: new Map(), reserveTexts: new Map(), remaining: 0, blocked: [] };
+  const plan: ZoneMigrationPlan = { steps: [], reserve: new Map(), reserveTexts: new Map(), remaining: 0, blocked: [], deferred: [] };
   /** Folders whose parent document is known for this run; a missing folder waits or is blocked. */
   const parents = new Map<string, Resolved>();
   const blockedFolders = new Set<string>();
@@ -175,6 +177,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     if (parentId !== undefined && document.parentId === parentId && same(document.title, title)) return { state: 'placed', ...(above === undefined ? {} : { waitFor: above }) };
     if (parentId === undefined || !document.asRecorded) {
       plan.remaining += 1;
+      if (isFolder && parentId !== undefined) plan.deferred.push(path);
       return { state: 'waiting', ...(above === undefined ? {} : { waitFor: above }) };
     }
     return add({ kind: 'move', id, path, parentId, title, folderText, ...(heading ? { heading: true } : {}) }, parent as Resolved | null) ? { state: 'pending', waitFor: id } : { state: 'waiting' };

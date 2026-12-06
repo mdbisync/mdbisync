@@ -254,7 +254,7 @@ export const MESSAGES = {
   'sync.needs-comment-target': 'A marked document requires a comment target',
   'sync.no-merge-tree': 'git merge-tree gave no tree',
   'sync.no-safe-path': 'no safe destination for a document',
-  'sync.parent-id-taken': 'the id kept for the page of {folder} names another document',
+  'sync.parent-id-taken': 'the page kept for {folder} is in trash or archived',
   'sync.invalid-update-time': 'a document has an invalid update time',
   'sync.invalid-security-config': 'invalid security hook configuration',
   'sync.needs-pre-commit': 'security hooks require pre-commit on PATH; install pre-commit before capture',

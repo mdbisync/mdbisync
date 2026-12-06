@@ -5,7 +5,7 @@
 // its answer into repository paths, and runs the steps against Linear.
 
 import { createHash } from 'node:crypto';
-import { type LinearClient, type LinearDocument, type DocumentPlace } from '../linear/client.ts';
+import { type LinearClient, type LinearDocument, type DocumentPatch, type DocumentPlace } from '../linear/client.ts';
 import { LinearError, LinearGraphQLError, LinearStoppedError } from '../linear/errors.ts';
 import { type Place, type Zone, type ZoneNesting, childFolder, generatedHeading, isGeneratedHeading, placeOf, zoneFolder } from '../mapping/index.ts';
 import { message } from '../messages.ts';
@@ -46,11 +46,13 @@ export interface Placement {
   reserve: Map<string, string>;
   /** Ids a folder's text file is to have, by repository path: the folder's parent, made or kept by the pass. */
   reserveTexts: Map<string, string>;
+  /** Folders whose page waits for its correction (changed in Linear since the capture), by repository path. */
+  deferred: string[];
 }
 
 /** Plans the pass for every zone, in the order of their folders. */
 export function planPlacement(input: PlacementInput): Placement {
-  const placement: Placement = { plans: [], steps: [], reserve: new Map(), reserveTexts: new Map() };
+  const placement: Placement = { plans: [], steps: [], reserve: new Map(), reserveTexts: new Map(), deferred: [] };
   let left = input.limit ?? MIGRATION_STEPS_PER_RUN;
   const zoneOf = new Map<string, Zone>();
   for (const zone of input.zones.values()) zoneOf.set(zoneFolder(zone), zone);
@@ -105,6 +107,7 @@ export function planPlacement(input: PlacementInput): Placement {
     }
     for (const [parent, id] of plan.reserve) placement.reserve.set(inZone(parent), id);
     for (const [path, id] of plan.reserveTexts) placement.reserveTexts.set(inZone(path), id);
+    placement.deferred.push(...plan.deferred.map(inZone));
   }
   return placement;
 }
@@ -182,19 +185,24 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps): P
     // A reserved id may name the document an earlier run created and lost the answer for: one that is live under
     // the right parent is this step's; any other use of the id refuses the create, as for every reserved id.
     if (step.reserved) {
-      const existing = await deps.linear.getDocument(step.id, { withContent: false });
+      const existing = await deps.linear.getDocument(step.id, { withContent: true });
       if (existing !== null) {
-        if (existing.trashed || existing.archivedAt !== null || existing.parentId !== step.parentId) {
+        if (existing.trashed || existing.archivedAt !== null) {
           throw new LinearError('CreateDocument', message('sync.parent-id-taken', { folder: step.folder }));
         }
-        // A folder git moved to another place takes its page along (its pages follow it in Linear).
+        // The folder's page, made by an earlier run or carried here from the folder git moved: it takes the folder's
+        // title, parent and place (its pages follow it in Linear), and a heading it still holds follows its title.
         const where = deps.where(step.place);
         const there = where.projectId !== undefined ? existing.projectId === where.projectId : existing.teamId === where.teamId && existing.projectId === null;
-        if (!there) {
-          const placePatch = where.projectId !== undefined ? { projectId: where.projectId } : { teamId: where.teamId, projectId: null };
-          run.moved.set(step.id, await deps.linear.updateDocument(step.id, { ...placePatch, parentDocumentId: step.parentId }));
-          run.relocated.add(step.id);
+        const patch: DocumentPatch = {};
+        if (existing.title !== step.title) {
+          patch.title = step.title;
+          if (isGeneratedHeading(existing.title, existing.content ?? '')) patch.content = generatedHeading(step.title);
         }
+        if (existing.parentId !== step.parentId || !there) patch.parentDocumentId = step.parentId;
+        if (!there && step.parentId === null) Object.assign(patch, where.projectId !== undefined ? { projectId: where.projectId } : { teamId: where.teamId, projectId: null });
+        if (Object.keys(patch).length > 0) run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
+        if (!there) run.relocated.add(step.id);
         return;
       }
     }

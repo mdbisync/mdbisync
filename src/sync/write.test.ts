@@ -1087,6 +1087,30 @@ describe('sync: the tracked branch to Linear', () => {
       await settled();
     });
 
+    it('a folder without a README moved to another project under another folder takes its page under that folder\'s page', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one'), 'combined/guides/start.md': file('start') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      await commit({}, [['eng/notes/topics', 'combined/guides/topics']]);
+      const moved = await sync();
+      assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+      assert.deepEqual(moved.report.sync?.skipped, []);
+      assert.equal((await pageOf('combined/guides/topics')).id, page.id);
+      await settled();
+    });
+
+    it('a folder without a README renamed into another project takes its page there under the new title and heading', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      await commit({}, [['eng/notes/topics', 'combined/subjects']]);
+      const moved = await sync();
+      assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+      assert.equal((await pageOf('combined/subjects')).id, page.id);
+      assert.deepEqual([page.title, page.content], ['subjects', '# subjects\n']);
+      await settled();
+    });
+
     it('a renamed folder with a README renames its page, which keeps its id and text', async () => {
       await commit({ 'eng/notes/guides/README.md': readme('Guides'), 'eng/notes/guides/one.md': file('one') });
       assert.equal((await sync()).result.exitCode, 0);
