@@ -3,7 +3,7 @@
 // member wrote as an image, repaired into a plain link, never uploads the file.
 
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { describe, it } from 'node:test';
 import { pullRequestHarness } from '../sync/pull-request-test-helpers.ts';
 import { mergeOnGitHub } from '../state/test-helpers.ts';
@@ -104,6 +104,38 @@ describe('an initial sync keeps plain-link provenance', () => {
     await initialSyncFromLinear();
     await assertRecordedByLinearToGit();
     await assertNoUploadAfterGitChanges();
+  });
+
+  it('through an initial sync from Linear: an upload with the bytes of a file a Linear member linked is not bound to it', async () => {
+    // A Linear member's image of a repository file, repaired into a plain link and recorded; the state stays.
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="5" height="5"></svg>\n';
+    await h.editRef('refs/heads/main', 'chart.svg', svg);
+    await h.editInLinear(PLAN, '# Plan\n\n![Chart](../../chart.svg)\n');
+    await h.settle();
+    assert.deepEqual((await h.ids() as Record<string, { plainFiles?: string[] }>)[PLAN]?.plainFiles, ['chart.svg']);
+    // Linear's text then holds an upload with the same bytes beside the plain link.
+    const url = `${UPLOADS_HOST}/member/chart`;
+    h.world.linear.uploads.push({ filename: 'chart', contentType: 'image/svg+xml', size: Buffer.byteLength(svg), assetUrl: url, bytes: Buffer.from(svg) });
+    const plan = await h.documentOf(PLAN);
+    plan.content = `${plan.content}\n[Copy](${url})\n`;
+    await initialSyncFromLinear();
+    // The upload gets a capture of its own, with its bytes; the member's link keeps its path and stays plain.
+    const text = await h.show(`refs/heads/main:${PLAN}`);
+    const captured = /\[Copy\]\(<?(assets\/[0-9a-f]{64}\.svg)>?\)/.exec(text);
+    assert.ok(captured !== null, text);
+    assert.equal(await h.show(`refs/heads/main:${posix.join(posix.dirname(PLAN), captured[1]!)}`), svg);
+    assert.match(text, /\[Chart\]\(<?\.\.\/\.\.\/chart\.svg>?\)/);
+    const ids = await h.ids() as Record<string, { id: string; plainFiles?: string[] }>;
+    assert.deepEqual(ids[PLAN]?.plainFiles, ['chart.svg']);
+    const record = await h.fixture.remote.text(['log', '-1', '--format=%B', 'refs/mdbisync/linear']);
+    assert.match(record, /^Initial sync from Linear/);
+    assert.ok(record.split('\n').includes(`Plain-link: ${ids[PLAN]!.id} chart.svg`), record);
+    // Later changes in git to the document and the file upload neither.
+    await h.gitEdit('chart.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="6" height="6"></svg>\n');
+    await h.gitEdit(PLAN, `${await h.show(`refs/heads/main:${PLAN}`)}\nA repository edit.\n`);
+    await h.settle();
+    assert.ok(!h.world.linear.uploads.some((upload) => upload.filename === 'chart.svg'), 'a sync uploaded the file a Linear member linked');
+    assert.match((await h.documentOf(PLAN)).content!, /A repository edit\./);
   });
 
   /**
