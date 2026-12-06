@@ -11,8 +11,8 @@ import { detectConflicts } from '../merge/index.ts';
 import { MARKS } from './marks.ts';
 import { HOLD_FAILED, MESSAGE_WITHHELD } from './hold.ts';
 import { GITHUB_API, fakeFetch, touch } from '../setup/test-helpers.ts';
-import { commitIds, commitTree, fetchState, LANE_BASES_FILE, PushedKey, readIds, resolveStateConfig } from '../state/index.ts';
-import { IDENTITY, signTip, TEST_PUSHED_KEY } from '../state/test-helpers.ts';
+import { commitIds, commitTree, fetchState, type IdEntry, LANE_BASES_FILE, PushedKey, readIds, resolveStateConfig } from '../state/index.ts';
+import { IDENTITY, signEpisodes, signTip, TEST_PUSHED_KEY } from '../state/test-helpers.ts';
 import { describe, it } from 'node:test';
 import { pullRequestFailure, renderPullRequest, syncPullRequest } from './pull-request.ts';
 import { pullRequestHarness, SYNC_BRANCH } from './pull-request-test-helpers.ts';
@@ -131,7 +131,15 @@ describe('sync: pull request release', () => {
         const next = await commitTree(remote, { parents: [idsTip], base: idsTip, changes: new Map([[LANE_BASES_FILE, `${JSON.stringify(record)}\n`]]), identity: IDENTITY, message: 'Edit' });
         await remote.run(['update-ref', 'refs/mdbisync/ids', next, idsTip]);
       }
-      await sync();
+      const run = await sync();
+      if (forge !== 'trailer') {
+        // The episodes were signed for the head of the sync's own record: with that record gone, they are not the
+        // sync's, and the lane waits for a person to rebuild it.
+        assert.equal(run.report.pullRequest?.suspended?.code, 'suspended-episode-unverified', run.result.stderr);
+        assert.doesNotMatch(await show(`${SUSPENDED}:${path}`), /A later Linear edit/);
+        await remote.run(['update-ref', '-d', SUSPENDED, head]);
+        await sync();
+      }
       await releaseHeld();
       // The Linear edit survives the release, in Linear and on the tracked branch.
       assert.match((await documentOf(path)).content ?? '', /A later Linear edit/);
@@ -189,7 +197,8 @@ describe('sync: pull request release', () => {
     await remote.run(['update-ref', 'refs/mdbisync/ids', next, idsTip]);
     const lane = await rev(SUSPENDED);
     const held = await sync();
-    assert.equal(held.report.pullRequest?.suspended?.code, 'suspended-bases-unknown', held.result.stderr);
+    // The episodes were signed for the head the sync's own record named: they are no longer the lane's.
+    assert.equal(held.report.pullRequest?.suspended?.code, 'suspended-episode-unverified', held.result.stderr);
     assert.equal(await rev(SUSPENDED), lane);
     // With the branch deleted, the record names no merged head either: the lane is built again.
     await remote.run(['update-ref', '-d', SUSPENDED, lane]);
@@ -219,21 +228,50 @@ describe('sync: pull request release', () => {
     assert.equal((await remote.run(['rev-parse', '--verify', '--quiet', SUSPENDED], { okCodes: [0, 1] })).code, 1, 'rebuilt the lane');
   });
 
-  it('takes the bases of the sync\'s own last push from state an earlier version wrote, without a bases record', async () => {
+  // State an earlier version wrote has no signed episodes. Its suspended documents stay held, with nothing of that
+  // state used, until a person deletes the suspended branch; the next run builds the lane again and signs it.
+  for (const earlier of ['episodes', 'episodes and bases record'] as const) it(`stops on unsigned ${earlier} from an earlier version, keeps the documents held, and rebuilds the lane once a person deletes the branch`, async () => {
     const path = 'eng/notes/plan.md';
     await suspendOne();
     const remote = h.fixture.remote;
     const exists = async (spec: string) => (await remote.run(['cat-file', '-e', spec], { okCodes: [0, 128] })).code === 0;
     const idsTip = await rev('refs/mdbisync/ids');
     assert.ok(await exists(`${idsTip}:${LANE_BASES_FILE}`));
-    const earlier = await commitTree(remote, { parents: [idsTip], base: idsTip, changes: new Map([[LANE_BASES_FILE, null]]), identity: IDENTITY, message: 'Edit' });
-    await remote.run(['update-ref', 'refs/mdbisync/ids', earlier, idsTip]);
+    const recorded = await ids() as Record<string, { suspended?: { mac?: string } }>;
+    for (const entry of Object.values(recorded)) delete entry.suspended?.mac;
+    const changes = new Map<string, string | null>([['ids.json', `${JSON.stringify(recorded, null, 2)}\n`]]);
+    if (earlier !== 'episodes') changes.set(LANE_BASES_FILE, null);
+    const unsigned = await commitTree(remote, { parents: [idsTip], base: idsTip, changes, identity: IDENTITY, message: 'Edit' });
+    await remote.run(['update-ref', 'refs/mdbisync/ids', unsigned, idsTip]);
+    // Git changes the held document meanwhile: its Linear text stays as the hold keeps it.
+    await gitEdit(path, '# Plan\n\nA git edit while held.\n');
     await editInLinear(path, '# Plan\n\nA later Linear edit.\n');
-    const run = await sync();
-    assert.equal(run.report.pullRequest?.suspended?.conflicts, undefined);
+    const lane = await rev(SUSPENDED);
+    const held = await sync();
+    assert.equal(held.report.pullRequest?.suspended?.code, 'suspended-episode-unverified', held.result.stderr);
+    assert.deepEqual(held.report.pullRequest?.suspended?.episodes, [path]);
+    assert.equal(pullRequestFailure(held.report.pullRequest)?.code, 'suspended-episode-unverified');
+    assert.equal(held.result.exitCode, 3);
+    assert.match(held.result.stderr, /suspended-episode-unverified.*eng\/notes\/plan\.md.*delete the suspended branch/);
+    assert.match(held.summary, /Setup error: `eng\/notes\/plan\.md`\. The sync did not sign the suspended state/);
+    assert.equal(await rev(SUSPENDED), lane);
+    assert.match((await documentOf(path)).content ?? '', /A later Linear edit/);
+    assert.deepEqual((await ids() as Record<string, { suspended?: { mac?: string } }>)[path]?.suspended?.mac, undefined);
+    // A person deletes the branch: the next run builds the lane again, with Linear's text, and signs its episodes.
+    await remote.run(['update-ref', '-d', SUSPENDED, lane]);
+    const rebuilt = await sync();
+    assert.equal(rebuilt.report.pullRequest?.suspended?.code, undefined, rebuilt.result.stderr);
     assert.match(await show(`${SUSPENDED}:${path}`), /A later Linear edit/);
-    // The lane's push records its bases again, signed.
+    const entry = (await ids() as Record<string, IdEntry>)[path]!;
+    assert.ok(entry.suspended !== undefined && TEST_PUSHED_KEY.verifiesEpisode(SUSPENDED, entry.id, entry.suspended), 'the rebuilt lane did not sign its episode');
     assert.ok(await exists(`refs/mdbisync/ids:${LANE_BASES_FILE}`));
+    // The normal lane merges the git edit meanwhile: the lane takes that tracked head in, and its checks run again on
+    // the merge.
+    for (const checks of [FAILED, PASSED]) {
+      checksOn(await rev(SUSPENDED), checks);
+      await sync();
+    }
+    assert.match(await h.fixture.remote.text(['log', '-1', '--format=%s', SUSPENDED]), /^Merge the tracked branch into suspended changes/);
     await releaseHeld();
     assert.match((await documentOf(path)).content ?? '', /A later Linear edit/);
   });
@@ -286,9 +324,11 @@ describe('sync: pull request release', () => {
         for (let i = 0; i <= Math.floor(MAPPING_BUDGET_BYTES / MAPPING_FILE_BYTES); i++) {
           const extra = `eng/notes/recorded-${i}.md`;
           changes.set(extra, body);
-          recordedIds.set(extra, { id: `doc-${i}`, suspended: { noticeId: randomUUID(), paths: [extra], checks: [] } });
+          recordedIds.set(extra, { id: `doc-${i}`, suspended: { noticeId: randomUUID(), head, paths: [extra], checks: [] } });
         }
       } else changes.set(path, '# Plan\n\nAn updated record.\n');
+      // The sync's own episodes, as its push records them.
+      signEpisodes(recordedIds.values());
       const linear = await commitTree(remote, { parents: [previous], base: previous, changes, identity: IDENTITY, message: 'Record documents' });
       const heldIds = await commitIds(remote, previousIds, recordedIds, IDENTITY);
       await remote.run(['update-ref', linearRef, linear, previous]);

@@ -87,6 +87,7 @@ export const MESSAGES = {
   'pull-request.push-rejected': 'setup error ({code}): GitHub refused the push to the sync branch ({reason}); let the sync\'s GitHub App push to it',
   'pull-request.github-refused': 'setup error ({code}): GitHub refused a request for the sync pull request (HTTP {status}); the job summary names it',
   'pull-request.suspended-asset-discovery': 'the batch stays suspended ({code}). {reason}',
+  'pull-request.suspended-episode-unverified': "waits for a person ({code}): the sync did not sign the suspended state of {documents}; delete the suspended branch and the next run builds it again",
   'pull-request.suspended-bases-unknown': "waits for a person ({code}): the suspended branch's head is not one the sync recorded its merge bases for; delete the suspended branch and the next run builds it again",
 
   // The setup check.

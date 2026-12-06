@@ -15,7 +15,7 @@ import { type CheckAnnotation, type CheckFailure, type GitHubRepository, PullReq
 import { type RunContext } from '../run/preflight.ts';
 import { type HoldNotice, type IdEntry, type Oid, type StateConfig, type StateSnapshot, listTree, pushAtomic, readIds, stateRef } from '../state/index.ts';
 import { MARKS, resolveHold } from './marks.ts';
-import { commitLaneIds } from './suspended.ts';
+import { commitLaneIds, signedEpisodes } from './suspended.ts';
 import { dropUnverifiedReleases } from './release-provenance.ts';
 import { message } from '../messages.ts';
 
@@ -210,6 +210,8 @@ export async function reconcileHoldMarks(context: RunContext, options: HoldMarks
   const ids = await readIds(git, options.state.ids);
   // A release the sync cannot vouch for keeps no entry here and is not written back with the marks.
   await dropUnverifiedReleases(git, ids, context.pushedKey, context.fetched.tracked);
+  // An episode the sync did not sign stops the lane (`suspended-episode-unverified`): it gets no mark or comment either.
+  const signed = await signedEpisodes(context, options.config, options.state.ids, ids);
   const limit = options.limit ?? HOLD_MARK_LIMIT;
   const failure = options.failure;
   const batchFailure = options.batchFailure;
@@ -271,6 +273,7 @@ export async function reconcileHoldMarks(context: RunContext, options: HoldMarks
       work.push({ kind: 'clear', path, entry, document });
       continue;
     }
+    if (!signed.has(episode)) continue;
     if (hold?.id !== episode.noticeId || !hold.posted) {
       // An earlier episode's comment that was never cleared (released and suspended again in between) is resolved first.
       const previous = hold !== undefined && hold.id !== episode.noticeId && hold.posted ? { previous: hold } : {};

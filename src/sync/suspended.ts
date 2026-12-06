@@ -61,9 +61,11 @@ export interface SuspendedResult {
   normalClosePending?: boolean;
   changed?: boolean;
   conflicts?: string[];
-  code?: 'github-failed' | 'merge-refused' | 'merge-blocked' | 'checks-missing' | 'head-unverified' | 'merge-misplaced' | 'suspended-asset-discovery' | 'suspended-bases-unknown';
+  code?: 'github-failed' | 'merge-refused' | 'merge-blocked' | 'checks-missing' | 'head-unverified' | 'merge-misplaced' | 'suspended-asset-discovery' | 'suspended-bases-unknown' | 'suspended-episode-unverified';
   /** For `checks-missing`: the expected checks never registered on the head; empty when it has no checks at all. */
   missing?: string[];
+  /** For `suspended-episode-unverified`: the documents whose suspended state the sync did not sign. */
+  episodes?: string[];
   /** For `head-unverified`: the files the merge would change that the sync does not merge by itself. */
   unverified?: string[];
   /** For `merge-misplaced`: the branch GitHub merged the suspended pull request into and its merge commit. */
@@ -105,6 +107,11 @@ export class LaneConflict extends Error {
 }
 /** The suspended branch's head is not one the sync recorded bases for: a person rebuilds the lane (`suspended-bases-unknown`). */
 export class LaneBasesUnknown extends LaneConflict {}
+/**
+ * A suspended document's episode is not one the sync signed for the lane, while the suspended branch exists: a person
+ * rebuilds the lane (`suspended-episode-unverified`). `paths` are those documents.
+ */
+export class LaneEpisodesUnverified extends LaneConflict {}
 
 /**
  * The episodes of the ids this run read that the sync signed, and those it starts in this run: its lane push signs
@@ -119,16 +126,35 @@ function verifiedEpisode(key: PushedKey, ref: string, entry: IdEntry): boolean {
 }
 
 /**
- * Notes the episodes the sync signed for the lane as it last pushed it. A signature alone does not date an episode:
- * one copied back from the history of the ids ref still verifies. Every push signs its episodes for the head it
- * records with the signed lane bases (see `push`), so an episode for any other head is an old copy, and not trusted.
+ * The episodes of `ids` (read from the ids commit `idsCommit`) the sync signed for the lane as it last pushed it. A
+ * signature alone does not date an episode: one copied back from the history of the ids ref still verifies. Every push
+ * signs its episodes for the head it records with the signed lane bases (see `push`), so an episode for any other head
+ * is an old copy, and not the sync's.
+ */
+export async function signedEpisodes(context: RunContext, config: StateConfig, idsCommit: Oid | null, ids: IdMap): Promise<Set<SuspensionEpisode>> {
+  const ref = branchRef(suspendedBranch(config));
+  const lane = context.pushedKey.verifiedLaneBases(ref, await readLaneBases(context.git, idsCommit));
+  const signed = new Set<SuspensionEpisode>();
+  if (lane === undefined) return signed;
+  for (const entry of ids.values()) {
+    if (entry.suspended?.head === lane.head && verifiedEpisode(context.pushedKey, ref, entry)) signed.add(entry.suspended);
+  }
+  return signed;
+}
+
+/**
+ * Notes the episodes the sync signed as its own. An episode the sync did not sign (someone else's, one an earlier
+ * version wrote, one signed under another secret, or an older copy) stops the lane while the suspended branch exists:
+ * its paths stay held, and nothing of it is dropped or used. Once a person deletes the branch, the run takes every
+ * episode as its own: it builds the lane again from the tracked branch and Linear, and signs them with its push.
  */
 async function trustSignedEpisodes(context: RunContext, options: LaneOptions, ids: IdMap): Promise<void> {
-  const lane = context.pushedKey.verifiedLaneBases(laneRef(options), await readLaneBases(context.git, options.state.ids));
-  if (lane === undefined) return;
-  for (const entry of ids.values()) {
-    if (entry.suspended?.head === lane.head && verifiedEpisode(context.pushedKey, laneRef(options), entry)) ownEpisodes.add(entry.suspended);
+  const signed = await signedEpisodes(context, options.config, options.state.ids, ids);
+  const unsigned = [...ids].filter(([, entry]) => entry.suspended !== undefined && !signed.has(entry.suspended));
+  if (unsigned.length > 0 && (context.fetched.suspended ?? null) !== null) {
+    throw new LaneEpisodesUnverified('The sync did not sign the suspended state of these documents', unsigned.map(([path]) => path).sort());
   }
+  for (const entry of ids.values()) if (entry.suspended !== undefined) ownEpisodes.add(entry.suspended);
 }
 
 export function suspendedPaths(ids: IdMap): Set<string> {

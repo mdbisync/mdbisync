@@ -69,7 +69,7 @@ import {
 } from '../state/index.ts';
 import { HOLD_MARK_LIMIT, type HoldMarksResult, type HoldWriteFailure, LINEAR_MESSAGE_LENGTH, linkTarget, singleLine } from './hold.ts';
 import { CHECKS_MISSING_ADVICE, DEFAULT_CHECK_DEADLINE_MINUTES, checkExpectation, checksAgain, checksAgainTrailer, checksMissing, codeNames, expectedChecks, headNote, missingText, headSince, pastDeadline, readMainVerdict, readRedMainNote, redMainNote, type RedMainHold, type RequiredCheck } from './deadline.ts';
-import { LaneBasesUnknown, LaneMoved, LaneConflict, commitLaneIds, maintainSuspended, suspendBatch, suspendedPaths, type SuspendedResult } from './suspended.ts';
+import { LaneBasesUnknown, LaneEpisodesUnverified, LaneMoved, LaneConflict, commitLaneIds, maintainSuspended, suspendBatch, suspendedPaths, type SuspendedResult } from './suspended.ts';
 import { dropUnverifiedReleases } from './release-provenance.ts';
 import { cleanMergeAfterHookFixes, knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
@@ -161,6 +161,7 @@ export interface PullRequestResult {
    * - `head-unverified`: the merge would change files other than synchronized documents and their assets (`unverified`); the sync leaves the pull request to a person.
    * - `suspended-asset-discovery`: the sync could not safely collect a suspended batch's assets and leaves the batch in place.
    * - `suspended-bases-unknown`: the suspended branch's head is not one the sync recorded its bases for; a setup error, a person rebuilds the lane.
+   * - `suspended-episode-unverified`: a suspended document's state is not one the sync signed while the suspended branch exists; a setup error, a person rebuilds the lane.
    * - `merge-misplaced`: GitHub merged the pull request somewhere other than on the tracked branch commit the sync checked (`misplaced`): its base or the tracked branch changed between the sync's last read and the merge. A setup error: a person checks the branch that took the merge.
    */
   code?: PullRequestCode;
@@ -196,6 +197,7 @@ export interface PullRequestFailure {
   message: string;
 }
 
+const EPISODE_UNVERIFIED_ADVICE = "The sync did not sign the suspended state of these documents: it was written by a version before the sync signed it, by someone else, or under another `linear-client-secret`. They stay suspended, and nothing of that state is used. Delete the suspended branch; the next run builds it again from the tracked branch and Linear, and signs it.";
 const BASES_UNKNOWN_ADVICE = "The suspended branch's head is not one the sync recorded its merge bases for: someone reset or replaced the branch, the state was written by a version before the sync signed its pushes, or `linear-client-secret` changed. Its documents stay suspended. Delete the suspended branch; the next run builds it again from the tracked branch and Linear.";
 
 export function pullRequestFailure(result: PullRequestResult | undefined): PullRequestFailure | null {
@@ -210,6 +212,7 @@ export function pullRequestFailure(result: PullRequestResult | undefined): PullR
   // Either lane's head that waits for a person, after the endings above and before a lane that only needs another run.
   const unverified = result?.unverified ?? result?.suspended?.unverified;
   if (unverified !== undefined) return {kind:'setup', code:'head-unverified', message:message('pull-request.head-unverified', {code:'head-unverified', files:unverifiedList(unverified)})};
+  if (result?.code === 'suspended-episode-unverified' || result?.suspended?.code === 'suspended-episode-unverified') return { kind: 'setup', code: 'suspended-episode-unverified', message: message('pull-request.suspended-episode-unverified', { code: 'suspended-episode-unverified', documents: unverifiedList(result.suspended?.episodes ?? []) }) };
   if (result?.code === 'suspended-bases-unknown' || result?.suspended?.code === 'suspended-bases-unknown') return { kind: 'setup', code: 'suspended-bases-unknown', message: message('pull-request.suspended-bases-unknown', { code: 'suspended-bases-unknown' }) };
   if (result?.code === 'push-rejected') return { kind: 'setup', code: result.code, message: message('pull-request.push-rejected', { code: result.code, reason: result.reason ?? '' }) };
   if (result?.code === 'github-failed' && !transientGitHubFailure(result)) {
@@ -257,6 +260,7 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
     if (error instanceof UnverifiedHead) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: 'head-unverified', unverified: error.paths };
     const code = error instanceof LaneMoved ? 'state-moved' : error instanceof LaneConflict ? 'conflict' : error instanceof PullRequestError ? 'github-failed' : undefined;
     if (error instanceof PullRequestError) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: 'github-failed', ...(error.status === undefined ? {} : {status:error.status}), ...(error.rateLimited ? { rateLimited: true as const } : {}) };
+    else if (error instanceof LaneEpisodesUnverified) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: 'suspended-episode-unverified', episodes: error.paths };
     else if (error instanceof LaneBasesUnknown) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: 'suspended-bases-unknown' };
     else if (error instanceof LaneConflict) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], conflicts: error.paths };
     else if (code === undefined && !(error instanceof UnverifiedHead)) throw error;
@@ -554,6 +558,7 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
     if (error instanceof LaneMoved) return { ...result, code: 'state-moved' };
     // A failed batch cannot join a lane whose bases the sync does not know: the normal pull request keeps it.
     if (error instanceof LaneBasesUnknown) return { ...result, code: 'suspended-bases-unknown' };
+    if (error instanceof LaneEpisodesUnverified) return { ...result, code: 'suspended-episode-unverified' };
     if (error instanceof LaneConflict) return { ...result, code: 'conflict' };
     if (error instanceof PullRequestError) return { ...result, code: 'github-failed', ...(error.status === undefined ? {} : { status: error.status }), ...(error.rateLimited ? { rateLimited: true as const } : {}) };
     throw error;
@@ -828,6 +833,7 @@ export function renderPullRequest(result: PullRequestResult): string[] {
     if (hold.code === 'checks-missing') lines.push(`Setup error: the suspended pull request has waited past the check deadline for checks that never started on its head (${missingText(hold.missing ?? [])}).`, CHECKS_MISSING_ADVICE, '');
     if (hold.code === 'suspended-asset-discovery') lines.push(`The batch stays suspended (${hold.code}). ${hold.reason ?? ''}`, '');
     if (hold.code === 'suspended-bases-unknown') lines.push(`Setup error: ${BASES_UNKNOWN_ADVICE}`, '');
+    if (hold.code === 'suspended-episode-unverified') lines.push(`Setup error: ${unverifiedList(hold.episodes ?? [])}. ${EPISODE_UNVERIFIED_ADVICE}`, '');
     if (hold.normalClosePending === true) lines.push('The normal pull request is waiting for GitHub to show its empty head before closing; a later run retries. New normal batches and suspended release wait for that close.', '');
     if (hold.code === 'github-failed' && hold.normalClosePending !== true) lines.push('A GitHub request for the suspended lane failed; the normal lane still runs.', '');
     if (hold.conflicts !== undefined) lines.push(`Suspended files waiting for a manual merge: ${hold.conflicts.map(codePath).join(', ')}.`, '');
@@ -865,6 +871,9 @@ export function renderPullRequest(result: PullRequestResult): string[] {
       break; // The suspended section describes the hold.
     case 'suspended-bases-unknown':
       if (result.suspended?.code !== 'suspended-bases-unknown') lines.push(`Setup error: ${BASES_UNKNOWN_ADVICE}`);
+      break;
+    case 'suspended-episode-unverified':
+      if (result.suspended?.code !== 'suspended-episode-unverified') lines.push(`Setup error: ${EPISODE_UNVERIFIED_ADVICE}`);
       break;
     case 'conflict':
       lines.push("Linear's latest changes and the tracked branch, or the sync pull request's branch, change the same lines. The sync branch is left as it is this run. When the conflicting files are documents, the sync merges them with conflict markers: this run into Linear's state, a later run into the sync branch. A conflicting file that is not a document waits: merge the tracked branch and Linear's state ref into the sync branch and resolve it there; the sync keeps those commits.");

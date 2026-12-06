@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { IdEntry } from '../state/index.ts';
+import { signEpisodes } from '../state/test-helpers.ts';
 import { pullRequestHarness } from './pull-request-test-helpers.ts';
 
 describe('saved hold comment ownership', () => {
@@ -28,6 +29,9 @@ describe('saved hold comment ownership', () => {
         if (action === 'recover') entry.saved!.hold!.posted = false;
         if (action === 'create') delete entry.saved!.hold;
         if (action === 'repaint') document.icon = ':book:';
+        // The episode's signature covers its notice id: signed as the sync's own, the forgery reaches the comment's
+        // ownership check, the defense behind it.
+        signEpisodes(Object.values(ids));
         await h.editRef('refs/mdbisync/ids', 'ids.json', JSON.stringify(ids));
         if (action === 'clear') h.checksOn(await h.rev(h.SUSPENDED), h.PASSED);
         if (action === 'update') h.checksOn(await h.rev(h.SUSPENDED), [{ name: 'format', status: 'completed', conclusion: 'failure' }]);

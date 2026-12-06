@@ -3,7 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { signTip } from '../state/test-helpers.ts';
+import { signEpisodes, signTip } from '../state/test-helpers.ts';
+import type { IdEntry } from '../state/index.ts';
 import { VERSION } from '../version.ts';
 import { SYNC_BRANCH, pullRequestHarness } from './pull-request-test-helpers.ts';
 
@@ -230,6 +231,8 @@ describe('sync: a suspended lane an older version captured', () => {
     // The record of the sync's last push carries no valid signature: whose edits the lane holds is unknown.
     const ids = JSON.parse(await show('refs/mdbisync/ids:ids.json')) as Record<string, { suspended?: Record<string, unknown> }>;
     for (const entry of Object.values(ids)) if (entry.suspended !== undefined) entry.suspended.pushedMac = '0'.repeat(64);
+    // The episode's signature covers that record: signed as the sync's own, the run reaches the check of its last push.
+    signEpisodes(Object.values(ids) as unknown as IdEntry[]);
     await editRef('refs/mdbisync/ids', 'ids.json', `${JSON.stringify(ids, null, 2)}\n`, 'Sync: unsigned ids');
     await signTip(h.fixture.remote);
     await gitEdit(path, fixed);

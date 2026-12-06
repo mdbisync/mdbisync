@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { after } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { Git, type Oid, PushedKey, signObservation } from './index.ts';
+import { Git, type IdEntry, type Oid, PushedKey, signObservation } from './index.ts';
 
 // Keep ownership from allocation, including fixtures whose setup throws before returning.
 const temporaryDirectories = new Set<string>();
@@ -261,6 +261,17 @@ const IDENTITY_ENV = { GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTIT
 
 /** The key the run tests' sync holds: their Linear client secret and repository. */
 export const TEST_PUSHED_KEY = new PushedKey('client-secret', 'owner/repo');
+
+/**
+ * Signs every suspension episode of `entries` as the sync's lane push does (`PushedKey.episodeMac`), for the head it
+ * names. Tests that forge one field of an episode call it to reach the check behind the episode's signature.
+ */
+export function signEpisodes(entries: Iterable<IdEntry>, ref = 'refs/heads/mdbisync/suspended', key: PushedKey = TEST_PUSHED_KEY): void {
+  for (const entry of entries) if (entry.suspended !== undefined) {
+    delete entry.suspended.mac;
+    entry.suspended.mac = key.episodeMac(ref, entry.id, entry.suspended);
+  }
+}
 
 /**
  * Moves `ref` to a copy of its commit that the sync signed, as its own
