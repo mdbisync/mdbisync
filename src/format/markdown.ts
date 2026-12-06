@@ -162,11 +162,13 @@ export function parse(body: string, mdastExtensions: Extension[] = [], linearDom
       if (Array.isArray(constructs)) syntax.text[code] = constructs.filter((construct) => construct.name !== 'wwwAutolink');
     }
   }
-  const tree = fromMarkdown(body, { extensions: [syntax, ...extraSyntax, inlineBudget(), indentedCodeEnds(), lazyBudget()], mdastExtensions: [...untransformed, ...mdastExtensions] });
   // The parser counts source offsets after one leading BOM.
   const source = body.startsWith('\uFEFF') ? body.slice(1) : body;
+  const literals = new WeakMap<Text, LiteralText>();
+  const placement = TEXT_LINK_HINT.test(source) ? [literalText(literals)] : [];
+  const tree = fromMarkdown(body, { extensions: [syntax, ...extraSyntax, inlineBudget(), indentedCodeEnds(), lazyBudget()], mdastExtensions: [...untransformed, ...placement, ...mdastExtensions] });
   taskChecksBelowMarkerLines(tree, source);
-  placeTextLinks(tree, source, transforms, linearDomains);
+  placeTextLinks(tree, source, transforms, linearDomains, literals);
   if (linearDomains && /https?:\/\//i.test(source)) placeLinearHttpEnds(tree, source);
   if (linearDomains && BARE_DOMAIN_HINT.test(source)) placeLinearDomains(tree, source);
   if (linearDomains && source.includes(')*** ')) placeLinkedBoldItalicSuffixes(tree, source);
@@ -337,7 +339,7 @@ const BARE_DOMAIN_HINT = /[\p{L}\p{M}\p{N}\p{Extended_Pictographic}]\.[\p{L}\p{M
  * running it per node gives the tree it gives on the whole document; text
  * nodes next to each other are merged.
  */
-function placeTextLinks(tree: Root, source: string, transforms: readonly Transform[], linearDomains: boolean): void {
+function placeTextLinks(tree: Root, source: string, transforms: readonly Transform[], linearDomains: boolean, literals: WeakMap<Text, LiteralText>): void {
   if (transforms.length === 0) return;
   const found = new Map<Parent, Text[]>();
   visit(tree, (node, ancestors) => {
@@ -349,7 +351,6 @@ function placeTextLinks(tree: Root, source: string, transforms: readonly Transfo
     else texts.push(node);
   });
   if (found.size === 0) return;
-  const points = new PointIndex(source);
   for (const [parent, texts] of found) {
     const replaced = new Map<Nodes, PhrasingContent[]>();
     for (const node of texts) {
@@ -362,7 +363,7 @@ function placeTextLinks(tree: Root, source: string, transforms: readonly Transfo
         return [part];
       }) : paragraph.children);
       if (parts.length === 1 && parts[0]!.type === 'text') continue;
-      placeParts(parts, node, source, points);
+      placeParts(parts, node, source, literals.get(node));
       replaced.set(node, parts);
     }
     if (replaced.size > 0) parent.children = parent.children.flatMap((child) => replaced.get(child) ?? [child]) as Parent['children'];
@@ -448,28 +449,18 @@ function decodeTextLiteral(raw: string): string {
  * Gives `parts`, the search's split of `text`, the source offsets they come
  * from, or leaves them all without positions when that is not certain.
  *
- * A link's text is a slice of the text node's value. An occurrence of it in
- * the source that touches no escape or character reference (a literal one)
- * reads as the same characters in the value, in the same order; a link's
- * text holds no line break, so no container prefix falls inside it. When the
- * value holds the text as often as the source holds it literally, the n-th
- * occurrence in the value is therefore the n-th literal one in the source.
+ * Both the parts and the spans advance in value order. A link must fit in a
+ * literal span and match the source there. Gaps in the spans are decoded
+ * text or line endings, which never give a link a literal source range.
  */
-function placeParts(parts: PhrasingContent[], text: Text, source: string, points: PointIndex): void {
-  const from = start(text);
-  const raw = source.slice(from, end(text));
-  // decoded[i]: how many of the first i source characters belong to an escape or a reference.
-  const decoded = new Uint32Array(raw.length + 1);
-  for (const match of raw.matchAll(DECODED)) {
-    // A name that is no character reference stays text, as written.
-    if (match[1] !== undefined && decodeNamedCharacterReference(match[1]) === false) continue;
-    decoded.fill(1, match.index + 1, match.index + match[0].length + 1);
-  }
-  for (let at = 1; at <= raw.length; at++) decoded[at] = decoded[at - 1]! + decoded[at]!;
-  const literal = (at: number, length: number): boolean => decoded[at + length] === decoded[at];
-  const labels = new Map<string, { value: number[]; source: number[]; next: number }>();
-  const ranges: Array<[number, number]> = [];
-  let valueAt = 0;
+function placeParts(parts: PhrasingContent[], text: Text, source: string, literal: LiteralText | undefined): void {
+  if (text.position === undefined || literal === undefined) return;
+  const { spans } = literal;
+  const positions: NonNullable<Text['position']>[] = [];
+  let spanIndex = 0;
+  // Both GFM and the task-check correction can trim literal text from
+  // the start of a paragraph after the parser has recorded its spans.
+  let valueAt = start(text) - literal.start;
   for (const part of parts) {
     if (part.type === 'text') {
       valueAt += part.value.length;
@@ -477,40 +468,72 @@ function placeParts(parts: PhrasingContent[], text: Text, source: string, points
     }
     if (part.type !== 'link' || part.children.length !== 1 || part.children[0]!.type !== 'text') return;
     const label = part.children[0].value;
-    let found = labels.get(label);
-    if (found === undefined) {
-      found = { value: occurrences(text.value, label), source: occurrences(raw, label).filter((at) => literal(at, label.length)), next: 0 };
-      if (found.value.length !== found.source.length) return;
-      labels.set(label, found);
-    }
-    while (found.next < found.value.length && found.value[found.next]! < valueAt) found.next++;
-    const at = found.source[found.next];
-    if (at === undefined || at < (ranges.at(-1)?.[1] ?? 0)) return;
-    ranges.push([at, at + label.length]);
-    valueAt += label.length;
+    const valueEnd = valueAt + label.length;
+    while (spans[spanIndex] !== undefined && spans[spanIndex]!.to <= valueAt) spanIndex++;
+    const span = spans[spanIndex];
+    if (span === undefined || valueAt < span.from || valueEnd > span.to) return;
+    const { line, column, offset } = span.point;
+    const within = valueAt - span.from;
+    if (!source.startsWith(label, offset + within)) return;
+    positions.push({
+      start: { line, column: column + within, offset: offset + within },
+      end: { line, column: column + within + label.length, offset: offset + within + label.length },
+    });
+    valueAt = valueEnd;
   }
-  const position = (a: number, b: number) => ({ start: points.at(from + a), end: points.at(from + b) });
   let link = 0;
-  let at = 0;
+  let at = text.position.start;
   for (const part of parts) {
     if (part.type === 'link') {
-      const [a, b] = ranges[link++]!;
-      part.position = position(a, b);
-      part.children[0]!.position = position(a, b);
-      at = b;
+      const position = positions[link++]!;
+      part.position = position;
+      part.children[0]!.position = position;
+      at = position.end;
       continue;
     }
-    const next = ranges[link]?.[0] ?? raw.length;
-    part.position = position(at, next);
+    const next = positions[link]?.start ?? text.position.end;
+    part.position = { start: at, end: next };
     at = next;
   }
 }
 
-/** Where `needle` starts in `haystack`, overlapping occurrences included. */
-function occurrences(haystack: string, needle: string): number[] {
-  const found: number[] = [];
-  for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + 1)) found.push(at);
-  return found;
+interface LiteralSpan {
+  from: number;
+  to: number;
+  point: { line: number; column: number; offset: number };
+}
+
+interface LiteralText {
+  start: number;
+  spans: LiteralSpan[];
+}
+
+/** Record the literal parts of each text node as the compiler appends them. */
+function literalText(literals: WeakMap<Text, LiteralText>): Extension {
+  return { afterExit(token) {
+    if (token.type !== 'data' || token.start.line !== token.end.line) return;
+    const parent = this.stack.at(-1);
+    if (parent === undefined || !('children' in parent)) return;
+    const text = parent.children.at(-1);
+    if (text?.type !== 'text' || text.position?.end.offset !== token.end.offset) return;
+    const { line, column, offset } = token.end;
+    const to = text.value.length;
+    // A tab partly consumed by indentation can leave virtual spaces at the
+    // start of the token. Only the suffix backed by source offsets is literal.
+    const length = Math.min(this.sliceSerialize(token).length, offset - token.start.offset);
+    if (length === 0) return;
+    const point = { line, column: column - length, offset: offset - length };
+    const literal = literals.get(text);
+    const previous = literal?.spans.at(-1);
+    if (previous !== undefined && previous.to === to - length && previous.point.line === line
+      && previous.point.offset + previous.to - previous.from === point.offset) {
+      previous.to = to;
+    } else {
+      const span = { from: to - length, to, point };
+      if (literal === undefined) literals.set(text, { start: start(text), spans: [span] });
+      else literal.spans.push(span);
+    }
+  } };
 }
 
 type Point = NonNullable<Text['position']>['start'];

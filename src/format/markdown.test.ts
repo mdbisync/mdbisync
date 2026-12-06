@@ -272,6 +272,29 @@ describe('the bare-URL search inside text', () => {
     }
   });
 
+  it('places distinct and repeated links across a quote continuation', () => {
+    const text = '> &quot;www.example.com/a" and "www.example.com/b"\r\n> "www.example.com/a" and "www.example.com/c"';
+    const links: Array<[string, number, number]> = [];
+    visit(parse(text), (node) => {
+      if (node.type !== 'link') return;
+      const { start, end } = node.position!;
+      assert.deepEqual(node.children[0]?.position, node.position);
+      links.push([text.slice(start.offset, end.offset), start.line, start.column]);
+    });
+    assert.deepEqual(links, [['www.example.com/a', 1, 9], ['www.example.com/b', 1, 33],
+      ['www.example.com/a', 2, 4], ['www.example.com/c', 2, 28]]);
+  });
+
+  it('places links after task checks on the marker line and the next line', () => {
+    for (const text of ['- [x] "www.example.com"', '-  \n  [x] "www.example.com"']) {
+      const links: number[] = [];
+      visit(parse(text), (node) => {
+        if (node.type === 'link') links.push(node.position!.start.offset!);
+      });
+      assert.deepEqual(links, [text.indexOf('www.')]);
+    }
+  });
+
   it('places many links in one text in time that grows with the text', () => {
     const text = '"www.example.com" '.repeat(13_000);
     const started = performance.now();
