@@ -112,6 +112,8 @@ async function main(argv: string[]): Promise<number> {
       remove: { type: 'string' },
     },
   });
+  const out = values.out === undefined ? undefined : resolve(values.out);
+  const evidenceDir = values['evidence-dir'] === undefined ? undefined : resolve(values['evidence-dir']);
   const command = positionals[0] ?? 'help';
   const log = (line: string) => process.stderr.write(`${new Date().toISOString().slice(11, 19)} ${line}\n`);
   const all = loadScenarios();
@@ -361,7 +363,7 @@ async function main(argv: string[]): Promise<number> {
       // Settings read only deep in a step are checked before anything runs.
       actionShaUnderTest();
       scheduleTick();
-      const outDir = values.out ?? join(REPO_ROOT, 'test/e2e/out', harnessRunId);
+      const outDir = out ?? join(REPO_ROOT, 'test/e2e/out', harnessRunId);
       const deferred = new Set(list(values.defer) ?? []);
       const apps: App[] = (scenarios.some((scenario) => scenario.setup.state !== 'offline') ? config.linearApps : []).map((app) => ({
         name: app.name,
@@ -394,7 +396,7 @@ async function main(argv: string[]): Promise<number> {
       const files = writeRunReport(report, outDir);
       log(`report: ${files.markdown}`);
       if (values['status-page'] !== undefined) updateStatusPage(values['status-page'], all.map((scenario) => scenario.id), report);
-      if (values['evidence-dir'] !== undefined) log(`evidence: ${writeEvidence(report, values['evidence-dir'])}`);
+      if (evidenceDir !== undefined) log(`evidence: ${writeEvidence(report, evidenceDir)}`);
       return gateExitCode(results, log);
     }
 
@@ -423,7 +425,7 @@ async function main(argv: string[]): Promise<number> {
       const { files, statusPage } = recordUiResult(runDir, result, {
         catalog: all.map((scenario) => scenario.id),
         ...(values['status-page'] === undefined ? {} : { statusPage: values['status-page'] }),
-        ...(values['evidence-dir'] === undefined ? {} : { evidenceDir: values['evidence-dir'] }),
+        ...(evidenceDir === undefined ? {} : { evidenceDir }),
       });
       if (statusPage === 'kept-newer') log(`status page: kept a newer result of ${result.id} from another run`);
       process.stdout.write(`${result.id} ${result.runId}: ${result.result}${result.reason === undefined ? '' : ` (${result.reason})`}; cleanup ${result.cleanup.ok ? 'ok' : `failed: ${result.cleanup.detail ?? ''}`}; report ${files.markdown}\n`);
