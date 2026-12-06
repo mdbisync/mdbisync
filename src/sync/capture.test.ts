@@ -859,7 +859,7 @@ describe('capture from Linear', () => {
     await refresh();
     Object.assign(world.linear.documents[0]!, { title: 'git~2/notes', updatedAt: '2026-01-03T00:00:00Z' });
     const result = await run();
-    assert.equal(await text('docs/%67it~2/notes.md'), '---\ncategory: work\n---\n\nOriginal.');
+    assert.equal(await text('docs/%67it~2/notes.md'), '---\ncategory: work\n---\n\nOriginal.\n');
     const paths = (await listTree(git, result.state.linear!)).map((entry) => entry.path);
     assert.ok(!paths.includes(legacy), paths.join(', '));
     assert.equal((await readIds(git, result.state.ids)).get('docs/%67it~2/notes.md')?.id, 'plan');
@@ -882,7 +882,7 @@ describe('capture from Linear', () => {
     await refresh();
     Object.assign(world.linear.documents[0]!, { title: '.GitHub/notes', updatedAt: '2026-01-03T00:00:00Z' });
     const result = await run();
-    assert.equal(await text('docs/%2EGitHub/notes.md'), '---\ncategory: work\n---\n\nOriginal.');
+    assert.equal(await text('docs/%2EGitHub/notes.md'), '---\ncategory: work\n---\n\nOriginal.\n');
     const paths = (await listTree(git, result.state.linear!)).map((entry) => entry.path);
     assert.ok(!paths.includes(legacy), paths.join(', '));
     assert.equal((await readIds(git, result.state.ids)).get('docs/%2EGitHub/notes.md')?.id, 'plan');
@@ -895,7 +895,7 @@ describe('capture from Linear', () => {
     await refresh();
     Object.assign(world.linear.documents[0]!, { title: 'guides/renamed', projectId: 'project-handbook', updatedAt: '2026-01-03T00:00:00Z' });
     const result = await run();
-    assert.equal(await text('other/guides/renamed.md'), '---\ncategory: work\n---\n\nOriginal.');
+    assert.equal(await text('other/guides/renamed.md'), '---\ncategory: work\n---\n\nOriginal.\n');
     const ids = await readIds(context.git, result.state.ids);
     assert.equal(ids.get('other/guides/renamed.md')?.id, 'plan');
     assert.equal(ids.has('docs/plan.md'), false);
@@ -988,7 +988,7 @@ describe('capture from Linear', () => {
     await refresh();
     Object.assign(world.linear.documents[0]!, { title: '', updatedAt: '2026-01-03T00:00:00Z' });
     const result = await run();
-    assert.equal(await text('docs/Untitled.md'), '---\ncategory: work\n---\n\nOriginal.');
+    assert.equal(await text('docs/Untitled.md'), '---\ncategory: work\n---\n\nOriginal.\n');
     const paths = (await listTree(git, result.state.linear!)).map((entry) => entry.path);
     assert.ok(!paths.includes(legacy), paths.join(', '));
     assert.equal((await readIds(git, result.state.ids)).get('docs/Untitled.md')?.id, 'plan');

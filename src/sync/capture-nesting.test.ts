@@ -196,6 +196,19 @@ describe('capture of nested Linear documents', () => {
     assert.ok(!(await files()).some((path) => path.includes('%2F')));
   });
 
+  it('keeps git\'s text, to the last byte, for a page that only moved under a parent', async () => {
+    add({ id: 'a', title: 'a', content: 'Folder a.\n' });
+    await run();
+    // `docs/plan.md` was written in git; Linear spells the same text without its final newline.
+    Object.assign(doc('plan'), { content: 'Original.' });
+    edit('plan', { parentDocumentId: 'a' });
+    await run();
+    assert.equal((await idsOf()).get('plan'), 'docs/a/plan.md');
+    // The bytes as git holds them: `text` drops a final newline.
+    const bytes = (await context.git.run(['show', `${context.fetched.state.linear}:docs/a/plan.md`])).stdout.toString('utf8');
+    assert.equal(bytes, 'Original.\n');
+  });
+
   it('keeps a parent\'s README name free for its text when a page is titled README', async () => {
     add({ id: 'g', title: 'guides', content: '# guides\n' });
     add({ id: 'r', title: 'README', content: 'A page.\n', parentDocumentId: 'g' });
