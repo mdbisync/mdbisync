@@ -4,6 +4,7 @@ import { message } from '../messages.ts';
 import { type PathRule } from '../codes.ts';
 import { isGitDirectoryName } from '../state/objects.ts';
 import { inAssetsFolder } from '../format/lint.ts';
+import { ASSETS_FOLDER } from './upload-type.ts';
 
 /**
  * The name of the rule `titlePath` and `documentPath` follow, as run
@@ -27,17 +28,31 @@ function shorten(name: string, source: string): string {
 
 /** Titles are slash paths. Encode unsafe segments without allowing traversal or platform aliases. */
 export function titlePath(title: string): string {
-  return title.normalize('NFC').split('/').map((part) => {
-    let safe = part.replace(/[%\\\u0000-\u001f\u007f:*?"<>|]/g, (char) => char === '*' ? '%2A' : encodeURIComponent(char));
-    if (safe === '' || safe === '.' || safe === '..' || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe)) safe = escapeFirst(safe);
-    // Trailing dots and spaces, found from the end so a long run inside the name costs no rescans.
-    let end = safe.length;
-    while (end > 0 && (safe[end - 1] === '.' || safe[end - 1] === ' ')) end--;
-    safe = safe.slice(0, end) + [...safe.slice(end)].map((char) => char === '.' ? '%2E' : '%20').join('');
-    // Checked after the trailing dots and spaces are encoded, so `.git.` keeps its earlier name `.git%2E`.
-    if (isGitDirectoryName(safe) || safe.toLowerCase() === '.github') safe = escapeFirst(safe);
-    return shorten(safe, part);
-  }).join('/');
+  return title.normalize('NFC').split('/').map((part) => safeName(part, UNSAFE)).join('/');
+}
+
+/**
+ * One file name for a whole title, `/` included: the folder a parent document's pages go to. `assets` is escaped
+ * too, since no document sits in an `assets` folder.
+ */
+export function titleFolder(title: string): string {
+  const name = safeName(fileTitle(title).normalize('NFC'), UNSAFE_IN_NAME);
+  return name === ASSETS_FOLDER ? escapeFirst(name) : name;
+}
+
+const UNSAFE = /[%\\\u0000-\u001f\u007f:*?"<>|]/g;
+const UNSAFE_IN_NAME = /[%\\/\u0000-\u001f\u007f:*?"<>|]/g;
+
+function safeName(part: string, unsafe: RegExp): string {
+  let safe = part.replace(unsafe, (char) => char === '*' ? '%2A' : encodeURIComponent(char));
+  if (safe === '' || safe === '.' || safe === '..' || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe)) safe = escapeFirst(safe);
+  // Trailing dots and spaces, found from the end so a long run inside the name costs no rescans.
+  let end = safe.length;
+  while (end > 0 && (safe[end - 1] === '.' || safe[end - 1] === ' ')) end--;
+  safe = safe.slice(0, end) + [...safe.slice(end)].map((char) => char === '.' ? '%2E' : '%20').join('');
+  // Checked after the trailing dots and spaces are encoded, so `.git.` keeps its earlier name `.git%2E`.
+  if (isGitDirectoryName(safe) || safe.toLowerCase() === '.github') safe = escapeFirst(safe);
+  return shorten(safe, part);
 }
 
 /**

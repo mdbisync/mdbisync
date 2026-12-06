@@ -29,3 +29,20 @@ export {
   placeOf,
   titleKey,
 } from './mapping.ts';
+export {
+  MAX_LEVELS,
+  type Nesting,
+  type ParentFolder,
+  type DisplacedFile,
+  type ZoneNesting,
+  asFolderText,
+  childFolder,
+  folderNesting,
+  folderTextPath,
+  generatedHeading,
+  isGeneratedHeading,
+  isParentFolder,
+  levelUnder,
+  nestZone,
+  nestingOf,
+} from './nesting.ts';
