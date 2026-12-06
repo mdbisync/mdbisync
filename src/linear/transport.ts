@@ -38,6 +38,7 @@ import { authMetadata, emitLog, requestTiming, type AuthContext } from './diagno
 import { RequestStats } from './stats.ts';
 import { type LinearReads, graphqlReadKey } from './reads.ts';
 import { message } from '../messages.ts';
+import { trimTrailingSlashes } from '../strings.ts';
 import { isUploadUrl } from './upload-url.ts';
 
 export const DEFAULT_BASE_URL = 'https://api.linear.app';
@@ -160,7 +161,7 @@ export class GraphQLTransport {
     this.#renewToken = options.renewToken;
     if (options.reads !== undefined) this.reads = options.reads;
     this.#auth = authMetadata(options.auth);
-    this.baseUrl = trimSlash(options.baseUrl ?? DEFAULT_BASE_URL);
+    this.baseUrl = trimTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL);
     this.#floor = { ...DEFAULT_BUDGET_FLOOR, ...options.budgetFloor };
     this.#limits = { responseBytes: MAX_RESPONSE_BYTES, bodyBytes: DOCUMENT_BODY_BUDGET_BYTES, ...options.limits };
     this.#maxRetryAfterSeconds = options.maxRetryAfterSeconds ?? 10;
@@ -476,7 +477,3 @@ function isRateLimited(status: number, errors: GraphQLErrorShape[] | undefined):
 
 /** The global fetch, called unbound. */
 export const defaultFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
-
-export function trimSlash(url: string): string {
-  return url.replace(/\/+$/, '');
-}

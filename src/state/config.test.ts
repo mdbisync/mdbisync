@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { runScaleScript } from '../scale-test-helpers.ts';
 import { DEFAULT_STATE_CONFIG, StateConfigError, localRef, refNameProblem, resolveStateConfig, stateRef, suspendedBranch, formatProblemsBranch } from './index.ts';
 
 describe('state config', () => {
@@ -14,6 +15,22 @@ describe('state config', () => {
     assert.equal(config.refPrefix, 'refs/mdbisync-t/4f1a9c');
     assert.equal(stateRef(config, 'ids'), 'refs/mdbisync-t/4f1a9c/ids');
     assert.equal(stateRef(config, 'uploads'), 'refs/mdbisync-t/4f1a9c/uploads');
+  });
+
+  it('rejects repeated internal slashes in a ref prefix within a bound', () => {
+    const result = runScaleScript<{ rejected: boolean; elapsedMs: number }>({ config: new URL('./config.ts', import.meta.url) }, `
+      const refPrefix = 'refs/namespace/' + '/'.repeat(100_000) + 'state';
+      let rejected = false;
+      const start = performance.now();
+      try {
+        config.resolveStateConfig({ refPrefix });
+      } catch (error) {
+        rejected = error instanceof config.StateConfigError && error.message.includes('contains "//"');
+      }
+      console.log(JSON.stringify({ rejected, elapsedMs: performance.now() - start }));
+    `, 10_000);
+    assert.equal(result.rejected, true);
+    assert.ok(result.elapsedMs < 1_000, `State config validation took ${result.elapsedMs} ms`);
   });
 
   it('keeps custom suspended lane names in the configured namespace', () => {

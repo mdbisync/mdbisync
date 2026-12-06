@@ -73,7 +73,7 @@ import { LaneBasesUnknown, LaneMoved, LaneConflict, commitLaneIds, maintainSuspe
 import { dropUnverifiedReleases } from './release-provenance.ts';
 import { cleanMergeAfterHookFixes, knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
-import { checkPushScope, codePath, UnverifiedHead, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
+import { checkPushScope, codePath, UnverifiedHead, oneLine, pullRequestPathLines, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { message } from '../messages.ts';
 import { recordsUnmergedMove } from './tracked-places.ts';
 import { type PullRequestCode } from '../codes.ts';
@@ -89,8 +89,6 @@ export const TRACKED_MERGE_MESSAGE = 'Merge the tracked branch into the sync bra
 export const CHECKS_AGAIN_MESSAGE = 'Run the checks again on the sync branch';
 /** GitHub's reason for a merge it refuses because the head conflicts with the base ("Pull Request has merge conflicts"). */
 const CONFLICT_REFUSAL = /merge conflict/i;
-/** Paths listed in the pull request's description; the rest are counted. */
-const LISTED_PATHS = 200;
 
 export interface PullRequestOptions {
   config: StateConfig;
@@ -750,10 +748,8 @@ function pullRequestBody(paths: readonly string[], refusal: MergeRefusal | null,
     '',
     `Files changed: ${paths.length}.`,
   ];
-  // A file name holds no line break here: one could forge the hidden notes a later run reads back.
-  if (paths.length > 0) lines.push('', ...paths.slice(0, LISTED_PATHS).map((path) => `- ${codePath(path)}`));
+  if (paths.length > 0) lines.push('', ...pullRequestPathLines(paths));
   else if (notes.recordMove === true) lines.push('', 'It records that the sync took in a folder moved to another Linear place, so later syncs read only the new place.');
-  if (paths.length > LISTED_PATHS) lines.push(`- and ${paths.length - LISTED_PATHS} more`);
   if (notes.rewriteNotes?.length) lines.push('', 'Images converted to links or removed:', ...notes.rewriteNotes);
   if (refusal !== null) {
     lines.push(

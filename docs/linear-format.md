@@ -1057,6 +1057,7 @@ escape or a character reference spells it, so fix cannot write it as a link.
 Write it in angle brackets or as a link. For example,
 `<https://www.example.com/a_b>` is a link `fix` writes. Until then, `fix`
 leaves the file as it is; the sync sends it unchanged.
+Lint can also flag adjacent addresses discovered in the same run of plain text.
 
 ```markdown
 See "www.example.com/a\_b" for details.

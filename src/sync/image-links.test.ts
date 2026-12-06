@@ -51,6 +51,12 @@ it('reports original image places and lines, including removed images', () => {
   assert.match(result.body, /\[Dead\]\(<https:\/\/uploads.linear.app\/dead>\)/);
 });
 
+it('preserves backslashes and literal closing brackets in linked image labels', () => {
+  const source = '[![Folder \\\\draft\\] and \\\\\\]](chart.png)](https://example.com/p)';
+  const expected = '[Folder \\draft\\] and \\\\\\]](https://example.com/p)';
+  assert.equal(imageLinks(source).body, expected);
+});
+
 it('keeps table cells intact when alt text contains a pipe', () => {
   const source = '| Image | Note |\n| -- | -- |\n| ![A\\|B](https://example.com/chart.png) | Keep |\n';
   const result = imageLinks(source).body;

@@ -4,9 +4,10 @@ import { createFixture } from '../state/test-helpers.ts';
 import { access, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { SCRATCH_BATCH_BYTES, type SecurityGate, SecurityScratchBudgetError, SecurityScratchTreeError, checkTitle, securityGate } from './security.ts';
+import { SCRATCH_BATCH_BYTES, type SecurityGate, SecurityScratchBudgetError, SecurityScratchListingError, SecurityScratchTreeError, checkTitle, securityGate } from './security.ts';
 import { randomBytes } from 'node:crypto';
 import type { Git } from '../state/index.ts';
+import { MAPPING_TREE_BYTES } from '../mapping/blobs.ts';
 import { answeringGate, checkStaged, stagingGate } from './staged.ts';
 
 const FILE_HOOK = `repos:
@@ -546,6 +547,68 @@ it('stops a check before any read or hook, with a named code, when the tracked f
     const gate = await securityGate(git, tracked, {scratchBytes: 1024 * 1024});
     try {
       assert.deepEqual(await gate.check(new Map([['docs/plan.md', 'Safe.\n']])), []);
+    } finally { await gate.close?.(); }
+  } finally { await fixture.cleanup(); }
+});
+
+it('stops a check before any read or hook, with a named code, when the tracked tree lists more than its limit', async (t) => {
+  const fixture = await createFixture();
+  try {
+    await fixture.seed({
+      '.pre-commit-config.yaml': BUDGET_HOOK,
+      // The hook would leave a marker in the real repository's folder if it ever ran.
+      'check.mjs': `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(join(fixture.root, 'hook-ran'))}, '');`,
+      ...Object.fromEntries(Array.from({length: 64}, (_, at) => [`docs/note-${at}.md`, `Note ${at}.\n`])),
+    });
+    const git = await fixture.clone('long-listing');
+    const tracked = await git.text(['rev-parse', 'origin/main']);
+    const spy = spyCatFile(git);
+    const listings = t.mock.method(git, 'listTree');
+    // By default the gate lists the tree with the limit capture lists it with.
+    const gate = await securityGate(git, tracked);
+    try {
+      assert.deepEqual(await gate.check(new Map([['docs/plan.md', 'Safe.\n']])), []);
+    } finally { await gate.close?.(); }
+    assert.deepEqual(listings.mock.calls.map(({arguments: [, maxOutputBytes]}) => maxOutputBytes), [MAPPING_TREE_BYTES]);
+    await rm(join(fixture.root, 'hook-ran'));
+    spy.batches.length = 0;
+    spy.streamed.length = 0;
+    const over = await securityGate(git, tracked, {listingBytes: 1024});
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(over.check(new Map([['docs/plan.md', 'Safe.\n']])), (error: unknown) =>
+          error instanceof SecurityScratchListingError && error.code === 'security-scratch-listing' && /security-scratch-listing/.test(error.message));
+      }
+    } finally { await over.close?.(); }
+    assert.deepEqual(spy.batches, []);
+    assert.deepEqual(spy.streamed, []);
+    await assert.rejects(access(join(fixture.root, 'hook-ran')));
+  } finally { await fixture.cleanup(); }
+});
+
+const SKIPPING_HOOK = `repos:
+  - repo: local
+    hooks:
+      - id: python-only
+        alias: security
+        name: Python only
+        entry: print
+        language: pygrep
+        types: [python]
+`;
+
+it('refuses a candidate that every security hook skips, at every stage', async () => {
+  const fixture = await createFixture();
+  try {
+    await fixture.seed({'.pre-commit-config.yaml': SKIPPING_HOOK});
+    const git = await fixture.clone('skipping-hook');
+    const gate = await securityGate(git, await git.text(['rev-parse', 'origin/main']));
+    try {
+      assert.deepEqual(await gate.check(new Map([['docs/plan.md', 'Safe.\n']])), [{hook: 'security', line: 1}]);
+      // A hook that selects files may check only some files of a batch, so its sets are never batched.
+      assert.equal(gate.passesBatch, undefined);
+      // A candidate the hook does match runs it at both stages, and its failure is the hook's own finding.
+      assert.deepEqual(await gate.check(new Map([['tools/plan.py', 'print(1)\n']])), [{hook: 'python-only', line: 1}, {hook: 'python-only', line: 1}]);
     } finally { await gate.close?.(); }
   } finally { await fixture.cleanup(); }
 });

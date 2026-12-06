@@ -359,8 +359,7 @@ function lintTree(file: string, tree: Root, body: string, report: (rule: LintRul
     return;
   }
   visit(tree, (node, ancestors) => {
-    // The bare-URL search inside text left a link it could not place in the source (`parse`).
-    if (node.type === 'link' && node.position === undefined) report('unplaced-link', unplacedLine(node, ancestors));
+    reportUnplacedLinks(node, ancestors, report);
     switch (node.type) {
       case 'code':
       case 'inlineCode':
@@ -565,30 +564,44 @@ function lintTree(file: string, tree: Root, body: string, report: (rule: LintRul
       if (!(error instanceof MarkdownLimitError)) throw error;
       report('markdown-complexity', 1);
     }
-    for (const at of firstInItem) report('block-first-in-list-item', escaped.slice(0, at).split('\n').length);
-    for (const at of plusText) report('section-marker-text', body.slice(0, at).split('\n').length);
+    for (const line of linesAtOffsets(escaped, firstInItem)) report('block-first-in-list-item', line);
+    for (const line of linesAtOffsets(body, plusText)) report('section-marker-text', line);
+  }
+}
+
+/** Find the lines of sorted offsets by visiting each newline once. */
+function* linesAtOffsets(body: string, offsets: readonly number[]): Iterable<number> {
+  if (offsets.length === 0) return;
+  let line = 1;
+  let newline = body.indexOf('\n');
+  for (const at of offsets) {
+    while (newline !== -1 && newline < at) {
+      line++;
+      newline = body.indexOf('\n', newline + 1);
+    }
+    yield line;
   }
 }
 
 /**
- * The line of a link the bare-URL search could not place. The text it came
- * from starts at the end of the placed sibling before it, or else at the
- * start of its parent; each line break in the text before the link is one
- * line further.
+ * Report the links the bare-URL search could not place. Within each parent,
+ * carry the line forward from the latest placed sibling or the parent's start.
  */
-function unplacedLine(node: Nodes, ancestors: readonly Nodes[]): number {
-  const parent = ancestors.at(-1);
+function reportUnplacedLinks(parent: Nodes, ancestors: readonly Nodes[], report: (rule: LintRule, line: number) => void): void {
+  if (!('children' in parent)) return;
+  let at = parent.position?.start.line;
   let breaks = 0;
-  if (parent !== undefined && 'children' in parent) {
-    const siblings: readonly Nodes[] = parent.children;
-    for (let index = siblings.indexOf(node) - 1; index >= 0; index--) {
-      const sibling = siblings[index]!;
-      if (sibling.position !== undefined) return sibling.position.end.line + breaks;
-      if (sibling.type === 'text') breaks += sibling.value.split('\n').length - 1;
+  for (const child of parent.children) {
+    if (child.position !== undefined) {
+      at = child.position.end.line;
+      breaks = 0;
+    } else if (child.type === 'text') {
+      breaks += lineCount(child.value);
+    } else if (child.type === 'link') {
+      at ??= ancestors.findLast((node) => node.position !== undefined)?.position?.start.line ?? 1;
+      report('unplaced-link', at + breaks);
     }
   }
-  const placed = ancestors.findLast((ancestor) => ancestor.position !== undefined);
-  return (placed === undefined ? 1 : line(placed)) + breaks;
 }
 
 /**

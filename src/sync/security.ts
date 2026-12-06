@@ -10,6 +10,7 @@ import { isGitDirectoryName } from '../state/objects.ts';
 import { createHash } from 'node:crypto';
 import { readHookConfig, securityHooks, PRE_COMMIT_CONFIG, SECURITY_ALIAS } from '../setup/hooks.ts';
 import { isMarkdownPath } from '../mapping/index.ts';
+import { MAPPING_TREE_BYTES } from '../mapping/blobs.ts';
 import { message } from '../messages.ts';
 
 export interface SecurityFinding { hook: string; line: number }
@@ -72,6 +73,19 @@ export class SecurityScratchBudgetError extends Error {
     this.name = 'SecurityScratchBudgetError';
   }
 }
+
+/** The tracked tree's listing exceeds its output limit: the gate cannot reproduce the tree, and the run stops. */
+export class SecurityScratchListingError extends Error {
+  readonly code = 'security-scratch-listing';
+
+  constructor(bytes: number) {
+    super(message('sync.security-scratch-listing', { bytes }));
+    this.name = 'SecurityScratchListingError';
+  }
+}
+
+/** A status line of a hook that ran: pre-commit pads the hook's name with dots up to its status. */
+const HOOK_PASSED = /\.Passed$/m;
 
 /**
  * The scratch repository does not hold the tracked tree as it is: most often on a file system that ignores case or
@@ -153,6 +167,8 @@ export interface SecurityGateOptions {
   env?: Record<string, string | undefined>;
   /** The most bytes of tracked files and link targets the scratch tree may hold; SCRATCH_TREE_BYTES by default. */
   scratchBytes?: number;
+  /** The most output the listing of the tracked tree may produce; MAPPING_TREE_BYTES by default, as capture lists it. */
+  listingBytes?: number;
 }
 
 async function trackedHookConfig(git: Git, tracked: Oid) {
@@ -282,6 +298,7 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
   const hooks = securityHooks(config);
   if (hooks.length > 0 && (await runHooks(git.dir, ['--version'], env)).code !== 0) throw new Error(message('sync.needs-pre-commit'));
   const budget = options.scratchBytes ?? SCRATCH_TREE_BYTES;
+  const listingBytes = options.listingBytes ?? MAPPING_TREE_BYTES;
   let dir: string | undefined;
   let scratch: Git;
   let baseline: string;
@@ -297,7 +314,9 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
       if (hooks.length === 0) return [];
       try {
         if (dir === undefined) {
-          const entries = await listTree(git, tracked);
+          const entries = await listTree(git, tracked, listingBytes).catch((error: unknown) => {
+            throw error instanceof GitOutputLimitError ? new SecurityScratchListingError(listingBytes) : error;
+          });
           checkScratchBudget(entries, budget);
           dir = await mkdtemp(join(tmpdir(), 'capture-security-'));
           scratch = new Git(dir, unsetPathspecModes);
@@ -345,6 +364,9 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
           if (!await indexMatches(scratch, expected)) return [...findings, { hook: SECURITY_ALIAS, line: 1 }];
           const result = await runHooks(dir, ['run', SECURITY_ALIAS, '--hook-stage', stage, '--files', ...files.keys()], env);
           if (result.code !== 0 && result.output.trim() === `No hook with id \`security\` in stage \`${stage}\``) continue;
+          // pre-commit passes a stage whose hooks all skip the candidates ("(no files to check)Skipped") as it passes
+          // a stage whose hooks found nothing: only a hook that passed or failed has checked them.
+          if (result.code === 0 && !HOOK_PASSED.test(result.output)) continue;
           ran = true;
           if (result.code !== 0) {
             if (batch) return [{ hook: SECURITY_ALIAS, line: 1 }];
@@ -367,7 +389,7 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
         // A tracked tree too large to reproduce, or one this file system cannot hold, gives no answer for any
         // document: the run stops with its code. Marking each checked document as rejected would show a security
         // finding the hooks never made, and the run would never settle.
-        if (error instanceof SecurityScratchBudgetError || error instanceof SecurityScratchTreeError) {
+        if (error instanceof SecurityScratchBudgetError || error instanceof SecurityScratchListingError || error instanceof SecurityScratchTreeError) {
           // A cleanup failure must not hide the named error; the caller's own close removes what is left.
           await close().catch(() => {});
           throw error;

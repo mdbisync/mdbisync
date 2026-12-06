@@ -269,6 +269,18 @@ describe('plus signs with text right after them', () => {
     assert.equal(fixText(input), input, 'left to the author');
   });
 
+  it('reports original line numbers for both diagnostics after CRLF front matter', () => {
+    const input = [
+      '\uFEFF---', 'title: Seeds', '---', '',
+      '+++Seed notes', '', '* +++ Tray', '', '  Keep moist.', '', '  +++', '* >>> Tools', '  A rake.',
+    ].join('\r\n');
+    assert.deepEqual(lintText('doc.md', input).map(({ rule, line }) => [rule, line]), [
+      ['section-marker-text', 5],
+      ['block-first-in-list-item', 7],
+      ['block-first-in-list-item', 12],
+    ]);
+  });
+
   it('reads a long run of signs in about the time of its length', () => {
     const run = '+'.repeat(64_000);
     const started = Date.now();

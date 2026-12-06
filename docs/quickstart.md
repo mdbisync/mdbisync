@@ -304,7 +304,10 @@ removed. Which hooks those are is your choice:
   `gitleaks:allow` comments, which Linear's content could carry; put
   exceptions in your tracked `.gitleaks.toml` or `.gitleaksignore`.
 - **Your own:** add any pre-commit hook to `.pre-commit-config.yaml` and
-  give it `alias: security`, with `stages: [pre-commit, pre-push]`. A hook
+  give it `alias: security`, with `stages: [pre-commit, pre-push]`. At
+  least one such hook must select every Markdown file the sync writes, by
+  its `files`, `exclude` and `types`: a document that every security hook
+  skips is rejected (hook `security`, line 1). A hook
   that needs a key gets it from a secret you add to the `mdbisync`
   environment. In both
   `mdbisync.yml` and `mdbisync-initial-sync.yml`, under the `env:` of the

@@ -411,6 +411,8 @@ it('uses detected extensions despite MIME type and URL, and never links unrecogn
     await assert.rejects(captureAssets(git, resolveStateConfig({}), base, 'docs/plan.md', `![Image](${url})`, new Map(), async () => new Response(existing)), unsupported);
     const hash = createHash('sha256').update(existing).digest('hex');
     await assert.rejects(captureAssets(git, resolveStateConfig({}), base, 'docs/plan.md', `![Image](${url})`, new Map([[hash,url]]), async () => new Response(existing)), unsupported);
+    await assert.rejects(captureAssets(git, resolveStateConfig({}), base, 'docs/plan.md', '![Icon](https://uploads.linear.app/file.ico)', new Map(),
+      async () => new Response(existing, {headers: {'content-type': 'image/x-icon'}})), unsupported);
   } finally {await fixture.cleanup();}
 });
 

@@ -155,7 +155,7 @@ environment variables; secrets never go in arguments.
 | `--release-version` | none | The release's version, written as a comment beside each pin. |
 | `--security-hooks` | off | Adds the two security hook examples (Docker needed where they run). |
 | `--no-security-hooks` | on | Adds none; give one of the two to make the choice explicit. |
-| `--lfs` | off | Adds to `.gitattributes` the Git LFS lines for embedded files: one per image and document type the sync takes from Linear (`*.png`, `*.jpg`, `*.jpeg`, `*.gif`, `*.webp`, `*.avif`, `*.pdf`, `*.mp4`, `*.webm`, `*.svg`) and `**/assets/** filter=lfs diff=lfs merge=lfs -text` for every `assets/` folder. That line covers every folder named `assets` in the repository, a website's own included; leave out `--lfs` and write your own lines if one must stay out of LFS. Lines already there are kept and not repeated. |
+| `--lfs` | off | Adds to `.gitattributes` the Git LFS lines for embedded files: one per image and document type the sync takes from Linear (`*.png`, `*.jpg`, `*.jpeg`, `*.gif`, `*.webp`, `*.avif`, `*.pdf`, `*.mp4`, `*.webm`, `*.svg`, `*.ico`) and `**/assets/** filter=lfs diff=lfs merge=lfs -text` for every `assets/` folder. That line covers every folder named `assets` in the repository, a website's own included; leave out `--lfs` and write your own lines if one must stay out of LFS. Lines already there are kept and not repeated. |
 | `--no-lfs` | on | Leaves `.gitattributes` as it is: your own attributes decide what goes to LFS. |
 | `--create-projects` | off | Sets `create-projects: true` on the action steps in both sync workflows. Pin a release that supports the input. |
 

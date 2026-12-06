@@ -9,7 +9,7 @@ import { findFileLinks } from '../initial-sync/uploads.ts';
 import { MARKDOWN_EXTENSION, isRegularFile } from '../mapping/index.ts';
 import { MAPPING_BUDGET_BYTES, MAPPING_FILE_BYTES, MAPPING_TREE_BYTES, MappingBlobBudget, MappingBlobBudgetError, readableBlob } from '../mapping/blobs.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
-import { checkPushScope, codePath, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
+import { checkPushScope, pullRequestPathLines, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { PullRequestError, closePullRequestAtHead, ensurePullRequest, findOpenPullRequest, mergeInProgress, mergePullRequest, readChecks, waitForChecks, updatePullRequest, type GitHubRepository } from '../pull-request/index.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { checkpoint } from '../test-hooks.ts';
@@ -28,6 +28,13 @@ export const SET_ASIDE_MESSAGE = 'Set aside suspended changes';
 export const LINEAR_INTAKE_MESSAGE = "Take Linear's changes to suspended documents";
 /** A commit of the sync's own on a suspended head whose earlier checks are unknown: its push runs the checks again. */
 export const SUSPENDED_CHECKS_AGAIN_MESSAGE = 'Run the checks again on suspended changes';
+
+/** Fit the file list around the introduction and notes in the GitHub description. */
+export function suspendedPullRequestBody(intro: string, paths: readonly string[], notes: string): string {
+  const prefix = `${intro}\n\n`;
+  const listed = pullRequestPathLines(paths, 65_536 - prefix.length - notes.length);
+  return `${prefix}${listed.join('\n')}${notes}`;
+}
 
 export interface SuspendedResult {
   paths: string[];
@@ -495,9 +502,11 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
   const unverified = await isAncestor(git, tracked, head) ? await unverifiedPaths(git, tracked, head, context.mapping.zones) : [];
   const held = unverified.length === 0 ? '' : `\n${unverifiedNote(unverified)}\n`;
   const repairs = view.notes.length === 0 ? '' : `\nImages converted to links or removed:\n${view.notes.join('\n')}\n`;
-  const body = `Changes on hold until their checks pass.\n\n${result.paths.map((path) => `- ${codePath(path)}`).join('\n')}\n${repairs}${held}${earlier === null ? '' : `\n${earlier[0]}\n`}\n${headNote(head, since, expected.observed)}\n`;
+  const intro = 'Changes on hold until their checks pass.';
+  const notes = `\n${repairs}${held}${earlier === null ? '' : `\n${earlier[0]}\n`}\n${headNote(head, since, expected.observed)}\n`;
   const { pullRequest, opened } = await ensurePullRequest(options.github, {
-    head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body,
+    head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE,
+    body: suspendedPullRequestBody(intro, result.paths, notes),
   });
   result.pullRequest = { number: pullRequest.number, url: pullRequest.url };
   if (unverified.length > 0) return { ...result, code: 'head-unverified', unverified };
@@ -539,7 +548,7 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
     const code = repeated ? 'merge-blocked' : 'merge-refused';
     if (!repeated) await updatePullRequest(options.github, pullRequest.number, {
       title: SUSPENDED_TITLE,
-      body: `${body}\n<!-- suspended merge refused: head=${head} base=${tracked} status=${merged.status} reason=${encodeURIComponent(merged.reason)} -->\n`,
+      body: suspendedPullRequestBody(intro, result.paths, `${notes}\n<!-- suspended merge refused: head=${head} base=${tracked} status=${merged.status} reason=${encodeURIComponent(merged.reason)} -->\n`),
     });
     return { ...result, code, status: merged.status, reason: merged.reason };
   }
@@ -615,7 +624,8 @@ export async function suspendBatch(context: RunContext, options: LaneOptions, fa
   // The join is pushed over the lane's earlier head: a person's edits there are noted first.
   if (joins) await noteEdits(context, options, ids, previous, paths);
   const anchor = [...ids.values()].find((entry) => entry.suspended !== undefined);
-  if (anchor?.suspended !== undefined) anchor.suspended.paths = [...paths].sort();
+  const sortedPaths = [...paths].sort();
+  if (anchor?.suspended !== undefined) anchor.suspended.paths = [...sortedPaths];
   const normal = await commit(context, options, await git.revParse(`${tracked}^{tree}`), [failed, tracked], SET_ASIDE_MESSAGE);
   // Everything this suspension publishes is decided and nothing of it is published yet: a crash here leaves no trace.
   await checkpoint('before-suspension-push');
@@ -628,8 +638,8 @@ export async function suspendBatch(context: RunContext, options: LaneOptions, fa
   const held = unverified.length === 0 ? '' : `${unverifiedNote(unverified)}\n\n`;
   const { pullRequest } = await ensurePullRequest(options.github, {
     head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE,
-    body: `Changes on hold: ${codeNames([...checks, ...timedOut])}.\n\n${[...paths].sort().map((path) => `- ${codePath(path)}`).join('\n')}\n\n${held}${headNote(head, new Date(), observed)}\n`,
+    body: suspendedPullRequestBody(`Changes on hold: ${codeNames([...checks, ...timedOut])}.`, sortedPaths, `\n\n${held}${headNote(head, new Date(), observed)}\n`),
   });
   const late = timedOut.length > 0 ? { timedOut } : {};
-  return { paths: [...paths].sort(), checks, ...late, batchFailure: { head: failed, paths: batchPaths, checks: failures, ...late }, ...(!closed ? { normalClosePending: true } : {}), ...(unverified.length > 0 ? { code: 'head-unverified' as const, unverified } : {}), changed: true, pullRequest: { number: pullRequest.number, url: pullRequest.url } };
+  return { paths: sortedPaths, checks, ...late, batchFailure: { head: failed, paths: batchPaths, checks: failures, ...late }, ...(!closed ? { normalClosePending: true } : {}), ...(unverified.length > 0 ? { code: 'head-unverified' as const, unverified } : {}), changed: true, pullRequest: { number: pullRequest.number, url: pullRequest.url } };
 }

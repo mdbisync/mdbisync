@@ -2,6 +2,8 @@
 // a list, a token sent only to the API it was given for, and one error type
 // for anything that cannot be read.
 
+import { trimTrailingSlashes } from '../strings.ts';
+
 export class ReadError extends Error {}
 
 export type Json = Record<string, unknown>;
@@ -21,7 +23,7 @@ function nextPage(link: string | null): string | undefined {
 
 export function client(apiUrl: string, defaultToken: string, userAgent: string) {
   const origin = new URL(apiUrl).origin;
-  const base = apiUrl.replace(/\/+$/, '');
+  const base = trimTrailingSlashes(apiUrl);
 
   async function request(url: string, what: string, token: string): Promise<Response> {
     // A token is only ever sent to the API it was given for, even when a page link points elsewhere.

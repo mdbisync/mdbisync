@@ -195,6 +195,14 @@ describe('lint rules', () => {
     assert.deepEqual(lintInTree('doc.md', 'See "www.example.com/a\\_b" now.', new Set()), []);
   });
 
+  it('reports the lines of unplaced siblings after placed inline text', () => {
+    const text = '> **Links** "www.example.com/a" "www.example.com/b"\r\n'
+      + '> "www.example.com/c&amp;d" "www.example.com/e"\r\n'
+      + '> "www.example.com/f"';
+    assert.deepEqual(lintText('doc.md', text).map(({ rule, line }) => [rule, line]),
+      [['unplaced-link', 1], ['unplaced-link', 2], ['unplaced-link', 3]]);
+  });
+
   it('allows space breaks in paragraphs and trailing spaces inside heading code spans', () => {
     assert.deepEqual(lintText('doc.md', 'One  \nTwo\n\n`Three  \nFour`\n==='), []);
   });

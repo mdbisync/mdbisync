@@ -3,6 +3,7 @@
 // uses in a real repository; tests give each run its own names.
 
 import { message } from '../messages.ts';
+import { trimTrailingSlashes } from '../strings.ts';
 
 export const STORES = ['linear', 'ids', 'uploads'] as const;
 export type Store = (typeof STORES)[number];
@@ -42,7 +43,7 @@ export function resolveStateConfig(input: Partial<StateConfig> = {}): StateConfi
     remote: pick('remote'),
     trackedBranch: pick('trackedBranch'),
     syncBranch: pick('syncBranch'),
-    refPrefix: pick('refPrefix').replace(/\/+$/, ''),
+    refPrefix: trimTrailingSlashes(pick('refPrefix')),
   };
 
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(config.remote)) {

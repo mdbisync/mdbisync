@@ -30,7 +30,8 @@ function text(value: string): string {
 
 /** Text inside the label of the link around an image: a `]` the serializer leaves bare would end that label. */
 function linkLabelText(value: string): string {
-  return text(value).replace(/(\\*)\]/g, (bracket, backslashes: string) => backslashes.length % 2 === 0 ? `${backslashes}\\]` : bracket);
+  // Only try the start of each backslash run, even when no bracket follows it.
+  return text(value).replace(/(?<!\\)(\\*)\]/g, (bracket, backslashes: string) => backslashes.length % 2 === 0 ? `${backslashes}\\]` : bracket);
 }
 
 /**
