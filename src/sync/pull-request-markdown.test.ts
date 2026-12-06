@@ -5,10 +5,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { CHECK_NAME } from '../../test/corpus/check-workflow.ts';
 import { pullRequestBody as initialSyncBody, type ReversePlan, type ReverseResult } from '../initial-sync/reverse.ts';
+import { type FakeCheck } from '../setup/test-helpers.ts';
 import { type CaptureResult, renderCapture } from './capture.ts';
 import { codePath } from './head-check.ts';
 import { type PullRequestResult, renderPullRequest } from './pull-request.ts';
 import { pullRequestHarness, CANARY, SYNC_BRANCH } from './pull-request-test-helpers.ts';
+import { suspendedPullRequestBody } from './suspended.ts';
 
 /** A title that would mention someone, reference and close issue 12 and link a site if it rendered as Markdown. */
 const LIVE_TITLE = '@user #12 fixes #12 www.example.test';
@@ -40,6 +42,50 @@ describe('sync: names in pull request descriptions and the summary', () => {
     for (const line of listed) assert.ok(suspended?.body.split('\n').includes(line), suspended?.body);
     const summary = failed.summary.split('\n').find((line) => line.startsWith('Suspended changes'));
     assert.equal(summary, `Suspended changes [#${suspended?.number}](https://github.test/owner/repo/pull/${suspended?.number}): ${listed.map((line) => line.slice(2)).join(', ')}.`);
+  });
+
+  it('limits the file list when opening and updating a suspended pull request', async () => {
+    const titles = Array.from({ length: 203 }, (_, index) =>
+      `Note ${String(index).padStart(3, '0')} from the latest draft`);
+    for (const [index, title] of titles.entries()) {
+      h.world.linear.documents.push({ id: `note-${index}`, title, content: '# Notes\n\nDraft.\n', projectId: 'project-api', createdAt: '2026-02-01T00:00:00Z' });
+    }
+    const expected = titles.map((title) => `- ${codePath(`eng/notes/${title}.md`)}`);
+    const opened = await h.sync();
+    assert.equal(opened.result.exitCode, 0, opened.result.stderr);
+    const failedCheck: FakeCheck = { name: CHECK_NAME, status: 'completed', conclusion: 'failure' };
+    h.checksOn(await h.rev(SYNC_BRANCH), [failedCheck]);
+
+    for (const introduction of ['Changes on hold:', 'Changes on hold until their checks pass.']) {
+      const run = await h.sync();
+      assert.equal(run.result.exitCode, 0, run.result.stderr);
+      const suspended = h.openPullRequests().find((pr) => pr.head === 'mdbisync/suspended');
+      assert.ok(suspended);
+      assert.ok(suspended.body.startsWith(introduction));
+      const listed = suspended.body.split('\n').filter((line) => line.startsWith('- '));
+      assert.equal(listed.length, 201);
+      assert.equal(listed.at(-1), '- and 3 more');
+      assert.deepEqual(listed.slice(0, -1), expected.slice(0, 200));
+      h.checksOn(await h.rev('refs/heads/mdbisync/suspended'), [failedCheck]);
+    }
+  });
+
+  it('leaves room for suspended check notes when long paths fill the description', () => {
+    const directory = 'field notes and reference material/'.repeat(10);
+    const paths = Array.from({ length: 200 }, (_, index) => `${directory}Note ${index}.md`);
+    const intro = 'Changes on hold until their checks pass.';
+    const notes = `\n\n<!-- head: sha=${'a'.repeat(40)} since=2026-02-01T00:00:00Z checks=ci -->\n`;
+    const fullList = paths.map((path) => `- ${codePath(path)}`);
+    assert.ok(fullList.join('\n').length > 65_536);
+
+    const body = suspendedPullRequestBody(intro, paths, notes);
+    assert.ok(body.length <= 65_536, `Suspended body is ${body.length} characters`);
+    assert.ok(body.endsWith(notes));
+    const listed = body.split('\n').filter((line) => line.startsWith('- '));
+    const shown = listed.length - 1;
+    assert.ok(shown > 0 && shown < paths.length);
+    assert.equal(listed.at(-1), `- and ${paths.length - shown} more`);
+    assert.deepEqual(listed.slice(0, shown), fullList.slice(0, shown));
   });
 
   it('writes every name in the summary as one code span on its line', () => {

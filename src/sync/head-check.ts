@@ -77,6 +77,23 @@ export function codePath(path: string): string {
   return `\`${oneLine(path).replaceAll('`', '?')}\``;
 }
 
+const LISTED_PATHS = 200;
+
+/** Limit the file list and count omitted paths. Keep each name on one line to protect the hidden notes. */
+export function pullRequestPathLines(paths: readonly string[], budget = Infinity): string[] {
+  const lines: string[] = [];
+  for (const path of paths.slice(0, LISTED_PATHS)) {
+    const line = `- ${codePath(path)}`;
+    const remaining = paths.length - lines.length - 1;
+    const countLength = remaining === 0 ? 0 : `\n- and ${remaining} more`.length;
+    if (line.length + countLength > budget) break;
+    lines.push(line);
+    budget -= line.length + 1;
+  }
+  if (lines.length < paths.length) lines.push(`- and ${paths.length - lines.length} more`);
+  return lines;
+}
+
 /** The files, quoted, the first `LISTED_UNVERIFIED` of them and a count of the rest. */
 export function unverifiedList(paths: readonly string[]): string {
   const named = paths.slice(0, LISTED_UNVERIFIED).map(codePath).join(', ');

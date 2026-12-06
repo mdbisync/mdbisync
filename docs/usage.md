@@ -419,6 +419,7 @@ remain after release; its presence alone does not mean a batch is on hold.
   annotations on that document's path. Later Linear edits go only to the suspended lane;
   tracked-branch edits to those documents wait until release. A Linear
   edit or a new tracked-branch commit updates the suspended pull request.
+  Its description lists up to 200 changed files and counts the rest.
   Once its head contains the current tracked tip and passes checks, it
   merges, the comments resolve and the marks clear. The normal three-way
   merge resumes ([suspension and release](sync-cycle.md#suspension-and-release)).
