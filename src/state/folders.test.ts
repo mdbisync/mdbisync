@@ -50,4 +50,14 @@ describe('folders.json beside ids.json', () => {
     const commit = (await git.run(['commit-tree', tree.stdout.toString().trim(), '-p', handmade, '-m', 'hand'])).stdout.toString().trim();
     await assert.rejects(readFolders(git, commit), /folders\.json has an invalid entry/);
   });
+
+  it('refuses a malformed file instead of reading it as empty', async () => {
+    const base = await commitIds(git, null, new Map(), IDENTITY);
+    for (const [text, error] of [['{not json', /folders\.json in [0-9a-f]+ is not valid JSON/], ['[]', /folders\.json in [0-9a-f]+ is not a JSON object/], ['null', /folders\.json in [0-9a-f]+ is not a JSON object/]] as const) {
+      const blob = (await git.run(['hash-object', '-w', '--stdin'], { input: text })).stdout.toString().trim();
+      const tree = (await git.run(['mktree'], { input: `100644 blob ${blob}\tfolders.json\n` })).stdout.toString().trim();
+      const commit = (await git.run(['commit-tree', tree, '-p', base, '-m', 'hand'])).stdout.toString().trim();
+      await assert.rejects(readFolders(git, commit), error, text);
+    }
+  });
 });

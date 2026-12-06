@@ -626,7 +626,8 @@ export type FolderIds = Map<string, FolderEntry>;
 /** The folders' parent documents; empty when the commit does not have the file. */
 export async function readFolders(git: Git, commit: Oid | null): Promise<FolderIds> {
   const folders: FolderIds = new Map();
-  const data = await readJsonFile(git, commit, FOLDERS_FILE, { optional: true });
+  // A malformed file is damaged state: reading it as empty would forget the folders' parents and create them again.
+  const data = await readJsonFile(git, commit, FOLDERS_FILE, { missingAsEmpty: true });
   for (const [folder, value] of Object.entries(data)) {
     const id = (value as { id?: unknown } | null)?.id;
     if (!isFolderPath(folder) || typeof id !== 'string' || id === '') throw new Error(message('state.invalid-entry', { file: FOLDERS_FILE }));
@@ -891,13 +892,17 @@ function isMarkNotice(value: unknown): value is MarkNotice {
     && typeof notice.posted === 'boolean';
 }
 
-async function readJsonFile(git: Git, commit: Oid | null, file: string, options: { optional?: boolean } = {}): Promise<Record<string, unknown>> {
+/**
+ * A state file as a JSON object. `optional` reads a missing or malformed file as empty; `missingAsEmpty` reads only
+ * a missing one as empty and refuses a malformed one, for a file whose loss would make the sync forget ids.
+ */
+async function readJsonFile(git: Git, commit: Oid | null, file: string, options: { optional?: boolean; missingAsEmpty?: boolean } = {}): Promise<Record<string, unknown>> {
   if (commit === null) return {};
   // A state commit without its file is damaged state, not an empty map:
   // reading it as empty would make the sync forget every id.
   const blob = await git.readBlob(`${commit}:${file}`);
   if (blob === null) {
-    if (options.optional) return {};
+    if (options.optional || options.missingAsEmpty) return {};
     throw new Error(message('state.file-missing', { file, commit }));
   }
   let data: unknown;
