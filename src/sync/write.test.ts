@@ -1080,6 +1080,45 @@ describe('sync: the tracked branch to Linear', () => {
       };
     };
 
+    it('a folder page moved out of the synchronized projects is never moved back in: its files wait', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      await commit({}, [['eng/notes/topics', 'eng/notes/subjects']]);
+      afterCapture(() => {
+        page.projectId = 'project-archive';
+        touch(page);
+      });
+      const refused = await sync();
+      assert.equal(page.projectId, 'project-archive');
+      assert.equal(page.title, 'topics');
+      assert.equal(refused.report.complete, false);
+      assert.deepEqual(refused.report.sync?.failed, [{ path: 'eng/notes/subjects', operation: 'CreateDocument', error: 'the page kept for eng/notes/subjects is outside the synchronized projects and teams' }]);
+      assert.match(refused.summary, /the page kept for eng\/notes\/subjects is outside the synchronized projects and teams/);
+      assert.ok(refused.report.sync?.skipped.some((entry) => entry.path === 'eng/notes/subjects/one.md' && entry.reason === 'parent-waiting'));
+    });
+
+    it('a folder page moved to another project after the run listed it stays there: the pass holds its move', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one'), 'eng/notes/archive/old.md': file('old') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      const other = (await documentOf('combined/README.md')).projectId as string;
+      assert.ok(other !== page.projectId);
+      await commit({}, [['eng/notes/topics', 'eng/notes/archive/topics']]);
+      world.linear.beforeQuery = (operation, variables) => {
+        if (operation !== 'GetDocument' || variables.id !== page.id) return;
+        delete world.linear.beforeQuery;
+        page.projectId = other;
+        touch(page);
+      };
+      const held = await sync();
+      delete world.linear.beforeQuery;
+      assert.equal(page.projectId, other);
+      assert.equal(page.parentDocumentId ?? null, null);
+      assert.equal(held.report.complete, false);
+      assert.deepEqual(held.report.sync?.skipped, [{ path: 'eng/notes/archive/topics/one.md', reason: 'parent-waiting' }]);
+    });
+
     it('a removed folder with a README and a folder without one under it goes to the trash in one run', async () => {
       await commit({ 'eng/notes/guides/README.md': readme('guides'), 'eng/notes/guides/setup/install.md': file('install') });
       assert.equal((await sync()).result.exitCode, 0);

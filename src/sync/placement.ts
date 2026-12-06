@@ -38,7 +38,7 @@ export interface PlacementInput {
 
 /** A step of the pass in repository paths, with the place its document lives in. */
 /** A move carries the title and parent the page had in the listing the pass was planned from. */
-export type PlacementStep = MigrationStep & { place: Place; seen?: { title: string; parentId: string | null } };
+export type PlacementStep = MigrationStep & { place: Place; seen?: { title: string; parentId: string | null; projectId: string | null; teamId: string | null } };
 
 export interface Placement {
   plans: ZoneMigrationPlan[];
@@ -101,7 +101,7 @@ export function planPlacement(input: PlacementInput): Placement {
     const seenDocuments = new Map(input.listed(place).map((document) => [document.id, document]));
     const seen = (id: string) => {
       const document = seenDocuments.get(id);
-      return document === undefined ? undefined : { seen: { title: document.title, parentId: document.parentId } };
+      return document === undefined ? undefined : { seen: { title: document.title, parentId: document.parentId, projectId: document.projectId, teamId: document.teamId } };
     };
     const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds }, left, input.newId);
     left -= plan.steps.length;
@@ -159,9 +159,14 @@ export interface PlacementDeps {
    */
   textBody: (path: string) => Promise<string | undefined>;
   describe: (error: LinearError) => string;
+  /** Whether the run listed a document in one of the synchronized places: only such a page is taken as a folder's. */
+  listed: (id: string) => boolean;
 }
 
 const DEPTH_EXCEEDED = /Page depth exceeded/;
+
+/** A step the pass refuses itself: its message names the folder and says why, and is reported as it is. */
+class PageRefused extends LinearError {}
 
 /**
  * Runs the steps in order: parents before their pages. A step waits for the steps in its `after`; when one of them
@@ -185,7 +190,7 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
     } catch (error) {
       if (error instanceof LinearStoppedError || !(error instanceof LinearError)) throw error;
       failedIds.add(step.id);
-      run.failed.push({ path, operation: error.operation, error: deps.describe(error) });
+      run.failed.push({ path, operation: error.operation, error: error instanceof PageRefused ? error.message : deps.describe(error) });
     }
   }
   run.counts = migrationCounts(placement.plans, run.done);
@@ -198,8 +203,10 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
       const existing = await deps.linear.getDocument(step.id, { withContent: true });
       if (existing !== null) {
         if (existing.trashed || existing.archivedAt !== null) {
-          throw new LinearError('CreateDocument', message('sync.parent-id-taken', { folder: step.folder }));
+          throw new PageRefused('CreateDocument', message('sync.parent-id-taken', { folder: step.folder }));
         }
+        // The record is repository data: a document outside the synchronized projects and teams is never moved in.
+        if (!deps.listed(step.id)) throw new PageRefused('CreateDocument', message('sync.parent-id-elsewhere', { folder: step.folder }));
         // The folder's page, made by an earlier run or carried here from the folder git moved: it takes the folder's
         // title, parent and place (its pages follow it in Linear), and a heading it still holds follows its title.
         const where = deps.where(step.place);
@@ -229,8 +236,13 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
   async function move(step: Extract<PlacementStep, { kind: 'move' }>): Promise<boolean> {
     const patch: { title: string; parentDocumentId: string | null; content?: string } = { title: step.title, parentDocumentId: step.parentId };
     const page = await deps.linear.getDocument(step.id, { withContent: step.heading === true });
-    // Renamed, moved, trashed or archived in Linear since the listing the pass was planned from: no write over it.
-    if (page === null || page.trashed || page.archivedAt !== null || (step.seen !== undefined && (page.title !== step.seen.title || page.parentId !== step.seen.parentId))) return false;
+    // Renamed, moved, trashed or archived in Linear since the listing the pass was planned from: no write over it. A
+    // page this pass carried to its place with its parent is where the step puts it.
+    const where = deps.where(step.place);
+    const inPlace = where.projectId !== undefined ? page?.projectId === where.projectId : page?.teamId === where.teamId && page?.projectId === null;
+    const moved = step.seen !== undefined && (page?.title !== step.seen.title || page?.parentId !== step.seen.parentId
+      || ((page?.projectId !== step.seen.projectId || page?.teamId !== step.seen.teamId) && !inPlace));
+    if (page === null || page.trashed || page.archivedAt !== null || moved) return false;
     // A renamed folder's page keeps reading as generated: its heading follows the title, unless someone wrote in it.
     if (step.heading === true && page.title !== step.title && isGeneratedHeading(page.title, page.content ?? '')) patch.content = generatedHeading(step.title);
     try {

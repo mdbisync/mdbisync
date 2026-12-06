@@ -649,6 +649,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           }
         },
         describe: describeLinearError,
+        listed: (id) => inPlaces.has(id),
       }, placed);
       result.failed.push(...placed.failed);
       for (const id of placed.relocated) movedPlaces.add(id);
