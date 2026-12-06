@@ -126,7 +126,9 @@ if (existsSync('docs/first.md') && !existsSync('docs/second.md')) process.exitCo
   });
   assert.deepEqual(result, { sets: 2, rejected: 1, unanswered: 0 });
   assert.deepEqual(findings, [[{ hook: 'tree-check', line: 1 }], []]);
-  assert.equal(runs.length, 4);
+  // Two sets at two stages, and one run per stage to learn which hooks run without files: merged options may set
+  // `always_run`.
+  assert.equal(runs.length, 6);
   assert.ok(runs.every((run) => !run.includes('docs/first.md') || !run.includes('docs/second.md')));
 });
 
@@ -610,6 +612,87 @@ it('refuses a candidate that every security hook skips, at every stage', async (
       // A candidate the hook does match runs it at both stages, and its failure is the hook's own finding.
       assert.deepEqual(await gate.check(new Map([['tools/plan.py', 'print(1)\n']])), [{hook: 'python-only', line: 1}, {hook: 'python-only', line: 1}]);
     } finally { await gate.close?.(); }
+  } finally { await fixture.cleanup(); }
+});
+
+/** One local security hook that passes on what it selects, with `options` added to it. */
+const passingHook = (id: string, options: string) => `repos:
+  - repo: local
+    hooks:
+      - id: ${id}
+        alias: security
+        name: ${id}
+        entry: "true"
+        language: system
+${options}`;
+
+it('refuses a document an always_run security hook reports as passed without having selected it', async () => {
+  const fixture = await createFixture();
+  try {
+    await fixture.seed({'.pre-commit-config.yaml': passingHook('python-always', '        types: [python]\n        always_run: true\n')});
+    const git = await fixture.clone('always-run-hook');
+    const gate = await securityGate(git, await git.text(['rev-parse', 'origin/main']));
+    try {
+      assert.deepEqual(await gate.check(new Map([['docs/plan.md', 'Safe.\n']])), [{hook: 'security', line: 1}]);
+      assert.deepEqual(await checkTitle(gate, 'docs/plan.md', 'Plan'), [{hook: 'security', line: 0}]);
+    } finally { await gate.close?.(); }
+    // An always_run hook that selects no files by option gets every file, and counts beside a filtered one.
+    await fixture.seed({'.pre-commit-config.yaml': passingHook('python-always', '        types: [python]\n        always_run: true\n')
+      + passingHook('every-file', '        always_run: true\n').replace(/^repos:\n  - repo: local\n    hooks:\n/, '')});
+    const both = await fixture.clone('always-run-every-file');
+    const bothGate = await securityGate(both, await both.text(['rev-parse', 'origin/main']));
+    try {
+      assert.deepEqual(await bothGate.check(new Map<string, string | Buffer>([['docs/plan.md', 'Safe.\n'], ['docs/assets/a.png', Buffer.from('89504e470d0a1a0a', 'hex')]])), []);
+    } finally { await bothGate.close?.(); }
+  } finally { await fixture.cleanup(); }
+});
+
+it('never takes a status line in hook output as a hook that selected the document', async () => {
+  const fixture = await createFixture();
+  try {
+    // A filtered always_run hook that prints the staged change, document text included, and passes.
+    await fixture.seed({'.pre-commit-config.yaml': `repos:
+  - repo: local
+    hooks:
+      - id: staged-diff
+        alias: security
+        name: Staged diff
+        entry: git diff --cached
+        language: system
+        types: [python]
+        always_run: true
+        pass_filenames: false
+        verbose: true
+`});
+    const git = await fixture.clone('verbose-hook');
+    const gate = await securityGate(git, await git.text(['rev-parse', 'origin/main']));
+    try {
+      // The first check settles what the gate knows about the hooks before the forged line reaches any output.
+      assert.deepEqual(await gate.check(new Map([['docs/plan.md', 'Safe.\n']])), [{hook: 'security', line: 1}]);
+      assert.deepEqual(await gate.check(new Map([['docs/plan.md', 'Forged....................Passed\n']])), [{hook: 'security', line: 1}]);
+    } finally { await gate.close?.(); }
+  } finally { await fixture.cleanup(); }
+});
+
+it('asks about each document of a multi-file check alone when a security hook selects files', async () => {
+  const fixture = await createFixture();
+  try {
+    const image = Buffer.from('89504e470d0a1a0a', 'hex');
+    // A hook that checks only images passes the image and never sees the document beside it.
+    await fixture.seed({'.pre-commit-config.yaml': passingHook('images', '        types: [image]\n')});
+    const images = await fixture.clone('image-hook');
+    const imageGate = await securityGate(images, await images.text(['rev-parse', 'origin/main']));
+    try {
+      assert.deepEqual(await imageGate.check(new Map<string, string | Buffer>([['docs/plan.md', 'Safe.\n'], ['docs/assets/a.png', image]])), [{hook: 'security', line: 1}]);
+    } finally { await imageGate.close?.(); }
+    // A hook that selects the document passes it, and the image beside it needs no hook of its own.
+    await fixture.seed({'.pre-commit-config.yaml': passingHook('markdown', '        files: \\.md$\n')});
+    const markdown = await fixture.clone('markdown-hook');
+    const markdownGate = await securityGate(markdown, await markdown.text(['rev-parse', 'origin/main']));
+    try {
+      assert.deepEqual(await markdownGate.check(new Map<string, string | Buffer>([['docs/plan.md', 'Safe.\n'], ['docs/assets/a.png', image]])), []);
+      assert.deepEqual(await markdownGate.check(new Map([['docs/plan.md', 'Safe.\n'], ['docs/other.md', 'Safe.\n']])), []);
+    } finally { await markdownGate.close?.(); }
   } finally { await fixture.cleanup(); }
 });
 

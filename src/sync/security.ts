@@ -45,7 +45,7 @@ function runHooks(dir: string, args: string[], env: Record<string, string | unde
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
-    const collect = (chunk: Buffer) => { if (output.length < 2_000_000) output += chunk.toString('utf8'); };
+    const collect = (chunk: Buffer) => { if (output.length < HOOK_OUTPUT_LENGTH) output += chunk.toString('utf8'); };
     child.stdout.on('data', collect);
     child.stderr.on('data', collect);
     const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
@@ -86,6 +86,34 @@ export class SecurityScratchListingError extends Error {
 
 /** A status line of a hook that ran: pre-commit pads the hook's name with dots up to its status. */
 const HOOK_PASSED = /\.Passed$/m;
+/** The stages the gate runs the security hooks at. */
+const STAGES = ['pre-commit', 'pre-push'] as const;
+/** Every status line: the hook's name, the dots that pad it, and its status. */
+const HOOK_STATUS = /^(.*?)\.+(?:\(no files to check\))?(Passed|Failed|Skipped)$/gm;
+/** A path no candidate or tracked file can take, given to pre-commit to learn which hooks run without files. */
+const NO_FILE = '.git/no-file';
+/** The most output of one pre-commit run the gate keeps; a longer one is cut there. */
+const HOOK_OUTPUT_LENGTH = 2_000_000;
+
+interface HookStatus { name: string; status: string }
+
+/** The status lines in `output`, in order. Hook output can hold lines of the same form; callers compare counts. */
+function hookStatuses(output: string): HookStatus[] {
+  return [...output.matchAll(HOOK_STATUS)].map((match) => ({ name: match[1]!, status: match[2]! }));
+}
+
+/**
+ * Whether a passing run of one Markdown file shows a hook that selected it. `probe` is the same stage run on no file
+ * at all, in the tracked tree, which holds no candidate text: a hook skipped there and passed here selected the file,
+ * and so did one the configuration shows gets every file. The run's status lines must be the probe's hooks, one for
+ * one; any other line of that form, such as hook output, leaves the file unanswered.
+ */
+function selectedBy(run: { code: number; output: string }, probe: readonly HookStatus[], everyFile: ReadonlySet<string>): boolean {
+  if (run.code !== 0 || run.output.length >= HOOK_OUTPUT_LENGTH) return false;
+  const statuses = hookStatuses(run.output);
+  if (statuses.length !== probe.length || statuses.some((entry, at) => entry.name !== probe[at]!.name)) return false;
+  return statuses.some((entry, at) => entry.status === 'Passed' && (probe[at]!.status === 'Skipped' || everyFile.has(probe[at]!.name)));
+}
 
 /**
  * The scratch repository does not hold the tracked tree as it is: most often on a file system that ignores case or
@@ -298,6 +326,11 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
   const hooks = securityHooks(config);
   if (hooks.length > 0 && (await runHooks(git.dir, ['--version'], env)).code !== 0) throw new Error(message('sync.needs-pre-commit'));
   const budget = options.scratchBytes ?? SCRATCH_TREE_BYTES;
+  // Per stage, the statuses of a run on no file at all, or null when pre-commit gave no full answer: a hook that runs
+  // there (`always_run`) does not show by its status that it checked a document, unless the configuration shows it
+  // gets every file. Names lose trailing dots in a status line.
+  const probes = new Map<string, HookStatus[] | null>();
+  const everyFile = new Set((config.securityEveryFileNames ?? []).map((name) => name.replace(/\.+$/, '')));
   const listingBytes = options.listingBytes ?? MAPPING_TREE_BYTES;
   let dir: string | undefined;
   let scratch: Git;
@@ -306,6 +339,14 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
   const close = async () => {
     if (dir !== undefined) await rm(dir, { recursive: true, force: true });
     dir = undefined;
+  };
+  /** The findings of a failed run: each security hook it names, at the first line of a candidate it names. */
+  const failures = (output: string, paths: Iterable<string>): SecurityFinding[] => {
+    const failed = hooks.filter((id) => output.includes(`- hook id: ${id}\n`));
+    const escaped = [...paths].map((path) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const located = new RegExp(`(?:${escaped.join('|')}):(\\d+)(?::|\\b)`, 'g');
+    const lines = [...output.matchAll(located)].map((match) => Number(match[1])).filter((line) => Number.isSafeInteger(line) && line > 0);
+    return (failed.length > 0 ? failed : [SECURITY_ALIAS]).map((hook) => ({ hook, line: lines[0] ?? 1 }));
   };
   const gate = {
     configured: hooks.length > 0,
@@ -323,6 +364,15 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
           // The same object format, so the same tree has the same id in both repositories.
           await scratch.run(['init', '--quiet', `--object-format=${await git.text(['rev-parse', '--show-object-format'])}`]);
           ({ tree: baseline, linkedSupport } = await reproduceTree(git, tracked, entries, scratch, dir));
+          if (!config.securityCoversFiles) {
+            // Before any candidate is written, so no output here can hold a candidate's text.
+            for (const stage of STAGES) {
+              const probe = await runHooks(dir, ['run', SECURITY_ALIAS, '--hook-stage', stage, '--files', NO_FILE], env);
+              const statuses = hookStatuses(probe.output);
+              const answered = (probe.code === 0 || probe.code === 1) && probe.output.length < HOOK_OUTPUT_LENGTH && statuses.length > 0;
+              probes.set(stage, answered ? statuses : null);
+            }
+          }
         }
         // Restore only our disposable repository, including hook changes from the previous document.
         await scratch.run(['read-tree', '--reset', '-u', baseline]);
@@ -360,7 +410,12 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
         if (expected.size > 0) await scratch.run(['--literal-pathspecs', 'add', '--force', '--', ...expected.keys()]);
         const findings: SecurityFinding[] = [];
         let ran = false;
-        for (const stage of ['pre-commit', 'pre-push']) {
+        // Unless every security hook runs on every file it is given, each Markdown candidate needs a hook that ran on
+        // it: a hook that selects only some files, or an `always_run` hook that selected none, still reports Passed.
+        const markdown = config.securityCoversFiles ? [] : [...files.keys()].filter(isMarkdownPath);
+        if (batch && markdown.length > 0) return [{ hook: SECURITY_ALIAS, line: 1 }];
+        const covered = new Set<string>();
+        for (const stage of STAGES) {
           if (!await indexMatches(scratch, expected)) return [...findings, { hook: SECURITY_ALIAS, line: 1 }];
           const result = await runHooks(dir, ['run', SECURITY_ALIAS, '--hook-stage', stage, '--files', ...files.keys()], env);
           if (result.code !== 0 && result.output.trim() === `No hook with id \`security\` in stage \`${stage}\``) continue;
@@ -370,15 +425,21 @@ export async function securityGate(git: Git, tracked: Oid, options: SecurityGate
           ran = true;
           if (result.code !== 0) {
             if (batch) return [{ hook: SECURITY_ALIAS, line: 1 }];
-            const failed = hooks.filter((id) => result.output.includes(`- hook id: ${id}\n`));
-            const escaped = [...files.keys()].map((path) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-            const located = new RegExp(`(?:${escaped.join('|')}):(\\d+)(?::|\\b)`, 'g');
-            const matches = [...result.output.matchAll(located)];
-            const lines = matches.map((match) => Number(match[1])).filter((line) => Number.isSafeInteger(line) && line > 0);
-            for (const hook of failed.length > 0 ? failed : [SECURITY_ALIAS]) findings.push({ hook, line: lines[0] ?? 1 });
+            findings.push(...failures(result.output, files.keys()));
+            continue;
+          }
+          const probe = probes.get(stage);
+          if (markdown.length === 0 || probe === undefined || probe === null) continue;
+          for (const path of markdown) {
+            if (covered.has(path)) continue;
+            // One candidate: this stage's status lines are about it. Several: ask about each Markdown file alone.
+            const alone = files.size === 1 ? result : await runHooks(dir, ['run', SECURITY_ALIAS, '--hook-stage', stage, '--files', path], env);
+            if (alone.code !== 0) findings.push(...failures(alone.output, [path]));
+            else if (selectedBy(alone, probe, everyFile)) covered.add(path);
           }
         }
-        if (!ran) findings.push({ hook: SECURITY_ALIAS, line: 1 });
+        if (files.size > 1 && markdown.length > 0 && !await indexMatches(scratch, expected)) return [...findings, { hook: SECURITY_ALIAS, line: 1 }];
+        if (!ran || findings.length === 0 && markdown.some((path) => !covered.has(path))) findings.push({ hook: SECURITY_ALIAS, line: 1 });
         // Capture only Linear's text. A security hook that rewrites it is a rejection.
         for (const [path, content] of files) {
           const after = await readFile(join(dir, path)).catch(() => null);

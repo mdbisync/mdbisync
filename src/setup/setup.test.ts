@@ -100,6 +100,41 @@ repos:
     }
   });
 
+  it('knows a security configuration covers every file only when no security hook selects files or runs without them', () => {
+    const config = (repo: string, hook: string) => readHookConfig(`repos:\n  - ${repo}\n    hooks:\n      - ${hook}\n`);
+    const local = 'repo: local';
+    assert.equal(config(local, '{ id: keys, alias: security, language: pygrep, entry: KEY }').securityCoversFiles, true);
+    assert.equal(config(local, '{ id: gitleaks, alias: security, language: docker_image, entry: scan }').securityCoversFiles, true);
+    assert.equal(config('repo: https://github.com/pre-commit/pre-commit-hooks\n    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c', '{ id: detect-private-key, alias: security }').securityCoversFiles, true);
+    for (const options of [', files: ^docs/', ', exclude: ^notes/', ', types: [markdown]', ', types_or: [markdown]', ', exclude_types: [json]']) {
+      assert.equal(config(local, `{ id: keys, alias: security, language: pygrep, entry: KEY${options} }`).securityCoversFiles, false, options);
+    }
+    // Without an option that selects files, an always_run hook gets every file as well.
+    const always = config(local, '{ id: scan, name: Scan, alias: security, language: system, entry: scan, always_run: true }');
+    assert.equal(always.securityCoversFiles, true);
+    assert.deepEqual(always.securityEveryFileNames, ['Scan']);
+    assert.deepEqual(config(local, '{ id: scan, name: Scan, alias: security, language: system, entry: scan, always_run: true, types: [python] }').securityEveryFileNames, []);
+    // A top-level `files` or `exclude` narrows every hook.
+    for (const top of ['exclude: \\.md$', 'files: ^src/']) {
+      const narrowed = readHookConfig(`${top}\nrepos:\n  - repo: local\n    hooks:\n      - { id: scan, name: Scan, alias: security, language: pygrep, entry: KEY, always_run: true }\n`);
+      assert.equal(narrowed.invalid, undefined, top);
+      assert.equal(narrowed.securityCoversFiles, false, top);
+      assert.equal(narrowed.securityBatchable, false, top);
+      assert.equal(narrowed.securityEveryFileNames, undefined, top);
+    }
+    // Hooks that only share a name, or a remote security hook whose name its manifest gives, say nothing by name.
+    const twoScans = readHookConfig('repos:\n  - repo: local\n    hooks:\n      - { id: a, name: Scan, alias: security, language: system, entry: a, always_run: true }\n      - { id: b, name: Scan, alias: security, language: system, entry: b, types: [python] }\n');
+    assert.equal(twoScans.securityEveryFileNames, undefined);
+    const withRemote = readHookConfig('repos:\n  - repo: local\n    hooks:\n      - { id: a, name: Scan, alias: security, language: system, entry: a, always_run: true }\n  - repo: https://github.com/gitleaks/gitleaks\n    rev: v8.0.0\n    hooks:\n      - { id: gitleaks, alias: security }\n');
+    assert.equal(withRemote.securityEveryFileNames, undefined);
+    // This project's own format hooks define no alias; another remote hook without one might be selected.
+    const own = (repo: string) => readHookConfig(`repos:\n  - repo: ${repo}\n    rev: v1.0.0\n    hooks:\n      - id: linear-format\n  - repo: local\n    hooks:\n      - { id: keys, name: Keys, alias: security, language: pygrep, entry: KEY }\n`).securityCoversFiles;
+    assert.equal(own('https://github.com/mdbisync/mdbisync'), true);
+    assert.equal(own('https://github.com/example/hooks'), false);
+    // A remote hook's manifest may select files.
+    assert.equal(config('repo: https://github.com/gitleaks/gitleaks\n    rev: v8.0.0', '{ id: gitleaks, alias: security }').securityCoversFiles, false);
+  });
+
   it('warns about a Gitleaks security hook that honours inline gitleaks:allow comments', () => {
     const config = (hook: string) => readHookConfig(`repos:\n  - repo: local\n    hooks:\n      - ${hook}\n`);
     const image = 'ghcr.io/gitleaks/gitleaks:v8.30.1';

@@ -307,7 +307,12 @@ removed. Which hooks those are is your choice:
   give it `alias: security`, with `stages: [pre-commit, pre-push]`. At
   least one such hook must select every Markdown file the sync writes, by
   its `files`, `exclude` and `types`: a document that every security hook
-  skips is rejected (hook `security`, line 1). A hook
+  skips is rejected (hook `security`, line 1). An `always_run` hook runs
+  whether or not it selected the document, so it counts only when it is a
+  local hook without `files`, `exclude`, `types`, `types_or` or
+  `exclude_types`, the file has no top-level `files` or `exclude` and no
+  YAML merge keys, and every security hook is local with a name of its own.
+  A hook
   that needs a key gets it from a secret you add to the `mdbisync`
   environment. In both
   `mdbisync.yml` and `mdbisync-initial-sync.yml`, under the `env:` of the
