@@ -69,6 +69,23 @@ describe('sync: pull request capture', () => {
     assert.equal((await h.fixture.remote.run(['cat-file', '-e', `refs/heads/main:${path}`], { okCodes: [0, 128] })).code, 128);
   });
 
+  it('gives two Linear parents with one title their own folders, and renames neither in Linear', async () => {
+    for (const [id, title] of [['parent-lower', 'guides'], ['parent-upper', 'Guides']] as const) {
+      h.world.linear.documents.push({ id, title, projectId: 'project-api', content: `# ${title}\n`, createdAt: '2026-01-02T00:00:00Z' });
+      h.world.linear.documents.push({ id: `${id}-page`, title: `Page of ${id}`, projectId: 'project-api', parentDocumentId: id, content: 'From Linear.\n', createdAt: '2026-01-02T00:00:00Z' });
+    }
+    const quiet = await h.settle();
+    assert.equal(h.world.github.pullRequests.every((pr) => pr.merged), true);
+    const title = (id: string) => h.world.linear.documents.find((document) => document.id === id)?.title;
+    assert.deepEqual([title('parent-lower'), title('parent-upper')], ['guides', 'Guides']);
+    const pages = Object.entries(await h.ids()).filter(([, entry]) => entry.id.endsWith('-page')).map(([path]) => path.split('/').slice(0, -1).join('/'));
+    assert.equal(pages.length, 2);
+    assert.equal(new Set(pages.map((folder) => folder.toLowerCase())).size, 2, pages.join(', '));
+    // Settled: a further run writes nothing, to Linear or GitHub.
+    assert.deepEqual(quiet.writes, []);
+    assert.deepEqual((await sync()).writes, []);
+  });
+
   it('L2-20: a Linear edit reaches the tracked branch through the sync pull request, merged with a merge commit, front matter kept', async () => {
     await editInLinear('eng/notes/plan.md', `# Plan\n\nSteps one, two and three. ${CANARY}\n`);
 
