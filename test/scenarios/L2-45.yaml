@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "id": "L2-45",
+  "slice": "mini",
+  "mode": "local",
+  "setup": {
+    "state": "converged",
+    "fixtures": [
+      "mini"
+    ],
+    "teamZoneLock": true
+  },
+  "steps": [
+    {
+      "kind": "git",
+      "action": "add",
+      "args": {
+        "target": "project-document",
+        "path": "project/plans/q3/notes.md"
+      }
+    },
+    {
+      "kind": "git",
+      "action": "add",
+      "args": {
+        "path": "team/plans/q3/notes.md"
+      }
+    },
+    {
+      "kind": "run",
+      "action": "settle",
+      "args": {}
+    }
+  ],
+  "checks": {
+    "invariants": {
+      "I1": {
+        "required": true
+      },
+      "I2": {
+        "required": true
+      },
+      "I3": {
+        "required": true
+      },
+      "I4": {
+        "required": true
+      },
+      "I5": {
+        "required": true
+      },
+      "I6": {
+        "required": true
+      },
+      "I7": {
+        "required": true
+      },
+      "I8": {
+        "required": true
+      },
+      "I9": {
+        "required": true
+      }
+    },
+    "assertions": [
+      {
+        "subject": "nesting.problems",
+        "operator": "equal",
+        "expected": []
+      },
+      {
+        "subject": "nesting.lostIds",
+        "operator": "equal",
+        "expected": []
+      },
+      {
+        "subject": "nesting.readmesAdded",
+        "operator": "equal",
+        "expected": []
+      }
+    ]
+  }
+}

@@ -60,6 +60,8 @@ import { isDocumentWrite, QUIET_SUBJECT, UNTOUCHED_SUBJECT } from './quiet.ts';
 import { commentsWithState, isImageNotice, noticeImageLabels, type ImageRepairSource, type ImageRepairProposal } from './image-gate.ts';
 import { lintRecorded } from '../../../src/format/lint.ts';
 import { EnvBlockedError, NotImplementedError, ProductError } from './results.ts';
+import { chainOf, expectedPageOf, isFolderHeading, lostIds, nestingProblems, readmesAdded, readTree, UPGRADE_VIEW, type Page } from './nesting.ts';
+import { asFolderText } from '../../../src/mapping/nesting.ts';
 import { zoneConcurrent } from './concurrency.ts';
 import { documentPaths, live, MOVE_SOURCE_FOLDER, projectFolderOf, projectFolders } from './step-helpers.ts';
 import { UNSAFE_TITLES, type LinkPairFixture } from './fixtures.ts';
@@ -999,7 +1001,99 @@ function normalizedObservation(name: string, normalize: (raw: unknown, env: Env)
   return async (env) => normalize(observed(env.ctx, name), env);
 }
 
+/** The page tree of a view, read once per view (`readTree`). */
+const trees = new WeakMap<View, Promise<Map<string, Page>>>();
+function treeOf(env: Env, view: View): Promise<Map<string, Page>> {
+  let tree = trees.get(view);
+  if (tree === undefined) {
+    tree = readTree(env.ctx, view.ids);
+    trees.set(view, tree);
+  }
+  return tree;
+}
+
+/** The target document's page in this view's tree. */
+async function targetPage(env: Env): Promise<{ path: string; page: Page | undefined; tree: Map<string, Page> }> {
+  const view = await env.view();
+  const { path, id } = targetIn(env, view);
+  const tree = await treeOf(env, view);
+  return { path, page: id === undefined ? undefined : tree.get(id), tree };
+}
+
+/** Folders as nested pages (`nesting.ts`): the journeys of nested create, moves, depth and migration. */
+const NESTING_SUBJECTS: Record<string, Compute> = {
+  // Only files with a document: the product places what it synchronizes, not a held-back file.
+  'nesting.problems': async (env) => {
+    const view = await env.view();
+    return nestingProblems(new Set([...view.files.keys()].filter((path) => view.ids.has(path))), view.ids, await treeOf(env, view), view.folders, expectedPageOf, isFolderHeading);
+  },
+  'nesting.lostIds': async (env) => {
+    const view = await env.view();
+    const before = observed(env.ctx, BEFORE_VIEW) as View;
+    return lostIds(before.ids, view.ids, await treeOf(env, view));
+  },
+  'nesting.readmesAdded': async (env) => {
+    const view = await env.view();
+    const before = observed(env.ctx, BEFORE_VIEW) as View;
+    const moved = env.ctx.observations.get('git.moved') as { to: string } | undefined;
+    const written = new Set([...env.ctx.edits.filter((edit) => edit.side === 'git').map((edit) => edit.path), ...(moved === undefined ? [] : [moved.to])]);
+    return readmesAdded(new Set(before.files.keys()), new Set(view.files.keys()), written).map((path) => symbolicPath(env.ctx, path));
+  },
+  // The target `x.md` became the folder text `x/README.md` (its page got a page of its own), named as the product
+  // names a folder (`asFolderText`).
+  'nesting.targetFolded': async (env) => {
+    const origin = observed(env.ctx, 'target.path') as string;
+    const view = await env.view();
+    const { path } = targetIn(env, view);
+    const zone = owningFolder(origin, view.folders)?.folder ?? '';
+    const prefix = zone === '' ? '' : `${zone}/`;
+    return path === `${prefix}${asFolderText(origin.slice(prefix.length))}`;
+  },
+  // The folder of the file of the page `linear.create-page` made, below its zone ('' at the top); null unmapped.
+  'nesting.createdFolder': async (env) => {
+    const view = await env.view();
+    const created = observed(env.ctx, 'linear.created') as string;
+    const path = [...view.ids].find(([, entry]) => entry.id === created)?.[0];
+    if (path === undefined) return null;
+    const zone = owningFolder(path, view.folders)?.folder ?? '';
+    const below = zone === '' ? path : path.slice(zone.length + 1);
+    return below.includes('/') ? below.slice(0, below.lastIndexOf('/')) : '';
+  },
+  // The created page is still under the page it was made under, in Linear and in git: its file sits in the folder
+  // whose README is that page's file.
+  'nesting.createdUnderTarget': async (env) => {
+    const view = await env.view();
+    const created = observed(env.ctx, 'linear.created') as string;
+    const under = observed(env.ctx, 'linear.createdUnder') as string;
+    const pathOf = (id: string) => [...view.ids].find(([, entry]) => entry.id === id)?.[0];
+    const [file, parentFile] = [pathOf(created), pathOf(under)];
+    const page = (await treeOf(env, view)).get(created);
+    return file !== undefined && parentFile !== undefined && parentFile.endsWith('/README.md') && page?.parentId === under
+      && file.slice(0, file.lastIndexOf('/')) === parentFile.slice(0, parentFile.lastIndexOf('/'));
+  },
+  // Documents the upgrade lost, and files whose text the upgrade changed: the migration only moves.
+  'nesting.changedSinceUpgrade': async (env) => {
+    const at = observed(env.ctx, UPGRADE_VIEW) as View;
+    const view = await env.view();
+    const now = new Map([...view.ids].map(([path, entry]) => [entry.id, path]));
+    const problems: string[] = [];
+    for (const [path, entry] of at.ids) {
+      const moved = now.get(entry.id);
+      if (moved === undefined) problems.push(`${symbolicPath(env.ctx, path)}: its document is no longer mapped`);
+      else if (view.files.get(moved) !== at.files.get(path)) problems.push(`${symbolicPath(env.ctx, path)}: its text changed`);
+    }
+    return problems.sort();
+  },
+  // Levels from the top of its container to the target's page, the page itself included.
+  'nesting.targetDepth': async (env) => {
+    const { page, tree } = await targetPage(env);
+    if (page === undefined) throw new ProductError('the target has no page in Linear');
+    return chainOf(tree, page).length + 1;
+  },
+};
+
 export const SUBJECTS: Record<string, Compute> = {
+  ...NESTING_SUBJECTS,
   // --- documents in Linear --------------------------------------------------------------
   // Three names the specs use for the same thing: the document's text in Linear, image links mapped.
   'documents.body': linearBody,
@@ -2631,7 +2725,7 @@ function setupFailureValue(ctx: RunContext, subject: string): string {
  * Subjects that also name one run, `runs.<n|last>.<subject>`: computed on the
  * world the harness snapshotted right after that run (`harness.runView.<n>`).
  */
-export const RUN_VIEW_SUBJECT = /^runs\.(\d+|last)\.(documents\.content|documents\.body|linear\.body|golden\.linearForm|documents\.brokenImageUrls|documents\.imageUploaded|suspended\.(?:count|contentsCurrent|markedCount|trackedUnchanged|commentCount|commentsDetailed|commentsTimedOut|commentsResolved|commentsRefused|marksRestored|comments)|normal\.(?:open|merged|closedEmpty)|tracked\.addedFileExists)$/;
+export const RUN_VIEW_SUBJECT = /^runs\.(\d+|last)\.(documents\.content|documents\.body|linear\.body|golden\.linearForm|documents\.brokenImageUrls|documents\.imageUploaded|suspended\.(?:count|contentsCurrent|markedCount|trackedUnchanged|commentCount|commentsDetailed|commentsTimedOut|commentsResolved|commentsRefused|marksRestored|comments)|normal\.(?:open|merged|closedEmpty)|tracked\.addedFileExists|nesting\.(?:createdFolder|readmesAdded))$/;
 
 /**
  * The runs whose world the scenario asserts on (`runs.<n|last>.` document subjects, and the target outcome

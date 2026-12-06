@@ -84,6 +84,8 @@ export interface RunContext {
     pausedAt?: Checkpoint;
     /** Extra environment for the engine set by faults (test hooks only). */
     env: Record<string, string>;
+    /** The released engine a `title-paths` setup runs until `run.upgrade` (`nesting.ts`). */
+    release?: string;
     /** The LFS proxy a fault put between the engine's clone and the LFS server; closed with the run. */
     lfsProxy?: LfsFaultProxy;
     /** Credentials override set by a credentials fault. */

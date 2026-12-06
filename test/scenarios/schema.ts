@@ -30,7 +30,7 @@ export const operationArguments: Record<string, readonly string[]> = {
   "fault.stale-lease": ["ref"],
   "fault.upload-error": [],
   "fault.write-error": ["variants"],
-  "git.add": ["bypassHook", "fixture", "path"],
+  "git.add": ["bypassHook", "fixture", "path", "target"],
   "git.add-footnote": ["bypassHook"],
   "git.annotation": ["project"],
   "git.ci-fix": ["fixes", "target"],
@@ -49,7 +49,7 @@ export const operationArguments: Record<string, readonly string[]> = {
   "git.image-add": ["documents", "storage"],
   "git.image-change": ["samePath"],
   "git.init-files": [],
-  "git.move": ["destination"],
+  "git.move": ["destination", "target"],
   "git.move-folder": ["documents"],
   "git.move-rewrite": ["rewriteFraction"],
   "git.open-pr": ["fixture", "workflows"],
@@ -72,7 +72,9 @@ export const operationArguments: Record<string, readonly string[]> = {
   "linear.image-add": ["actor", "target", "fixture"],
   "linear.image-path": ["actor", "target"],
   "linear.inspect-image-repair": ["actor"],
+  "linear.edit-parent": ["actor", "target"],
   "linear.metadata": ["actor", "variants"],
+  "linear.move-page": ["actor", "parent", "target"],
   "linear.move-project": ["actor", "project"],
   "linear.out-of-scope": ["actor", "variants"],
   "linear.remove-image": ["actor"],
@@ -102,6 +104,7 @@ export const operationArguments: Record<string, readonly string[]> = {
   "run.soak": ["actors", "drainSyncs", "durationSeconds", "invariantIntervalSeconds", "randomSeed", "scheduleSeconds", "serverErrorTicks", "serverErrorTotal"],
   "run.sync": ["mergeGraceSeconds", "wait", "checkDeadlineMinutes"],
   "run.token-lifecycle": ["outcomes"],
+  "run.upgrade": [],
   "run.workflow": ["command", "confirm", "direction", "event"],
   "run.workflow-parallel": ["events", "replacePending"],
   "ui.assert-dom": ["actor"],
@@ -144,7 +147,7 @@ function list(value: unknown): asserts value is unknown[] {
   assert.ok(Array.isArray(value) && value.length > 0, 'expected nonempty array');
 }
 
-const stringArguments = new Set('actor checkpoint command construct destination direction event fixture group imageUrl input missing name lane operation path project ref scope service source storage target title'.split(' '));
+const stringArguments = new Set('actor checkpoint command construct destination direction event fixture group imageUrl input missing name lane operation parent path project ref scope service source storage target title'.split(' '));
 const booleanArguments = new Set('reset flaky document allFiles bypassHook compareGolden concurrencyGroup confirm coverAllConstructs includeEndpointLimits linearFormat mergeCommits replacePending samePath scheduled valid wait workflows'.split(' '));
 const numericArguments = new Set('minutes checkDeadlineMinutes characters cleanEdits conflictingDocuments count documents drainSyncs durationSeconds gitPushesPerMinute invariantIntervalSeconds linearEditsPerMinute mergeGraceSeconds passes randomSeed remaining requestNumber requireIdleSeconds retryAfterSeconds rewriteFraction sampleCount scheduleSeconds serverErrorTicks serverErrorTotal stopAfterDocuments teams timeoutSeconds times typingSeconds'.split(' '));
 const arrayArguments = new Set('actors constructs events fixes measure names orderings outcomes sources variants'.split(' '));
@@ -154,6 +157,8 @@ const requiredArguments: Record<string, string[]> = {
     'run.workflow': ['event'],
     'git.move': ['destination'],
     'linear.rename': ['title'],
+    'linear.move-page': ['parent'],
+    'linear.edit-parent': ['target'],
     'fault.pause': ['checkpoint'],
     'kill.engine': ['checkpoint'],
     'ui.verify-editor': ['requireIdleSeconds'],

@@ -40,6 +40,11 @@ export function targetPath(ctx: RunContext, target?: unknown, offset = 0): strin
     if (inProjects.length === 0) throw new EnvBlockedError('the slice has no synchronized document in a project');
     return pick(inProjects, offset);
   }
+  if (target === 'team-document') {
+    const inZones = paths.filter((path) => projectFolderOf(ctx, path) === undefined);
+    if (inZones.length === 0) throw new EnvBlockedError('the slice has no synchronized team document');
+    return pick(inZones, offset);
+  }
   if (typeof target === 'string') {
     if (target === 'other-document') return pick(paths, offset + 1);
     if (target.endsWith('-document') && ordinalOf(target) !== null) return pick(paths, (ordinalOf(target) as number) + offset);
@@ -126,15 +131,22 @@ export async function createHelperProject(ctx: RunContext, purpose: HelperPurpos
 /**
  * Where a move goes. Specs name destinations by role: `project/<rest>` and
  * `same-project/<rest>` stay in the source's project folder;
- * `other-team/other-project/<rest>` goes to a project folder of another team.
+ * `other-team/other-project/<rest>` goes to a project folder of another team;
+ * `team/<rest>` goes below the run's folder in its first team zone.
  */
 export function resolveDestination(ctx: RunContext, source: string, destination: string): string {
   const folders = projectFolders(ctx).map((entry) => entry.folder).sort();
   const own = folders.filter((folder) => source.startsWith(`${folder}/`)).sort((a, b) => b.length - a.length)[0];
   const top = (path: string) => path.split('/')[0];
-  const match = /^(project|same-project|other-team\/other-project)\/(.+)$/.exec(destination);
+  const match = /^(project|same-project|other-team\/other-project|team)\/(.+)$/.exec(destination);
   if (match === null) return destination;
   const rest = match[2] as string;
+  if (match[1] === 'team') {
+    // The run's folder in its first team zone: team documents of the run live below it.
+    const zone = [...live(ctx).tree.teamZones.values()][0];
+    if (zone === undefined) throw new EnvBlockedError('the slice has no team zone');
+    return `${zone}/${rest}`;
+  }
   if (match[1] === 'other-team/other-project') {
     const other = folders.find((folder) => top(folder) !== top(source));
     if (other === undefined) throw new EnvBlockedError('the slice has no project of another team to move to');

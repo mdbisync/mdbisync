@@ -25,6 +25,7 @@ import { recordPendingHead } from './check-fault.ts';
 import { EnvBlockedError, ProductError } from './results.ts';
 import { commitAsPerson, commitStateAsPerson, documentId, documentPaths, projectFolders, targetPath } from './step-helpers.ts';
 import type { Step } from './spec.ts';
+import { TITLE_PATHS_FIXTURE } from './nesting.ts';
 
 // --- small binary helpers ---------------------------------------------------------
 
@@ -189,6 +190,8 @@ export const SETUP_FIXTURES: Record<string, SetupFixture> = {
     },
   },
   ...Object.fromEntries([...DOCUMENT_FIXTURES].map((name) => [name, { beforeSync: addReviewDocument }])),
+  // A repository the last title-path release synced, for the migration to nested pages (`run.upgrade`).
+  'title-paths': { beforeSync: (ctx) => TITLE_PATHS_FIXTURE.beforeSync(ctx) },
   // Same-run merge scenarios. A starting tree has no pull request check
   // workflow unless the scenario has a `fault.checks` step or one of these
   // fixtures (CHECK_WORKFLOW_FIXTURES): `check-workflow` publishes it (the

@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "id": "L2-49",
+  "slice": "mini",
+  "mode": "local",
+  "setup": {
+    "state": "converged",
+    "fixtures": [
+      "mini"
+    ],
+    "teamZoneLock": true
+  },
+  "steps": [
+    {
+      "kind": "linear",
+      "action": "create-page",
+      "args": {
+        "actor": "editor-a",
+        "target": "project-document"
+      }
+    },
+    {
+      "kind": "run",
+      "action": "settle",
+      "args": {}
+    },
+    {
+      "kind": "linear",
+      "action": "move-page",
+      "args": {
+        "actor": "editor-a",
+        "target": "created",
+        "parent": "team-document"
+      }
+    },
+    {
+      "kind": "run",
+      "action": "settle",
+      "args": {}
+    }
+  ],
+  "checks": {
+    "invariants": {
+      "I1": {
+        "required": true
+      },
+      "I2": {
+        "required": true
+      },
+      "I3": {
+        "required": true
+      },
+      "I4": {
+        "required": true
+      },
+      "I5": {
+        "required": true
+      },
+      "I6": {
+        "required": true
+      },
+      "I7": {
+        "required": true
+      },
+      "I8": {
+        "required": true
+      },
+      "I9": {
+        "required": true
+      }
+    },
+    "assertions": [
+      {
+        "subject": "nesting.problems",
+        "operator": "equal",
+        "expected": []
+      },
+      {
+        "subject": "nesting.lostIds",
+        "operator": "equal",
+        "expected": []
+      },
+      {
+        "subject": "writes.linearTrashRequests",
+        "operator": "equal",
+        "expected": 0
+      }
+    ]
+  }
+}

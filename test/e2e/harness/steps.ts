@@ -17,7 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { delayDistribution, observedTokens } from './soak-report.ts';
 import { pathVersions, missingEdits, presenceOf, tokenVerdicts, writeSoakFailure, SoakLedger, type SoakFailureReport, type SoakPresence } from './soak-evidence.ts';
 import { cleanupKilledTokens } from './token-cleanup.ts';
-import { recordRunView, tokenActive, watchesRunViews } from './subjects.ts';
+import { recordRunView, takeView, tokenActive, watchesRunViews } from './subjects.ts';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,6 +62,8 @@ import { field, mutationsBetween, quietFailures, snapshotWorld, untouchedFailure
 import {
   commitAsPerson, createHelperProject, documentId, documentPaths, editorEdit, editorOf, folderTeam, live, MOVE_SOURCE_FOLDER, projectFolders, pull, readRunIds, readWorking, resolveDestination, setTarget, sibling, targetPath,
 } from './step-helpers.ts';
+import { ENGINE_ENV, UPGRADE_VIEW, pageOf, rememberPage, upgradeEngine } from './nesting.ts';
+import { isGeneratedHeading } from '../../../src/mapping/nesting.ts';
 import type { SandboxRest, WorkflowJob, WorkflowRun } from './github.ts';
 import { blockerEvidence, environmentBlocker, firstFailedStep, hadReplaceableRun, jobsEvidence, jobSpans, maxOverlap, runLogs, runResult, retainWorkflowOutput, safeWorkflowValue, stopScheduledRun, waitForRegistration, waitForRequestTaken, waitForRun, waitForScheduledRun, workflowEvidence } from './workflows.ts';
 import { outputCount, outputFile, outputText } from '../../../src/run/output.ts';
@@ -156,7 +158,7 @@ async function engineCall(ctx: RunContext, command: CommandName, args: Record<st
     ...(typeof args.checkDeadlineMinutes === 'number' ? { checkDeadlineMinutes: args.checkDeadlineMinutes } : {}),
     cwd: await ctx.engineClone(),
     repository: world.repository,
-    extraEnv: { ...ctx.engine.env },
+    extraEnv: { ...ctx.engine.env, ...(ctx.engine.release === undefined ? {} : { [ENGINE_ENV]: ctx.engine.release }) },
     hooksDir: ctx.checkpoints.dir,
     ...(ctx.engine.badCredential === undefined ? {} : { credentialFault: ctx.engine.badCredential }),
     reportFile: join(dir, 'report.json'),
@@ -919,6 +921,11 @@ const RUN: Record<string, Executor> = {
   },
   'run.settle': (ctx, args) => settle(ctx, args),
   'run.capture': (ctx) => runCommand(ctx, 'sync', {}),
+  'run.upgrade': async (ctx) => {
+    // Both sides as the old release left them: the migration must keep every document and its text.
+    ctx.observations.set(UPGRADE_VIEW, await takeView(ctx, false));
+    upgradeEngine(ctx);
+  },
   'run.lint': (ctx, args) => runCommand(ctx, 'lint', args),
   'run.fix': (ctx, args) => runCommand(ctx, 'fix', args),
   'run.resume-until-complete': async (ctx, args) => {
@@ -1552,7 +1559,7 @@ const GIT: Record<string, Executor> = {
       spawnSync('git', ['add', '--all'], { cwd: scratch });
       return;
     }
-    const path = typeof args.path === 'string' ? resolveDestination(ctx, targetPath(ctx), args.path) : sibling(targetPath(ctx), `notes-${token}.md`);
+    const path = typeof args.path === 'string' ? resolveDestination(ctx, targetPath(ctx, args.target), args.path) : sibling(targetPath(ctx, args.target), `notes-${token}.md`);
     // `plus-line`: a lone + below an item's first line, which the Linear-format hook writes with a no-break space after it.
     const text = args.fixture === 'plus-line' ? `# Notes\n\n- Water the beds\n  +\n- ${noteSentence(token)}\n` : `# Notes\n\n${noteSentence(token)}\n`;
     await commitAsPerson(ctx, new Map([[path, text]]), 'Add notes', args.bypassHook === true);
@@ -2068,7 +2075,48 @@ const LINEAR: Record<string, Executor> = {
       { input: { id: randomUUID(), parentDocumentId, title, content: noteSentence(token) } },
     );
     ctx.observations.set('linear.created', documentCreate.document.id);
+    ctx.observations.set('linear.createdUnder', parentDocumentId);
     ctx.edits.push({ side: 'linear', path: title, token });
+    // The parent's file moves into a folder once it has a page: later steps find it by id.
+    rememberPage(ctx, String(args.target ?? 'document'), parentDocumentId);
+  },
+  // A person moves a page under another page (`parent`: a selector, or `none` for the top level of its container).
+  'linear.move-page': async (ctx, args) => {
+    const editor = live(ctx).editors[editorOf(args)];
+    const id = await pageOf(ctx, String(args.target ?? 'document'));
+    if (id === null) throw new Error('linear.move-page needs a page to move');
+    const parentDocumentId = await pageOf(ctx, String(args.parent));
+    if (parentDocumentId === id) throw new Error('linear.move-page cannot move a page under itself');
+    if (parentDocumentId === null) {
+      // A team-zone page at the top of the zone is below no page of the run, so cleanup would not find it.
+      const { document } = await editor.request<{ document: { project: { id: string } | null } }>('PagePlace', 'query',
+        'query PagePlace($id: String!) { document(id: $id) { project { id } } }', { id });
+      if (document.project === null) throw new Error('linear.move-page moves only a project page to the top level');
+    }
+    // parentDocumentId alone: a parent in another container takes the page and its subtree there; null keeps the container.
+    await editor.request('MovePage', 'mutation', 'mutation MovePage($id: String!, $input: DocumentUpdateInput!) { documentUpdate(id: $id, input: $input) { success } }',
+      { id, input: { parentDocumentId } });
+    if (!ctx.observations.has('target.id')) ctx.observations.set('target.id', id);
+    ctx.observations.set('linear.moved', { id, parentDocumentId });
+  },
+  // A person writes text into a folder's page (`target`: the folder, as `git.add` paths name it), which has none in git.
+  'linear.edit-parent': async (ctx, args) => {
+    const editor = live(ctx).editors[editorOf(args)];
+    const folder = resolveDestination(ctx, targetPath(ctx, 'project-document'), String(args.target));
+    const ids = await readRunIds(ctx);
+    const below = [...(ids ?? new Map())].filter(([path]) => path.startsWith(`${folder}/`) && !path.slice(folder.length + 1).includes('/'));
+    if (below.length === 0) throw new ProductError(`no synchronized file directly in ${folder}`);
+    const { document: child } = await editor.request<{ document: { parentDocument: { id: string } | null } }>('FolderPage', 'query',
+      'query FolderPage($id: String!) { document(id: $id) { parentDocument { id } } }', { id: below[0]![1].id });
+    const id = child.parentDocument?.id;
+    if (id === undefined) throw new ProductError(`the files in ${folder} have no parent page`);
+    const [page] = await editor.getDocuments([id], { withContent: true });
+    if (page === undefined) throw new ProductError(`the page of ${folder} is not readable`);
+    if (!isGeneratedHeading(page.title, page.content ?? '')) throw new ProductError(`the page of ${folder} holds more than its generated heading before the edit`);
+    const token = nextToken(ctx);
+    await editor.updateDocument(id, { content: `${(page.content ?? '').trimEnd()}\n\n${noteSentence(token)}\n` });
+    ctx.edits.push({ side: 'linear', path: `${folder}/README.md`, token });
+    ctx.observations.set('linear.editedFolder', folder);
   },
   'linear.create': async (ctx, args) => {
     const world = live(ctx);

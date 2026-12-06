@@ -135,7 +135,8 @@ export function postEntry(env: NodeJS.ProcessEnv = process.env): string {
 export function startEngine(call: EngineCall, env: NodeJS.ProcessEnv = process.env): RunningEngine {
   call.signal?.throwIfAborted();
   const started = Date.now();
-  const child = spawn(process.execPath, [engineEntry(env), call.command], {
+  // A run's own engine (the `title-paths` fixture's release) comes in the call's extra environment.
+  const child = spawn(process.execPath, [engineEntry({ ...env, ...call.extraEnv }), call.command], {
     cwd: call.cwd,
     env: engineEnv(call, env),
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -1,6 +1,14 @@
 {
   "about": "Scenarios whose feature has not landed. A task that makes one pass removes its id here.",
   "scenarios": [
+    "L2-45",
+    "L2-46",
+    "L2-47",
+    "L2-48",
+    "L2-49",
+    "L2-50",
+    "L2-51",
+    "L2-52",
     "L5-02",
     "L5-03",
     "L5-05"

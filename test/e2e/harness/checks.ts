@@ -371,6 +371,9 @@ export function reportedHoldChanges(reports: ReadonlyArray<Record<string, unknow
  * `same-as` compares with the subject its `expected` names. A failed
  * comparison of two path maps names the differing paths.
  */
+/** Subjects whose value is a list of problems, each a sentence (`nesting.ts`). */
+const NESTING_PROBLEMS = /^nesting\.(problems|changedSinceUpgrade)$/;
+
 export async function evaluateAssertion(ctx: RunContext, assertion: Assertion): Promise<{ holds: true } | { holds: false; reason: string }> {
   const actual = await resolveSubject(ctx, assertion.subject);
   if (!actual.known) throw new HarnessGapError(`assertion subject ${assertion.subject}`);
@@ -393,6 +396,11 @@ export async function evaluateAssertion(ctx: RunContext, assertion: Assertion): 
     const missing = ctx.observations.has('conflict.paths') ? [...marks].filter(([, marked]) => !marked).map(([path]) => path) : [];
     const describe = (paths: string[]) => `${JSON.stringify(paths.slice(0, 5))}${paths.length > 5 ? ` and ${paths.length - 5} more` : ''}`;
     return { holds: false, reason: `${assertion.operator} did not hold: expected ${JSON.stringify(expected)}, actual ${actual.value}; marked paths ${describe(marked)}${missing.length === 0 ? '' : `; missing marks ${describe(missing)}`}` };
+  }
+  // The nesting journeys' problem lists name each problem: the first ones say why a journey is red.
+  if (NESTING_PROBLEMS.test(assertion.subject) && Array.isArray(actualValue) && actualValue.length > 0) {
+    const shown = actualValue.slice(0, 5).map(String);
+    return { holds: false, reason: `${assertion.operator} did not hold: ${shown.join('; ')}${actualValue.length > 5 ? `; and ${actualValue.length - 5} more` : ''}` };
   }
   const paths = assertion.subject === 'summary.collisionPaths' && ['same-as', 'equal'].includes(assertion.operator)
     ? differingCollisionPaths(actual.value, expected)

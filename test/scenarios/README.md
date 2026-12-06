@@ -74,6 +74,46 @@ selection of `mini`. Without one, a step acts on the scenario's fixture
 document, else the first document, which can sit at team level when only some
 teams are selected.
 
+### Folders as nested pages
+
+The nesting journeys (L2-45 to L2-52) check folders as nested pages: a folder is a parent page, five levels at
+most; a folder without a text has a generated heading; a page created under a file moves that file to
+`x/README.md`; a title-path repository migrates.
+
+- `team-document` selects the first synchronized document outside every project folder.
+- A move or add destination `team/<rest>` puts the file below the run's folder in its first team zone.
+- `linear.create-page` records the new page's id and the id of its `target` page, its parent, under that
+  selector. A later step still finds that page after its file moves.
+- `linear.move-page` sets only the page's parent document. `target` and `parent` each take `created` (the
+  page made by `linear.create-page`), `none` (the top level, for `parent`) or a document selector. A parent in
+  another container takes the page and its subtree there. Only a project page moves to the top level: a
+  team-zone page there would be below no page of the run, where cleanup does not look.
+- `linear.edit-parent` appends a sentence to the page of the folder its `target` names. That page must hold
+  only its generated heading. The sentence is recorded as an edit of `<folder>/README.md`.
+- The `title-paths` fixture runs the setup and the steps before `run.upgrade` with the last title-path
+  release (`v1.0.4`). That release is extracted from its tag's `dist/` and passed as `MDBISYNC_ENGINE`.
+  `run.upgrade` records both sides as they are and switches later runs to the engine under test. A missing
+  tag makes the scenario `env-blocked`.
+
+These subjects read Linear's page tree by id:
+
+- `nesting.problems` compares the tree with the product's own placement (`nestZone`) of every file with a
+  document. It lists every mismatch: a file's title, its parents, its container, a folder that is more than
+  one page, a folder page that holds more than its generated heading, and a page without a file.
+- `nesting.lostIds` lists paths whose document from the start is no longer live.
+- `nesting.targetFolded` says whether the target file became its folder's `README.md`.
+- `nesting.targetDepth` gives the level of the target's page.
+- `nesting.createdUnderTarget` says whether the created page is still under the page it was made under, in
+  Linear and in git (its file in that page's folder).
+
+These read only the tracked branch, so `runs.<n>.` takes them right after a run too:
+
+- `nesting.readmesAdded` lists folder READMEs the sync added.
+- `nesting.createdFolder` gives the folder of the created page's file below its zone (`""` at the top).
+
+`nesting.changedSinceUpgrade` lists the documents `run.upgrade` recorded that are no longer mapped, and the
+files whose text changed since.
+
 `run.args.wait: false` starts an engine asynchronously; a checkpoint is reached
 before the following step executes. The harness joins that invocation after
 `resume` or `kill`. Ordinary invocations wait for completion. `settle` and
