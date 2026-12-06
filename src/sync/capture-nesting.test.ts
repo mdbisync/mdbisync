@@ -149,6 +149,25 @@ describe('capture of nested Linear documents', () => {
     assert.ok(!(await files()).includes('docs/guides/README.md'));
   });
 
+  it('keeps a held parent\'s folder from another parent that takes its title', async () => {
+    add({ id: 'g', title: 'guides', content: '# guides\n' });
+    add({ id: 'c', title: 'Install', content: 'Install it.\n', parentDocumentId: 'g' });
+    await run();
+    assert.equal((await foldersOf()).get('g'), 'docs/guides');
+    // `g` gets a name the hooks refuse; a new text-less parent takes the old name.
+    edit('g', { title: 'secret', content: '# secret\n' });
+    add({ id: 'h', title: 'guides', content: '# guides\n' });
+    add({ id: 'd', title: 'Deploy', content: 'Deploy it.\n', parentDocumentId: 'h' });
+    const security = { configured: true, check: async (files: ReadonlyMap<string, unknown>) => [...files.values()].some((text) => String(text).includes('secret')) ? [{ hook: 'names', line: 0 }] : [] };
+    const result = await capture(context, { config, state: context.fetched.state, identity: IDENTITY, security });
+    assert.equal(result.ok, true, result.summary);
+    context.fetched = await fetchState(context.git, config);
+    const folders = await foldersOf();
+    assert.equal(folders.get('g'), 'docs/guides');
+    assert.equal(folders.has('h'), false);
+    assert.ok(result.leftOut.some(({id}) => id === 'h'));
+  });
+
   it('joins the levels past the fifth into the file name, and keeps v1.0.x title paths in their folders', async () => {
     add({ id: 'l1', title: 'l1', content: '# l1\n' });
     add({ id: 'l2', title: 'l2', content: '# l2\n', parentDocumentId: 'l1' });

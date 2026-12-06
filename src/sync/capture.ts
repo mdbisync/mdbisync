@@ -1038,10 +1038,37 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       }
       for (const [hash,url] of candidate.assets.uploads) uploads.set(hash,url);
     }
+    // The folders store: each live text-less parent at its folder now; an entry whose document this run did not find
+    // stays as it is. A document with a file has its entry there, never in both.
+    const filed = new Set([...ids.values()].map((entry) => entry.id));
+    const nextFolders = new Map<string, {id: string}>();
+    for (const [folder, entry] of folderIds) {
+      if (filed.has(entry.id) || goneFolders.has(entry.id)) continue;
+      const doc = listed.get(entry.id);
+      // Trashed, archived or moved out of the places: no longer a parent here. One whose new text this run could not
+      // record keeps its entry until a run does.
+      if (doc !== undefined && !live(doc)) continue;
+      if (doc === undefined || placement(doc.id)?.kind !== 'folder' || uncheckedFolders.has(doc.id)) nextFolders.set(folder, entry);
+    }
+    for (const doc of listed.values()) {
+      const at = placement(doc.id);
+      if (at?.kind === 'folder' && !filed.has(doc.id) && !uncheckedFolders.has(doc.id)) {
+        // A folder a retained entry still holds (a rename the hooks have not passed) stays that parent's: this one
+        // waits, and the cursor holds, until the other's rename is taken.
+        const holder = nextFolders.get(at.folder);
+        if (holder !== undefined && holder.id !== doc.id) {
+          result.leftOut.push({id: doc.id, rule: 'security-unchecked'});
+          continue;
+        }
+        for (const [folder, entry] of nextFolders) if (entry.id === doc.id) nextFolders.delete(folder);
+        nextFolders.set(at.folder, {id: doc.id});
+      }
+    }
     // Advance only to timestamps actually observed; equality is reread next run
     // so documents sharing a timestamp or edited during pagination are not lost.
     // A place that listed nothing may have left out changes too: the cursor holds while a removal is held.
-    const through = missingBodies || result.leftOut.length > 0 || held.size > 0 ? cursor : [...listed.values()].map(normalizedTime).sort().at(-1) ?? cursor;
+    // A text-less parent Linear did not answer for holds it too: its text may have changed before the newest listed time.
+    const through = missingBodies || result.leftOut.length > 0 || held.size > 0 || keptFolders.size > 0 ? cursor : [...listed.values()].map(normalizedTime).sort().at(-1) ?? cursor;
     // Without the cache (lost, or never recorded yet), the write step uploads every linked file again; this mark tells it.
     const uploadsCommit = await commitUploads(git, state.uploads, uploads, identity, context.pushedKey, state.uploads === null ? { message: UPLOADS_REBUILDING, always: true } : {});
     const prepared = await prepareLfs(git, fetched.tracked, changes);
@@ -1075,25 +1102,6 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     ];
     const commitMessage = trailers.length === 0 ? 'Capture document ids' : `Capture document ids\n\n${trailers.join('\n')}`;
     const always = recordsRemovals || checkpoints.size > 0 || refreshMarker !== undefined || (writeCursor && through !== cursor);
-    // The folders store: each live text-less parent at its folder now; an entry whose document this run did not find
-    // stays as it is. A document with a file has its entry there, never in both.
-    const filed = new Set([...ids.values()].map((entry) => entry.id));
-    const nextFolders = new Map<string, {id: string}>();
-    for (const [folder, entry] of folderIds) {
-      if (filed.has(entry.id) || goneFolders.has(entry.id)) continue;
-      const doc = listed.get(entry.id);
-      // Trashed, archived or moved out of the places: no longer a parent here. One whose new text this run could not
-      // record keeps its entry until a run does.
-      if (doc !== undefined && !live(doc)) continue;
-      if (doc === undefined || placement(doc.id)?.kind !== 'folder' || uncheckedFolders.has(doc.id)) nextFolders.set(folder, entry);
-    }
-    for (const doc of listed.values()) {
-      const at = placement(doc.id);
-      if (at?.kind === 'folder' && !filed.has(doc.id) && !uncheckedFolders.has(doc.id)) {
-        for (const [folder, entry] of nextFolders) if (entry.id === doc.id) nextFolders.delete(folder);
-        nextFolders.set(at.folder, {id: doc.id});
-      }
-    }
     const idsCommit = await commitIds(git, state.ids, ids, identity, {
       message: commitMessage, always, reserved, superseded, folders: nextFolders,
       ...(writeCursor || checkpoints.size > 0 ? { sign: signIdsTrailers(context.pushedKey, linearCommit) } : {}),
