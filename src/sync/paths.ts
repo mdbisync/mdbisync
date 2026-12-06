@@ -76,7 +76,7 @@ export function titleFile(folder: string, title: string): string { return `${inF
 export function pathKey(path: string): string { return path.normalize('NFC').toLowerCase(); }
 
 /** Whether a path lands on an occupied path, its ancestor or descendant, an `assets` folder, or an invalid place. */
-function conflictsIn(folder: string, occupied: ReadonlySet<string>, invalid: (path: string) => boolean): (path: string) => boolean {
+export function conflictsIn(folder: string, occupied: ReadonlySet<string>, invalid: (path: string) => boolean): (path: string) => boolean {
   const keys = [...occupied].map(pathKey);
   // A title must not place its document inside an `assets` folder below the annotated folder: the sync keeps
   // embedded files there, and lint refuses documents in it. Such a title is flattened like a taken one.

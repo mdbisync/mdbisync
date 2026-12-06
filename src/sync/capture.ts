@@ -26,7 +26,7 @@ import { checkTitle, securityGate, type SecurityGate, type SecurityFinding } fro
 import { MARKS, type ConflictNotices, markWritesLinear, noConflictNotices, reconcileDocumentMark, releasedHold, type BlockedFinding } from './marks.ts';
 import { captureCursorTrailer, matchesObservedBody, observedBlobs, observedDigest, observedFields, readCaptureCheckpoints, recordedTime, recordedTrailers, verifiedObservedDigest } from './recorded.ts';
 import { detectConflicts } from '../merge/index.ts';
-import { documentPath, isUntitled, keptPath } from './paths.ts';
+import { conflictsIn, documentPath, isUntitled, keptPath, pathKey } from './paths.ts';
 import { type Side, lastSynchronized } from './merge.ts';
 import { lengthRefusal } from '../linear/index.ts';
 import { createAssetCapture, uploadAccessProbe, AttachmentBudgetError, ImageBlockedError, DownloadRetryError, type CapturedAssets, withNewUploadUrls } from './assets.ts';
@@ -39,6 +39,10 @@ import { message } from '../messages.ts';
 import { type CaptureCode, type CaptureLeftOutRule, type WriteBackWarningCode } from '../codes.ts';
 import { VERSION, olderVersion } from '../version.ts';
 import { listPaths } from '../state/objects.ts';
+import { ANNOTATION_FILE } from '../mapping/annotations.ts';
+import { isGeneratedHeading } from '../mapping/nesting.ts';
+import { readFolders } from '../state/state.ts';
+import { type NestedPlace, nestedPlaces } from './nested-places.ts';
 import { codePath } from './head-check.ts';
 
 /** The subject of a capture commit on the `linear` ref: Linear members' text entering git. */
@@ -136,6 +140,9 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
   await dropUnverifiedReleases(git, ids, context.pushedKey, fetched.tracked);
   const uploads = await readUploads(git, state.uploads, context.pushedKey);
   const reserved = await readReservedIds(git, state.ids);
+  // Parents whose text is only the generated heading: a folder in git, no file.
+  const folderIds = await readFolders(git, state.ids);
+  const folderById = new Map([...folderIds].map(([folder, {id}]) => [id, folder]));
   // The write step relinks the documents that still name a superseded id; until then a link by it reads back as the
   // link to its path.
   const superseded = await readSupersededIds(git, state.ids);
@@ -229,7 +236,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // The write step counts its containers from this listing when it can write nothing.
     if (!changedPlace) result.containers = containersOf(context, inPlaces);
     // Looking up known ids also finds trash, project moves and moves out of scope.
-    const missing = [...byId.keys()].filter((id) => !listed.has(id));
+    const missing = [...byId.keys(), ...[...folderById.keys()].filter((id) => !byId.has(id))].filter((id) => !listed.has(id));
     for (const document of await linear.getDocuments(missing)) listed.set(document.id, document);
     // A known id that neither answer has: `document(id:)` tells a document Linear no longer has (removed from the
     // trash for good) from one a list left out. A document gone for good is a deletion. But Linear has answered a
@@ -247,7 +254,16 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     const heldBefore = await readHeld(context, state);
     const gone = new Set<string>();
     const held = new Set<string>();
+    // A text-less parent Linear no longer has leaves the folders store, under the same rule as a file: only when its
+    // place listed documents in this run. A blank answer keeps it.
+    const goneFolders = new Set(notFound.filter((id) => {
+      if (byId.has(id)) return false;
+      const place = recordedPlace(`${folderById.get(id)!}/${ANNOTATION_FILE}`);
+      return place !== undefined && answered.has(place);
+    }));
+    const keptFolders = new Set(notFound.filter((id) => !byId.has(id) && !goneFolders.has(id)));
     for (const id of notFound) {
+      if (goneFolders.has(id) || keptFolders.has(id)) continue;
       if (unreadIds.has(id)) continue;
       const place = recordedPlace(byId.get(id)!.path);
       if ((place !== undefined && answered.has(place)) || (heldBefore.has(id) && answered.size > 0)) gone.add(id);
@@ -292,6 +308,50 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // known id is only a path's claim, and anyone who can push the state refs can make that claim.
     const placed = (doc: LinearDocument) => folderFor(doc) !== undefined || (retained.has(doc.id) && retainedPlace.get(doc.id) === placeKeyOf(doc));
     const live = (doc: LinearDocument) => !doc.trashed && doc.archivedAt === null && placed(doc);
+    // Where each live document of the places goes in its zone's folder tree, by its parent chain. Built again when
+    // this run reads documents, since a read may find a newer title or parent than the listing.
+    const recordFiles = new Set(entries.filter((entry) => entry.type === 'blob').map((entry) => pathKey(entry.path)));
+    const recordFolders = new Set<string>();
+    for (const {path} of entries) for (let folder = posix.dirname(path); folder !== '.' && !recordFolders.has(folder); folder = posix.dirname(folder)) recordFolders.add(folder);
+    // Whether a parent's text is more than its generated heading, for the documents this run read.
+    const readTexts = new Map<string, boolean>();
+    let placement: (id: string) => NestedPlace | undefined = () => undefined;
+    const place = (docs: Iterable<LinearDocument>) => {
+      const nested = new Map<string, {id: string; title: string; parentId: string | null; zone: string}>();
+      const byNestedId = new Map<string, LinearDocument>();
+      for (const doc of docs) {
+        const zone = folderFor(doc);
+        if (zone === undefined || !live(doc) || retained.has(doc.id)) continue;
+        nested.set(doc.id, {id: doc.id, title: doc.title, parentId: doc.parentId, zone});
+        byNestedId.set(doc.id, doc);
+      }
+      placement = nestedPlaces({
+        documents: nested,
+        recordedPath: (id) => byId.get(id)?.path,
+        recordedFolder: (id) => folderById.get(id),
+        // A parent whose entry a lane or a mark holds keeps its file: its suspension and saved decoration live there.
+        hasText: (id) => { const entry = byId.get(id)?.entry; return entry !== undefined && (entry.saved !== undefined || keptForLane(entry)) ? true : readTexts.get(id); },
+        folderInRecord: (folder) => recordFolders.has(folder),
+        // A folder another annotation maps (a project folder in a team folder) is that zone's, never a parent's.
+        // Nor a name a file of the record holds: no page could be put below a file.
+        allowsFolder: (id, folder) => !mapping.zones.has(folder) && !recordFiles.has(pathKey(folder)) && !invalidZone(byNestedId.get(id)!, `${folder}/${ANNOTATION_FILE}`),
+      });
+    };
+    /** The titles of a document's live parents in its place, top first. */
+    const ancestorTitles = (doc: LinearDocument): string[] => {
+      const titles: string[] = [];
+      const seen = new Set([doc.id]);
+      for (let parentId = doc.parentId; parentId !== null && !seen.has(parentId);) {
+        seen.add(parentId);
+        const parent = work.get(parentId) ?? listed.get(parentId);
+        if (parent === undefined || !live(parent) || placeKeyOf(parent) !== placeKeyOf(doc)) break;
+        titles.unshift(parent.title);
+        parentId = parent.parentId;
+      }
+      return titles;
+    };
+    /** A parent whose text is only the generated heading: it has no file. */
+    const folderOnly = (doc: LinearDocument) => placement(doc.id)?.kind === 'folder';
     const normalizedTime = cursorTime;
     // A document still at the update time a run recorded it with is in the record as Linear holds it.
     const asRecorded = (doc: LinearDocument) => recordedTimes.get(doc.id) === normalizedTime(doc);
@@ -311,10 +371,12 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     const legacyDigests: LinearDocument[] = [];
     let selected = [...listed.values()].filter((doc) => {
       const old = byId.get(doc.id);
-      const needed = old === undefined || marked(doc)
+      // A text-less parent the folders store knows is read like a recorded document: when Linear reports it changed.
+      const changed = !asRecorded(doc) && (cursor === null || normalizedTime(doc) >= cursor);
+      const needed = old === undefined ? !folderById.has(doc.id) || changed : marked(doc)
         || (unsignedRepair(old) && live(doc) && previous.has(old.path))
         || (readByOtherVersion(old) && live(doc) && previous.has(old.path))
-        || (!asRecorded(doc) && (cursor === null || normalizedTime(doc) >= cursor));
+        || changed;
       // Leave room for ordinary capture reads. A document without a trusted digest remains eligible on later runs.
       if (!needed && old !== undefined && live(doc) && previous.has(old.path) && !excludedPath(old.path)
         && (old.entry.observedDigest !== undefined || !asRecorded(doc))
@@ -330,7 +392,16 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     };
     const destination = (doc: LinearDocument, occupied: ReadonlySet<string>, allocated: ReadonlyMap<string, string> = new Map()) => {
       if (retained.has(doc.id)) return retained.get(doc.id)!;
-      const folder = folderFor(doc)!;
+      const at = placement(doc.id);
+      const old = byId.get(doc.id);
+      // A folder's text keeps its file name while no other file holds it, an alias of it, or a path above or below it.
+      if (at?.kind === 'text') {
+        const taken = new Set([...occupied, ...allocated.keys()]);
+        if (old !== undefined && allocated.get(old.path) === undefined) taken.delete(old.path);
+        for (const [path, id] of allocated) if (id === doc.id) taken.delete(path);
+        if (!conflictsIn(at.folder, taken, (path) => invalidZone(doc, path))(at.path)) return at.path;
+      }
+      const folder = at === undefined ? folderFor(doc)! : at.kind === 'file' ? at.folder : posix.dirname(at.folder) === '.' ? '' : posix.dirname(at.folder);
       const invalid = (path: string) => invalidZone(doc, path);
       // An empty title names no file: a document whose title was cleared keeps the file it has, where it still can.
       const untitled = isUntitled(doc.title);
@@ -338,14 +409,17 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       // And only where the sync would put this document itself: its title's own spelling, with no alias of a taken path.
       if (own !== undefined && !occupied.has(own) && !allocated.has(own) && !invalidZone(doc, own)
         && (untitled ? keptPath(folder, occupied, own, invalid) : documentPath(folder, doc.title, doc.id, occupied, own, invalid)) === own) return own;
-      const old = byId.get(doc.id);
       const available = new Set(occupied);
       if (old !== undefined && (!allocated.has(old.path) || allocated.get(old.path) === doc.id)) available.delete(old.path);
+      // A parent folder's `README.md` is its parent's text, also while the parent has none: a page named `README` gets
+      // another name.
+      if (at?.kind === 'file' && at.folder !== folderFor(doc)) available.add(`${at.folder}/${ANNOTATION_FILE}`);
       // Keep Git-authored paths: moving a tracked `.github` file could disable a template.
       // An unsafe spelling only in earlier capture state must use the encoded title instead.
       const prior = old !== undefined && !mapping.files.has(old.path) && old.path.split('/').some((part) => part.toLowerCase() === '.github') ? undefined : old?.path;
       // Only a file the record holds: an `ids` path alone is a claim, not a file.
-      const kept = untitled && prior !== undefined && isMarkdownPath(prior) && previous.has(prior) ? keptPath(folder, available, prior, invalid) : undefined;
+      // Only in the folder it belongs in now: a page moved to another parent moves.
+      const kept = untitled && prior !== undefined && isMarkdownPath(prior) && previous.has(prior) && folderOf(prior) === folder ? keptPath(folder, available, prior, invalid) : undefined;
       return kept ?? documentPath(folder, doc.title, doc.id, available, prior, invalid);
     };
     // An unchanged source may link a renamed, moved or removed target. When a path changes, the documents that move
@@ -354,9 +428,10 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // whole workspace again for one rename.
     const leaving = new Map<string, string>();
     for (const id of gone) leaving.set(byId.get(id)!.path, id);
+    place(listed.values());
     const moving = [...listed.values()].filter((doc) => {
       const old = byId.get(doc.id);
-      return old !== undefined && !unreadIds.has(doc.id) && (!live(doc) || destination(doc, occupied) !== old.path);
+      return old !== undefined && !unreadIds.has(doc.id) && (!live(doc) || folderOnly(doc) || destination(doc, occupied) !== old.path);
     });
     for (const doc of moving) leaving.set(byId.get(doc.id)!.path, doc.id);
     // Earlier runs wrote links to a new document's reserved path too: they move when it does not end up there.
@@ -398,22 +473,32 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
         else documents.delete(doc.id);
         work.set(doc.id, doc);
         answered.add(doc.id);
+        // A body Linear answers as null is an empty text, which is a text: only an unread body is unknown.
+        if (doc.content !== undefined) readTexts.set(doc.id, !isGeneratedHeading(doc.title, doc.content ?? ''));
       }
       if (requested.some(({id}) => !answered.has(id))) missingBodies = true;
+      place([...listed.values()].map((doc) => work.get(doc.id) ?? doc));
     };
     await readBodies(selected.filter(live));
     // A document renamed or moved after the listing moves by this read: the files linking its old path are read too.
+    // A parent renamed or moved after the listing moves its pages too, read or not: they are read now.
     const late = new Map<string, string>();
-    for (const doc of work.values()) {
+    const lateMoving: LinearDocument[] = [];
+    for (const listedDoc of listed.values()) {
+      const doc = work.get(listedDoc.id) ?? listedDoc;
       const old = byId.get(doc.id);
-      if (old !== undefined && !leaving.has(old.path) && (!live(doc) || destination(doc, occupied) !== old.path)) late.set(old.path, doc.id);
+      if (old === undefined || leaving.has(old.path) || unreadIds.has(doc.id)) continue;
+      if (!live(doc) || folderOnly(doc) || destination(doc, occupied) !== old.path) {
+        late.set(old.path, doc.id);
+        if (!work.has(doc.id) && live(doc)) lateMoving.push(doc);
+      }
     }
     if (late.size > 0) {
       const linking = [...listed.values()].filter((doc) => {
         const old = byId.get(doc.id);
         return !work.has(doc.id) && !unreadIds.has(doc.id) && live(doc) && old !== undefined && linksTo(late, old);
       });
-      await readBodies(linking);
+      await readBodies([...new Set([...lateMoving, ...linking])]);
     }
     let refreshMarker: string | undefined;
     const refreshedIds = new Set<string>();
@@ -479,7 +564,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     const reservations = new Set(occupied);
     const allocated = new Map<string, string>();
     const reservedFirst = (a: LinearDocument, b: LinearDocument) => Number(reservedById.has(b.id)) - Number(reservedById.has(a.id)) || a.id.localeCompare(b.id);
-    for (const doc of [...work.values()].filter(live).sort(reservedFirst)) {
+    for (const doc of [...work.values()].filter((doc) => live(doc) && !folderOnly(doc)).sort(reservedFirst)) {
       const path = destination(doc, reservations, allocated);
       allocated.set(path, doc.id);
       paths.set(doc.id, path);
@@ -543,6 +628,18 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       }
     };
     const resetTarget = (id: string, targets: Map<string, string> = documentIds) => resetTargets(new Set([id]), targets);
+    // A text-less parent's folder name enters the folders store without a file: the hooks read it like a new path. One
+    // they reject or have not seen keeps its recorded folder, or its README and
+    // file entry, until they pass it.
+    const uncheckedFolders = new Map<string, SecurityFinding[] | null>();
+    if (gate.configured) for (const listedDoc of listed.values()) {
+      // The read document, when there is one: its title is the one the placement named the folder after.
+      const doc = work.get(listedDoc.id) ?? listedDoc;
+      const at = placement(doc.id);
+      if (at?.kind !== 'folder' || folderById.get(doc.id) === at.folder) continue;
+      const findings = await checkTitle(gate, `${at.folder}/${ANNOTATION_FILE}`, [...ancestorTitles(doc), doc.title].join('\n'));
+      if (findings === null || findings.length > 0) uncheckedFolders.set(doc.id, findings);
+    }
     // Keyed by the document's recorded path by default.
     const recordBlocked = (doc: LinearDocument, path: string, findings: BlockedFinding[], key = byId.get(doc.id)?.path ?? path) => {
       const old = byId.get(doc.id);
@@ -569,13 +666,33 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
         }
         continue;
       }
+      if (folderOnly(doc)) {
+        // Its text went back to the generated heading: the folder stays, its README goes, the id moves to the folders.
+        // Not before the hooks passed the folder's name: until then the README and its entry stay as accepted, and the
+        // cursor holds (a name they have not seen) or the document is marked (one they refused), as for a file.
+        const unchecked = uncheckedFolders.get(doc.id);
+        if (unchecked !== undefined) {
+          if (unchecked === null || old === undefined) {
+            result.leftOut.push({id: doc.id, rule: 'security-unchecked'});
+            resetTarget(doc.id);
+          } else recordBlocked(doc, old.path, unchecked);
+          continue;
+        }
+        if (old !== undefined) {
+          if (removeBody(old.path)) result.removed.push(old.path);
+          ids.delete(old.path);
+          documentIds.delete(old.path);
+        }
+        continue;
+      }
       const path = paths.get(doc.id)!;
       if (limited.has(doc.id)) continue;
       // The title names the file, its `ids` key and the report's line: a name the record does not hold yet is
       // shown to the hooks first. Until they pass it, the document keeps its accepted path or, when it has none,
       // a name made from its id, also in place of a path an earlier run recorded for it without a file.
       if (gate.configured && !previous.has(path)) {
-        const findings = await checkTitle(gate, path, doc.title);
+        // The path names the parents' folders too: the hooks read their titles with the document's own.
+        const findings = await checkTitle(gate, path, [...ancestorTitles(doc), doc.title].join('\n'));
         if (findings === null) {
           result.leftOut.push({id: doc.id, rule: 'security-unchecked'});
           resetTarget(doc.id);
@@ -921,10 +1038,37 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       }
       for (const [hash,url] of candidate.assets.uploads) uploads.set(hash,url);
     }
+    // The folders store: each live text-less parent at its folder now; an entry whose document this run did not find
+    // stays as it is. A document with a file has its entry there, never in both.
+    const filed = new Set([...ids.values()].map((entry) => entry.id));
+    const nextFolders = new Map<string, {id: string}>();
+    for (const [folder, entry] of folderIds) {
+      if (filed.has(entry.id) || goneFolders.has(entry.id)) continue;
+      const doc = listed.get(entry.id);
+      // Trashed, archived or moved out of the places: no longer a parent here. One whose new text this run could not
+      // record keeps its entry until a run does.
+      if (doc !== undefined && !live(doc)) continue;
+      if (doc === undefined || placement(doc.id)?.kind !== 'folder' || uncheckedFolders.has(doc.id)) nextFolders.set(folder, entry);
+    }
+    for (const doc of listed.values()) {
+      const at = placement(doc.id);
+      if (at?.kind === 'folder' && !filed.has(doc.id) && !uncheckedFolders.has(doc.id)) {
+        // A folder a retained entry still holds (a rename the hooks have not passed) stays that parent's: this one
+        // waits, and the cursor holds, until the other's rename is taken.
+        const holder = nextFolders.get(at.folder);
+        if (holder !== undefined && holder.id !== doc.id) {
+          result.leftOut.push({id: doc.id, rule: 'security-unchecked'});
+          continue;
+        }
+        for (const [folder, entry] of nextFolders) if (entry.id === doc.id) nextFolders.delete(folder);
+        nextFolders.set(at.folder, {id: doc.id});
+      }
+    }
     // Advance only to timestamps actually observed; equality is reread next run
     // so documents sharing a timestamp or edited during pagination are not lost.
     // A place that listed nothing may have left out changes too: the cursor holds while a removal is held.
-    const through = missingBodies || result.leftOut.length > 0 || held.size > 0 ? cursor : [...listed.values()].map(normalizedTime).sort().at(-1) ?? cursor;
+    // A text-less parent Linear did not answer for holds it too: its text may have changed before the newest listed time.
+    const through = missingBodies || result.leftOut.length > 0 || held.size > 0 || keptFolders.size > 0 ? cursor : [...listed.values()].map(normalizedTime).sort().at(-1) ?? cursor;
     // Without the cache (lost, or never recorded yet), the write step uploads every linked file again; this mark tells it.
     const uploadsCommit = await commitUploads(git, state.uploads, uploads, identity, context.pushedKey, state.uploads === null ? { message: UPLOADS_REBUILDING, always: true } : {});
     const prepared = await prepareLfs(git, fetched.tracked, changes);
@@ -959,7 +1103,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     const commitMessage = trailers.length === 0 ? 'Capture document ids' : `Capture document ids\n\n${trailers.join('\n')}`;
     const always = recordsRemovals || checkpoints.size > 0 || refreshMarker !== undefined || (writeCursor && through !== cursor);
     const idsCommit = await commitIds(git, state.ids, ids, identity, {
-      message: commitMessage, always, reserved, superseded,
+      message: commitMessage, always, reserved, superseded, folders: nextFolders,
       ...(writeCursor || checkpoints.size > 0 ? { sign: signIdsTrailers(context.pushedKey, linearCommit) } : {}),
     });
     // Upload accepted LFS objects before publishing pointers; no blocked bytes reach this step.
