@@ -12,9 +12,13 @@ test('trimTrailingSlashes removes only final slashes', () => {
 });
 
 test('trimTrailingSlashes handles a long internal slash run within one second', () => {
-  const unchanged = runScaleScript<boolean>({ url: new URL('./url.ts', import.meta.url) }, `
+  const result = runScaleScript<{ unchanged: boolean; elapsedMs: number }>({ url: new URL('./url.ts', import.meta.url) }, `
     const base = 'https://example.test/' + '/'.repeat(100_000) + 'path';
-    console.log(JSON.stringify(url.trimTrailingSlashes(base) === base));
-  `, 1_000);
-  assert.equal(unchanged, true);
+    const start = performance.now();
+    const trimmed = url.trimTrailingSlashes(base);
+    const elapsedMs = performance.now() - start;
+    console.log(JSON.stringify({ unchanged: trimmed === base, elapsedMs }));
+  `, 10_000);
+  assert.equal(result.unchanged, true);
+  assert.ok(result.elapsedMs < 1_000, `URL trimming took ${result.elapsedMs} ms`);
 });
