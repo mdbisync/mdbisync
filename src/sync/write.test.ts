@@ -1206,6 +1206,35 @@ describe('sync: the tracked branch to Linear', () => {
     await assertConverged();
   });
 
+  it('a folder rename the placement limit cuts keeps its files where the record had them; the next run renames it', async () => {
+    await commit({ 'eng/notes/alpha/one.md': `# One\n\nThe first. ${CANARY}\n`, 'eng/notes/beta/two.md': `# Two\n\nThe second. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const [alpha, beta] = [await pageOf('eng/notes/alpha'), await pageOf('eng/notes/beta')];
+    await commit({}, [['eng/notes/alpha', 'eng/notes/first'], ['eng/notes/beta', 'eng/notes/second']]);
+    const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_PLACEMENT_LIMIT: '1' };
+    Object.assign(process.env, hooks);
+    let cut;
+    try {
+      cut = await sync();
+    } finally {
+      for (const name of Object.keys(hooks)) delete process.env[name];
+    }
+    assert.equal(cut.result.exitCode, 0, cut.result.stderr);
+    assert.equal(cut.report.complete, false);
+    // One rename ran; the other folder's files wait, and its page and records stay at the old folder.
+    assert.deepEqual([alpha.title, beta.title], ['first', 'beta']);
+    assert.deepEqual(cut.report.sync?.skipped, [{ path: 'eng/notes/second/two.md', reason: 'parent-waiting' }]);
+    assert.equal((await folderPages())['eng/notes/beta']?.id, beta.id);
+    assert.ok((await ids())['eng/notes/beta/two.md'] !== undefined);
+    await assertTree();
+    const next = await sync();
+    assert.equal(next.result.exitCode, 0, next.result.stderr);
+    assert.equal(next.report.complete, true);
+    assert.equal(beta.title, 'second');
+    await assertTree();
+    await assertConverged();
+  });
+
   it('a folder page whose rename failed keeps its files where the record had them; the next run renames it', async () => {
     await commit({ 'eng/notes/topics/one.md': `# One\n\nThe first topic. ${CANARY}\n` });
     assert.equal((await sync()).result.exitCode, 0);

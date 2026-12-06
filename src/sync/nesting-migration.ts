@@ -105,7 +105,10 @@ export interface ZoneMigrationPlan {
   remaining: number;
   /** Documents the pass cannot place: their parent folder's document is trashed or archived, or missing. */
   blocked: string[];
-  /** Folders whose page needs a correction this run does not make, as Linear changed the page since the capture. */
+  /**
+   * Folders whose page needs a correction this run does not make: Linear changed the page since the capture, its
+   * parent waits, or the limit cut the plan. The writer keeps their files' moves and records until a later run.
+   */
   deferred: string[];
 }
 
@@ -177,10 +180,12 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     if (parentId !== undefined && document.parentId === parentId && same(document.title, title)) return { state: 'placed', ...(above === undefined ? {} : { waitFor: above }) };
     if (parentId === undefined || !document.asRecorded) {
       plan.remaining += 1;
-      if (isFolder && parentId !== undefined) plan.deferred.push(path);
+      if (isFolder) plan.deferred.push(path);
       return { state: 'waiting', ...(above === undefined ? {} : { waitFor: above }) };
     }
-    return add({ kind: 'move', id, path, parentId, title, folderText, ...(heading ? { heading: true } : {}) }, parent as Resolved | null) ? { state: 'pending', waitFor: id } : { state: 'waiting' };
+    if (add({ kind: 'move', id, path, parentId, title, folderText, ...(heading ? { heading: true } : {}) }, parent as Resolved | null)) return { state: 'pending', waitFor: id };
+    if (isFolder) plan.deferred.push(path);
+    return { state: 'waiting' };
   };
 
   const settle = (folder: string, id: string, placed: ReturnType<typeof place>) => {
@@ -217,12 +222,14 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     }
     if (parent === 'waiting') {
       plan.remaining += 1;
+      plan.deferred.push(folder.folder);
       continue;
     }
     // A reserved id whose document Linear does not list: the earlier run stopped before its create, or the
     // document went elsewhere. The writer checks the id before it creates (as it does for any reserved id).
     if (plan.steps.length >= limit) {
       plan.remaining += 1;
+      plan.deferred.push(folder.folder);
       continue;
     }
     const reserved = known !== undefined;
