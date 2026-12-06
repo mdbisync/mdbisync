@@ -17,7 +17,7 @@ import { GitOutputLimitError } from '../state/git.ts';
 import { VERSION } from '../version.ts';
 import { message } from '../messages.ts';
 import { listPaths, readBlobs } from '../state/objects.ts';
-import { branchRef, commitIds, commitTree, isAncestor, listTree, pushAtomic, readIds, readLaneBases, readReservedIds, readSupersededIds, readWrittenHashes, readWrittenMacs, showCommit, stateRef, suspendedBranch, type CommitIdentity, type Git, type IdMap, type LaneBases, type LaneBasesRecord, type Oid, type PushedRecord, type StateConfig, type StateSnapshot } from '../state/index.ts';
+import { branchRef, commitIds, commitTree, isAncestor, listTree, pushAtomic, readIds, readLaneBases, readReservedIds, readSupersededIds, readWrittenHashes, readWrittenMacs, showCommit, stateRef, suspendedBranch, type CommitIdentity, type Git, type IdMap, type LaneBases, type LaneBasesRecord, type Oid, type PushedKey, type PushedRecord, type StateConfig, type StateSnapshot, type SuspensionEpisode, type IdEntry } from '../state/index.ts';
 import { knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import type { HoldFailure } from './hold.ts';
 import type { CheckFailure, ExpectedCheck } from '../pull-request/index.ts';
@@ -98,6 +98,22 @@ export class LaneConflict extends Error {
 }
 /** The suspended branch's head is not one the sync recorded bases for: a person rebuilds the lane (`suspended-bases-unknown`). */
 export class LaneBasesUnknown extends LaneConflict {}
+
+/**
+ * The episodes of the ids this run read that the sync signed, and those it starts in this run: its lane push signs
+ * these again, and no other. An episode the sync cannot vouch for (someone else's, one an earlier version wrote, or
+ * one signed under another secret) stays as it is, unsigned, so it can still be told from the sync's own.
+ */
+const ownEpisodes = new WeakSet<SuspensionEpisode>();
+
+/** Whether the sync signed `entry`'s episode for the lane `ref` (see `PushedKey.episodeMac`). */
+export function verifiedEpisode(key: PushedKey, ref: string, entry: IdEntry): boolean {
+  return entry.suspended !== undefined && key.verifiesEpisode(ref, entry.id, entry.suspended);
+}
+
+function trustSignedEpisodes(context: RunContext, options: LaneOptions, ids: IdMap): void {
+  for (const entry of ids.values()) if (entry.suspended !== undefined && verifiedEpisode(context.pushedKey, laneRef(options), entry)) ownEpisodes.add(entry.suspended);
+}
 
 export function suspendedPaths(ids: IdMap): Set<string> {
   return new Set([...ids].flatMap(([path, entry]) => entry.suspended === undefined ? [] : [path, ...entry.suspended.paths]));
@@ -253,6 +269,8 @@ async function push(context: RunContext, options: LaneOptions, ids: IdMap, head:
     delete entry.suspended.pushedMac;
     if (own !== undefined) entry.suspended.pushed = own.head;
     if (own?.mac !== undefined) entry.suspended.pushedMac = own.mac;
+    delete entry.suspended.mac;
+    if (ownEpisodes.has(entry.suspended)) entry.suspended.mac = context.pushedKey.episodeMac(laneRef(options), entry.id, entry.suspended);
     first = false;
   }
   // A normal head this push moves the sync branch to is the sync's own, recorded with it.
@@ -324,6 +342,7 @@ async function addEpisodes(context: RunContext, options: LaneOptions, ids: IdMap
   }
   for (const [path, entry] of ids) if (paths.has(path) && entry.suspended === undefined) {
     entry.suspended = { noticeId: randomUUID(), paths: [path], checks: [...checks], ...(timedOut.length > 0 ? { timedOut: [...timedOut] } : {}) };
+    ownEpisodes.add(entry.suspended);
     // The batch was read by the running version: its next run has nothing to read again.
     entry.capturedWith = VERSION;
     clearRelease(entry);
@@ -336,6 +355,7 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
   const linear = options.state.linear;
   if (linear === null) return undefined;
   const ids = await readIds(git, options.state.ids);
+  trustSignedEpisodes(context, options, ids);
   // The lane writes these ids back: a release the sync cannot vouch for is not carried along.
   await dropUnverifiedReleases(git, ids, context.pushedKey, context.fetched.tracked);
   const paths = suspendedPaths(ids);
@@ -552,6 +572,7 @@ export async function suspendBatch(context: RunContext, options: LaneOptions, fa
   const tracked = context.fetched.tracked;
   const linear = options.state.linear as Oid;
   const ids = await readIds(git, options.state.ids);
+  trustSignedEpisodes(context, options, ids);
   await dropUnverifiedReleases(git, ids, context.pushedKey, tracked);
   const batchTree = await mergeTree(git, failed, tracked, undefined, ids, options.state.ids);
   const batch = await treeCommit(git, batchTree, failed);

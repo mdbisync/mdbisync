@@ -7,6 +7,9 @@ import { INCOMPLETE_EXIT_CODE, SETUP_FAILED_EXIT_CODE } from '../commands.ts';
 import { FAKE_ACTIONS_APP_ID, type FakeCheck, type FakeDocument, LINEAR_API, fakeFetch, touch } from '../setup/test-helpers.ts';
 import { CHECK_NAME } from '../../test/corpus/check-workflow.ts';
 import { describe, it } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { PushedKey } from '../state/pushed.ts';
+import type { IdEntry } from '../state/state.ts';
 import { pullRequestHarness, CANARY, MANY, SYNC_BRANCH } from './pull-request-test-helpers.ts';
 
 describe('sync: pull request suspension', () => {
@@ -527,6 +530,38 @@ describe('sync: pull request suspension', () => {
     checksOn(rebuilt, [...PASSED, status]);
     const released = await sync(checked);
     assert.ok(released.report.pullRequest?.suspended?.released, 'did not release the rebuilt lane once its checks passed');
+  });
+
+  // The episodes are in a ref anyone who may push can rewrite. The sync signs each one it writes for its document, so a
+  // rename in Linear keeps the signature, and never signs one it did not write: that one stays unsigned, still known as
+  // someone else's.
+  it('signs the episodes it writes for their documents, through a rename, and never one someone else wrote', async () => {
+    const key = new PushedKey('client-secret', 'owner/repo');
+    const recorded = async () => await ids() as Record<string, IdEntry>;
+    const signed = (entry: IdEntry | undefined) => entry?.suspended !== undefined && key.verifiesEpisode(SUSPENDED, entry.id, entry.suspended);
+    const path = 'eng/notes/plan.md';
+    await suspendOne(path);
+    assert.ok(signed((await recorded())[path]), 'the sync did not sign the episode it started');
+    const document = await documentOf(path);
+    document.title = 'Field plan';
+    touch(document);
+    await sync();
+    const renamed = Object.entries(await recorded()).find(([, entry]) => entry.id === document.id);
+    assert.ok(renamed !== undefined && renamed[0] !== path, 'the capture did not take the rename');
+    assert.ok(signed(renamed[1]), 'the episode lost its signature with the rename');
+    const other = 'combined/guide.md';
+    const state = await recorded();
+    const forged = { noticeId: randomUUID(), paths: [other], checks: ['ci'] };
+    state[other] = { ...state[other]!, suspended: { ...forged, mac: key.episodeMac(SUSPENDED, 'another-document', forged) } };
+    await h.editRef('refs/mdbisync/ids', 'ids.json', `${JSON.stringify(state, null, 2)}\n`, 'Record');
+    checksOn(await rev(SUSPENDED), FAILED);
+    const run = await sync();
+    assert.equal(run.result.exitCode, 0, run.result.stderr);
+    const after = await recorded();
+    assert.equal(after[other]?.suspended?.noticeId, forged.noticeId);
+    assert.equal(signed(after[other]), false, 'the sync signed an episode someone else wrote');
+    assert.equal(after[other]?.suspended?.mac, undefined);
+    assert.ok(signed(after[renamed[0]]), 'the sync stopped signing its own episode');
   });
 
   it('does not release a suspended batch on a commit status named after the check run its earlier head ran', async () => {
