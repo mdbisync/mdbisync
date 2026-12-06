@@ -3984,7 +3984,7 @@ describe('the authenticated writer of the sync\'s pushes (L1-20)', () => {
 
   /** The runner's log of an App token step, as GitHub serves it: each line after its timestamp. */
   const tokenStepLog = (clientId: string) => [
-    '##[group]Run actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510',
+    '##[group]Run actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc',
     'with:',
     `  client-id: ${clientId}`,
     '  private-key: ***',
