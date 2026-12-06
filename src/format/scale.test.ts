@@ -165,12 +165,24 @@ describe('file blocks', () => {
     assert.equal(relativeFileBlocksAsLinks('> - \t\r\n>   [a](a.pdf)'), '> - [a](a.pdf)');
   });
 
-  it('leaves a file block after a bare carriage return with long padding as written', () => {
-    const unchanged = runScaleScript<boolean>({ fix: modules.fix }, `
-      const text = '-' + ' '.repeat(100_000) + '\\r  [a](a.pdf)';
-      console.log(JSON.stringify(fix.relativeFileBlocksAsLinks(text) === text));
+  it('handles long padding before CR and CRLF within a bound', () => {
+    const result = runScaleScript<{ unchanged: boolean; joined: boolean; elapsedMs: number }>({ fix: modules.fix, markdown: modules.markdown }, `
+      const padding = '-' + ' '.repeat(100_000);
+      const link = '[a](a.pdf)';
+      const bareCr = padding + '\\r  ' + link;
+      const paragraph = markdown.parse(bareCr).children[0]?.children[0]?.children[0];
+      if (paragraph?.type !== 'paragraph' || paragraph.children[0]?.type !== 'link') {
+        throw new Error('expected a list item with an attachment link');
+      }
+      const start = performance.now();
+      const unchanged = fix.relativeFileBlocksAsLinks(bareCr) === bareCr;
+      const elapsedMs = performance.now() - start;
+      const joined = fix.relativeFileBlocksAsLinks(padding + '\\r\\n  ' + link) === '- ' + link;
+      console.log(JSON.stringify({ unchanged, joined, elapsedMs }));
     `, 10_000);
-    assert.equal(unchanged, true);
+    assert.equal(result.unchanged, true);
+    assert.equal(result.joined, true);
+    assert.ok(result.elapsedMs < 1_000, `File block scan took ${result.elapsedMs} ms`);
   });
 });
 

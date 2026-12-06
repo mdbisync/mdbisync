@@ -18,16 +18,19 @@ describe('state config', () => {
   });
 
   it('rejects repeated internal slashes in a ref prefix within a bound', () => {
-    const rejected = runScaleScript<boolean>({ config: new URL('./config.ts', import.meta.url) }, `
+    const result = runScaleScript<{ rejected: boolean; elapsedMs: number }>({ config: new URL('./config.ts', import.meta.url) }, `
       const refPrefix = 'refs/namespace/' + '/'.repeat(100_000) + 'state';
+      let rejected = false;
+      const start = performance.now();
       try {
         config.resolveStateConfig({ refPrefix });
-        console.log('false');
       } catch (error) {
-        console.log(JSON.stringify(error instanceof config.StateConfigError && error.message.includes('contains "//"')));
+        rejected = error instanceof config.StateConfigError && error.message.includes('contains "//"');
       }
+      console.log(JSON.stringify({ rejected, elapsedMs: performance.now() - start }));
     `, 10_000);
-    assert.equal(rejected, true);
+    assert.equal(result.rejected, true);
+    assert.ok(result.elapsedMs < 1_000, `State config validation took ${result.elapsedMs} ms`);
   });
 
   it('keeps custom suspended lane names in the configured namespace', () => {
