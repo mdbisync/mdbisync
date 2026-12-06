@@ -8,7 +8,7 @@ import { dirname, join, sep } from 'node:path';
 import { Git, GitOutputLimitError, type Oid, type TreeEntry, listTree, readBlobs, checkRepoPath, parseLfsPointer } from '../state/index.ts';
 import { isGitDirectoryName } from '../state/objects.ts';
 import { createHash } from 'node:crypto';
-import { readHookConfig, securityHooks, PRE_COMMIT_CONFIG, SECURITY_ALIAS } from '../setup/hooks.ts';
+import { readTrackedHookConfig, securityHooks, PRE_COMMIT_CONFIG, SECURITY_ALIAS } from '../setup/hooks.ts';
 import { isMarkdownPath } from '../mapping/index.ts';
 import { MAPPING_TREE_BYTES } from '../mapping/blobs.ts';
 import { message } from '../messages.ts';
@@ -172,7 +172,7 @@ export interface SecurityGateOptions {
 }
 
 async function trackedHookConfig(git: Git, tracked: Oid) {
-  const config = readHookConfig((await git.readBlob(`${tracked}:${PRE_COMMIT_CONFIG}`))?.toString('utf8') ?? null);
+  const config = await readTrackedHookConfig(git, tracked);
   if (config.invalid !== undefined) throw new Error(message('sync.invalid-security-config'));
   return config;
 }

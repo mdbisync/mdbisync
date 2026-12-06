@@ -117,6 +117,7 @@ export const MESSAGES = {
   'setup.security-hooks-missing': 'no pre-commit hook marked "alias: {alias}": content is pushed unchecked',
   'setup.hooks-invalid-yaml': '{file} is not valid YAML',
   'setup.hooks-no-repos': '{file} has no "repos" list',
+  'setup.hooks-too-large': '{file} is larger than {bytes} bytes',
   'setup.format-hook-missing': '{file} has no {hook} hook',
   'setup.linear-refused-credentials': 'Linear refused the OAuth app client credentials',
   'setup.linear-refused-teams': 'Linear refused the token while reading teams',

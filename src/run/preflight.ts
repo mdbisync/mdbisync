@@ -6,14 +6,13 @@ import { type AuthContext, LinearClient, type LinearReads, LinearStoppedError, R
 import { type RepositoryMapping, loadMapping } from '../mapping/index.ts';
 import {
   type FailureCode,
-  PRE_COMMIT_CONFIG,
   type ResolvedTargets,
   type SetupReport,
   type StateRefusal,
   checkGitHub,
   checkSyncState,
   isCredentialError,
-  readHookConfig,
+  readTrackedHookConfig,
   renderSetupSummary,
   renderStateRefusal,
   runSetupCheck,
@@ -126,7 +125,7 @@ export async function runPreflight(
   }
 
   const mapping = await loadMapping(git, fetched.tracked);
-  const hooks = readHookConfig(await readTrackedFile(git, fetched.tracked, PRE_COMMIT_CONFIG));
+  const hooks = await readTrackedHookConfig(git, fetched.tracked);
   const syncBranches = [inputs.state.syncBranch, suspendedBranch(inputs.state)];
   const github = await checkGitHub({ ...inputs.github, commit: fetched.tracked, syncBranches, ...(options.fetch ? { fetch: options.fetch } : {}) });
 
@@ -195,8 +194,4 @@ function outcome(operation: Operation, report: SetupReport): PreflightOutcome {
   const result: PreflightOutcome = { operation, ok: report.ok, summary: renderSetupSummary(report), setup: report };
   if (report.code !== undefined) result.code = report.code;
   return result;
-}
-
-async function readTrackedFile(git: Git, commit: string, path: string): Promise<string | null> {
-  return (await git.readBlob(`${commit}:${path}`))?.toString('utf8') ?? null;
 }

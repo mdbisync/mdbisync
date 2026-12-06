@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 import { LinearClient } from '../linear/index.ts';
 import { type RepositoryMapping, resolveZones } from '../mapping/index.ts';
 import {
@@ -8,11 +8,17 @@ import {
   checkLinearFormatHook,
   checkSecurityHooks,
   checkSyncState,
+  PRE_COMMIT_CONFIG,
   readHookConfig,
+  readTrackedHookConfig,
   renderSetupSummary,
   runSetupCheck,
   securityHooks,
 } from './index.ts';
+import { HOOK_CONFIG_BYTES } from './hooks.ts';
+import { securityHookIds } from '../sync/security.ts';
+import { type Git } from '../state/index.ts';
+import { type Fixture, createFixture } from '../state/test-helpers.ts';
 import { FAKE_APP_IDENTITY, FAKE_APP_SLUG, GITHUB_API, LINEAR_API, SYNC_BRANCHES, fakeFetch, fakeWorld } from './test-helpers.ts';
 import { resolveTargets } from './linear.ts';
 import { DEFAULT_STATE_CONFIG } from '../state/index.ts';
@@ -131,6 +137,51 @@ repos:
       assert.equal(result.detail, '.pre-commit-config.yaml has no linear-format hook');
     }
     assert.equal(checkLinearFormatHook(readHookConfig('repos: [')).detail, '.pre-commit-config.yaml is not valid YAML');
+  });
+});
+
+describe('pre-commit hooks read from a commit', () => {
+  const fixtures: Fixture[] = [];
+  afterEach(async () => {
+    for (const fixture of fixtures.splice(0)) await fixture.cleanup();
+  });
+
+  const tracked = async (files: Record<string, string>): Promise<Git> => {
+    const fixture = await createFixture();
+    fixtures.push(fixture);
+    await fixture.seed(files);
+    const git = await fixture.clone('engine');
+    await git.run(['fetch', '--quiet', 'origin', 'main']);
+    return git;
+  };
+
+  it('reads the configuration of the commit, and none when it has no file', async () => {
+    const git = await tracked({ [PRE_COMMIT_CONFIG]: PRE_COMMIT, 'README.md': '# Notes\n' });
+    const head = await git.revParse('FETCH_HEAD');
+    assert.deepEqual(await readTrackedHookConfig(git, head), readHookConfig(PRE_COMMIT));
+    assert.deepEqual(await securityHookIds(git, head), ['no-test-secrets']);
+    const without = await tracked({ 'README.md': '# Notes\n' });
+    assert.deepEqual(await readTrackedHookConfig(without, await without.revParse('FETCH_HEAD')), { hooks: [] });
+  });
+
+  it('refuses a configuration over the limit without reading it, and the security gate stops', async () => {
+    const large = `${PRE_COMMIT}${'#'.repeat(HOOK_CONFIG_BYTES)}\n`;
+    const git = await tracked({ [PRE_COMMIT_CONFIG]: large });
+    const head = await git.revParse('FETCH_HEAD');
+    const limits: Array<number | undefined> = [];
+    const readBlob = git.readBlob.bind(git);
+    git.readBlob = async (name: string, maxBytes?: number) => {
+      limits.push(maxBytes);
+      return readBlob(name, maxBytes);
+    };
+    const config = await readTrackedHookConfig(git, head);
+    assert.deepEqual(limits, [HOOK_CONFIG_BYTES], 'read only with the cap');
+    assert.deepEqual(config.hooks, []);
+    assert.equal(config.invalid, `.pre-commit-config.yaml is larger than ${HOOK_CONFIG_BYTES} bytes`);
+    assert.equal(checkLinearFormatHook(config).code, 'linear-format-hook-required');
+    await assert.rejects(securityHookIds(git, head), { message: 'invalid security hook configuration' });
+    // At the limit the file is read as before.
+    assert.deepEqual((await readTrackedHookConfig(git, head, Buffer.byteLength(large))).hooks, readHookConfig(PRE_COMMIT).hooks);
   });
 });
 

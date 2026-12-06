@@ -8,6 +8,7 @@ export {
   checkLinearFormatHook,
   checkSecurityHooks,
   readHookConfig,
+  readTrackedHookConfig,
   securityHooks,
 } from './hooks.ts';
 export {

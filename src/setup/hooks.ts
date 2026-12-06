@@ -5,8 +5,11 @@
 import { isScalar, parseDocument, visit } from 'yaml';
 import { type CheckResult, failed, passed, warning } from './report.ts';
 import { message } from '../messages.ts';
+import { type Git, GitOutputLimitError } from '../state/git.ts';
 
 export const PRE_COMMIT_CONFIG = '.pre-commit-config.yaml';
+/** The largest `.pre-commit-config.yaml` read from a commit; a larger one is refused unread. */
+export const HOOK_CONFIG_BYTES = 1024 * 1024;
 export const SECURITY_ALIAS = 'security';
 export const LINEAR_FORMAT_HOOK = 'linear-format';
 /** The Gitleaks option that makes it ignore inline `gitleaks:allow` comments. */
@@ -25,6 +28,21 @@ export interface HookConfig {
   securityBatchable?: boolean;
   /** Set when the file exists but is not a pre-commit configuration. */
   invalid?: string;
+}
+
+/**
+ * The commit's `.pre-commit-config.yaml` as `readHookConfig` reads it. A file over `maxBytes` is invalid and is not
+ * read: anyone who can push could otherwise make every run load and parse a file of any size.
+ */
+export async function readTrackedHookConfig(git: Git, commit: string, maxBytes = HOOK_CONFIG_BYTES): Promise<HookConfig> {
+  let blob: Buffer | null;
+  try {
+    blob = await git.readBlob(`${commit}:${PRE_COMMIT_CONFIG}`, maxBytes);
+  } catch (error) {
+    if (error instanceof GitOutputLimitError) return { hooks: [], invalid: message('setup.hooks-too-large', { file: PRE_COMMIT_CONFIG, bytes: String(maxBytes) }) };
+    throw error;
+  }
+  return readHookConfig(blob?.toString('utf8') ?? null);
 }
 
 /** Reads `.pre-commit-config.yaml`; null text means the file does not exist. */
