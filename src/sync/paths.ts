@@ -178,8 +178,8 @@ export function documentPath(folder: string, documentTitle: string, id: string, 
   // unless it would be read as an option or names the Git directory.
   const names = tail ? tailNames(title.normalize('NFC')) : [title];
   // A name that is the encoding of another title reads as that title: `ops%2Frunbook` is not the raw spelling of the
-  // title `ops%2Frunbook`.
-  const readsAsItself = names.every((name, index) => !name.includes('/') && !encodesAnother(name, index === names.length - 1 ? titlePath : titleFolder));
+  // title `ops%2Frunbook`. Every name of a tail reads as a file name does (`nestingOf`), its folders' too.
+  const readsAsItself = names.every((name) => !name.includes('/') && !encodesAnother(name, titlePath));
   const raw = readsAsItself ? `${folder === '' ? '' : `${folder}/`}${names.join('/')}.md` : undefined;
   if (raw !== undefined && previous === raw && !conflicts(previous) && !unsafe(folder, previous)) return previous;
   const suffix = createHash('sha256').update(id).digest('hex').slice(0, 12);
