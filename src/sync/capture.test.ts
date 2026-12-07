@@ -2366,6 +2366,8 @@ it('makes safe title paths and deterministic collision names', () => {
   assert.equal(documentPath('', 'a-b', 'one', new Set()), 'a-b.md');
   // Such a file at the root moves to the encoded name, however it was named before.
   assert.equal(documentPath('', '-x', 'one', new Set(), '-x.md'), '%2Dx.md');
+  assert.equal(documentPath('', '%2Dx', 'one', new Set(), '%2Dx.md'), '%252Dx.md');
+  assert.equal(documentPath('docs', '%2Dx', 'one', new Set(), 'docs/%2Dx.md'), 'docs/%2Dx.md');
   const rootCollision = documentPath('', '-x', 'one', new Set(['%2Dx.md']));
   assert.match(rootCollision, /^%2Dx~[0-9a-f]{12}\.md$/);
   assert.equal(documentPath('', '-x', 'one', new Set(['%2Dx.md']), rootCollision), rootCollision);

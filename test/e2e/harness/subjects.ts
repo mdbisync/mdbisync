@@ -1361,9 +1361,9 @@ export const SUBJECTS: Record<string, Compute> = {
   'documents.deletedRestorable': async (env) => restorable(env.ctx, beforeId(env.ctx, observed(env.ctx, 'git.deleted') as string)),
   'expected.pathTitle': async (env) => {
     const moved = observed(env.ctx, 'git.moved') as { to: string };
-    const title = expectedPlace((await env.view()).folders, moved.to)?.title;
+    const folder = owningFolder(moved.to, (await env.view()).folders);
     // Its title under its folder's page, from its path in its zone.
-    return title === undefined ? null : nestingOf(`${title}.md`).title;
+    return folder === null ? null : nestingOf(`${titleOf(moved.to, folder.folder)}.md`, folder.folder === '').title;
   },
   'expected.destination': async (env) => {
     const annotation = env.ctx.observations.get('git.annotation') as { project: string } | undefined;
