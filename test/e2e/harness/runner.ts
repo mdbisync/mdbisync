@@ -12,6 +12,7 @@ import { contentTypeOf, destinations, resolveTarget } from '../../../src/initial
 import { isRegularFile, MARKDOWN_EXTENSION } from '../../../src/mapping/index.ts';
 import { DEFAULT_STATE_CONFIG, Git, GitLfsMissingError, lfsReader, lfsRemote, listTree, parseLfsPointer, readBlobs, readIds, requireGitLfs, type LfsRead } from '../../../src/state/index.ts';
 import { CheckpointControl } from './checkpoints.ts';
+import { maskSecrets, stderrTail, type EngineResult } from './engine.ts';
 import { REF_MOVES, runChecks, snapshotRefs, recordRefs, startRefHistory, bodyOf, titleOf } from './checks.ts';
 import type { LinearApp, TestConfig } from './config.ts';
 import type { LiveWorld, RunContext } from './context.ts';
@@ -27,7 +28,7 @@ import { LinearWorld, editorClient, type Project, type Team } from './linear-wor
 import { acquireLock, LockTimeoutError, registerRun, type Lock } from './locks.ts';
 import { OwnershipLedger, readOwnership, type WriteObserver } from './ownership.ts';
 import { retryGitHubCleanup } from './cleanup-retry.ts';
-import { blockedBySetupStop, classify, EnvBlockedError, ProductError, type CheckOutcome, type ScenarioResult } from './results.ts';
+import { blockedBySetupStop, classify, EnvBlockedError, NotImplementedError, ProductError, type CheckOutcome, type ScenarioResult } from './results.ts';
 import { finishPersonClone } from './person-git.ts';
 import { assertCurrentCorpus } from './corpus-drift.ts';
 import { CorpusMissingError, hookEnv, installHooks, Sandbox } from './sandbox.ts';
@@ -410,11 +411,83 @@ export async function setupState(ctx: RunContext, live: LiveWorld, tools: Fixtur
   await prepareFixtures(ctx, live, 'beforeSync', tools);
   if (state === 'linear-seeded') await seedLinear(ctx, live);
   if (state === 'converged' || state === 'conflicted') {
-    await tools.runStep(ctx, { kind: 'run', action: 'initial-sync', args: { direction: 'git-to-linear', confirm: true } });
+    const before = ctx.engine.results.length;
+    try {
+      await tools.runStep(ctx, { kind: 'run', action: 'initial-sync', args: { direction: 'git-to-linear', confirm: true } });
+    } catch (error) {
+      // The step stops on a recorded run that timed out (or on a snapshot around it): that run's failure is setup's.
+      // A command not implemented yet and a cancelled run keep their own result; an environment stop (a full disk)
+      // keeps its reason, with the run's diagnostics.
+      if (error instanceof NotImplementedError || ctx.signal.aborted || ctx.engine.results.length === before) throw error;
+      if (error instanceof EnvBlockedError) throw new EnvBlockedError(`${error.message}; ${setupRunDiagnostics(live, ctx.engine.results.at(-1)!)}`);
+      await requireSetupSync(live, ctx.names, ctx.engine.results.slice(before));
+      throw error;
+    }
+    await requireSetupSync(live, ctx.names, ctx.engine.results.slice(before));
     await prepareFixtures(ctx, live, 'afterSync', tools);
   }
   if (state === 'conflicted') await openSetupConflict(ctx, tools);
   await endSetup(ctx, live);
+}
+
+/**
+ * Stops setup as env-blocked when its initial sync did not succeed: it ended
+ * with a non-zero exit (a `state-moved` stop, a crash), wrote no report or
+ * recorded no `linear` state ref. The scenario's syncs would only stop with
+ * `initial-sync-required`, and its checks would report a failed setup as the
+ * product's. The reason, which the run's log and result keep, names the run's
+ * exit code and the end of its stderr; the run's engine directory keeps the
+ * rest (`exit.json`, `engine.stderr`).
+ */
+export async function requireSetupSync(live: LiveWorld, names: RunNames, runs: readonly EngineResult[]): Promise<void> {
+  let unreadable: string | undefined;
+  const failure = await setupSyncFailure(runs, async () => {
+    try { return (await live.sandbox.runRefs()).some((ref) => ref.ref === `${names.refPrefix}/linear`); }
+    catch (error) {
+      // The first line of git's error, masked and bounded: not the whole command.
+      unreadable = maskSecrets(String((error as Error).message), setupSecrets(live)).split('\n')[0]!.slice(0, 300);
+      return false;
+    }
+  });
+  if (failure === null) return;
+  const reason = unreadable === undefined ? `setup's initial sync did not succeed: ${failure}` : `setup could not read the run's state refs after its initial sync (${unreadable})`;
+  throw new EnvBlockedError(`${reason}; ${setupStderr(live, runs.at(-1))}`);
+}
+
+/** Every credential of the run, minted GitHub tokens included (they are among the output secrets). */
+function setupSecrets(live: LiveWorld): string[] {
+  return [live.engineApp.clientSecret, live.githubToken, ...(live.outputSecrets ?? [])].filter((secret) => secret !== '');
+}
+
+/** The end of a setup engine run's stderr, masked, for a reason that stops setup. */
+function setupStderr(live: LiveWorld, run: EngineResult | undefined): string {
+  const stderr = run === undefined ? '' : stderrTail(run.stderr, setupSecrets(live));
+  return stderr === '' ? 'stderr was empty' : `stderr: ${stderr}`;
+}
+
+/** A setup engine run's exit and the end of its stderr, for a reason that stops setup for another cause. */
+function setupRunDiagnostics(live: LiveWorld, run: EngineResult): string {
+  return `the initial sync ${endingOf(run)}; ${setupStderr(live, run)}`;
+}
+
+function endingOf(run: EngineResult): string {
+  return run.timedOut ? 'ran out of time' : run.signal !== null ? `was killed by ${run.signal}` : `exited with ${String(run.exitCode)}`;
+}
+
+/** Why a setup's initial sync (its recorded `runs`) did not succeed, or null when it did. `linearRef` reads whether the run's `linear` state ref exists. */
+export async function setupSyncFailure(runs: readonly EngineResult[], linearRef: () => Promise<boolean>): Promise<string | null> {
+  if (runs.length !== 1 || runs[0]!.command !== 'initial-sync') return `setup recorded ${runs.length} engine run(s) (${runs.map((run) => run.command).join(', ') || 'none'}), not one initial sync`;
+  const run = runs[0]!;
+  const report = run.report;
+  const initial = report?.['initialSync'] as Record<string, unknown> | null | undefined;
+  const code = typeof report?.['code'] === 'string' ? report['code'] : typeof initial?.['code'] === 'string' ? initial['code'] : undefined;
+  const ending = endingOf(run);
+  const detail = `${ending}${code === undefined ? '' : ` (${code})`}`;
+  if (run.timedOut || run.signal !== null || run.exitCode !== 0) return `${detail}${report === null ? ', wrote no readable report' : ''}`;
+  if (report === null) return `${detail} but wrote no readable report`;
+  if (report['ok'] !== true) return `${detail} but its report does not say ok`;
+  if (!(await linearRef())) return `${detail} but recorded no linear state ref`;
+  return null;
 }
 
 /** The scenario's own edits and runs start here: setup's edits and runs are not the scenario's. */
