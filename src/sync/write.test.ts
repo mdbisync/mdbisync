@@ -1591,6 +1591,27 @@ describe('sync: the tracked branch to Linear', () => {
       assert.ok(refused.report.sync?.skipped.some((entry) => entry.path === 'eng/notes/guide.md' && entry.reason === 'parent-waiting'), JSON.stringify(refused.report.sync?.skipped));
     });
 
+    it('a folder page the pass carried to another project and someone moved on from there is not filled with its new text', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      const other = (await documentOf('combined/README.md')).projectId as string;
+      assert.ok(other !== page.projectId);
+      await commit({ 'combined/topics/README.md': readme('topics') }, [['eng/notes/topics/one.md', 'combined/topics/one.md']]);
+      // Once the pass carried the page over, someone moves it on to a project the sync does not hold.
+      world.linear.beforeQuery = (operation, variables) => {
+        if (operation !== 'GetDocument' || variables.id !== page.id || page.projectId !== other) return;
+        delete world.linear.beforeQuery;
+        page.projectId = 'project-archive';
+        touch(page);
+      };
+      const run = await sync();
+      delete world.linear.beforeQuery;
+      assert.equal(page.projectId, 'project-archive');
+      assert.equal(page.content, '# topics\n');
+      assert.ok(run.report.sync?.skipped.some((entry) => entry.path === 'combined/topics/README.md' && entry.reason === 'edited-in-linear'), JSON.stringify(run.report.sync?.skipped));
+    });
+
     it('a folder page moved to another project after the run listed it stays there: the pass holds its move', async () => {
       await commit({ 'eng/notes/topics/one.md': file('one'), 'eng/notes/archive/old.md': file('old') });
       assert.equal((await sync()).result.exitCode, 0);
@@ -2147,6 +2168,44 @@ describe('sync: the tracked branch to Linear', () => {
       assert.deepEqual(await parked(), {});
       assert.equal(topics.parentDocumentId, x.id);
       assert.ok(await show('refs/heads/main:eng/notes/x/topics/one.md'));
+      await settled();
+    });
+
+    it('a depth detour Linear made without its answer reaching the run keeps the page parked', async () => {
+      await commit({ 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/p/three.md': file('three'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf('eng/notes/p/topics');
+      const p = await pageOf('eng/notes/p');
+      const x = await pageOf('eng/notes/x');
+      await commit({}, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      // Linear refuses the move under `x` for depth; it takes the page to the top level, but its answer is an error.
+      const request = fakeFetch(world);
+      let refused = false;
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id) {
+          if (!refused && typeof body.variables.input?.parentDocumentId === 'string') {
+            refused = true;
+            return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+          }
+          if (body.variables.input?.parentDocumentId === null) {
+            await request(input, init);
+            return new Response(JSON.stringify({ errors: [{ message: 'Lost', extensions: { code: 'INTERNAL_ERROR' } }], data: null }), { status: 200 });
+          }
+        }
+        return request(input, init);
+      };
+      const failed = await sync();
+      fetchOverride = undefined;
+      assert.equal(failed.result.exitCode, INCOMPLETE_EXIT_CODE, failed.result.stderr);
+      assert.equal(topics.parentDocumentId ?? null, null);
+      const parked = async () => JSON.parse(await show('refs/mdbisync/ids:parked.json').catch(() => '{}')) as Record<string, string>;
+      assert.deepEqual(await parked(), { [topics.id]: p.id });
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      assert.deepEqual(await parked(), {});
+      assert.equal(topics.parentDocumentId, x.id);
       await settled();
     });
 

@@ -298,6 +298,8 @@ export interface PlacementRun {
   moved: Map<string, LinearDocument>;
   /** Pages the pass moved to another place, their pages with them. */
   relocated: Set<string>;
+  /** Pages whose move to the top level (the depth detour) was sent and not answered: they may be there. */
+  detaching: Set<string>;
   /** Steps held because their page changed in Linear since the run read it, by folder or path: they wait. */
   held: string[];
   counts: MigrationCounts;
@@ -443,7 +445,10 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
       // run stops, the next capture does not read the top level as a person's move, and the next run puts it back.
       if (!(error instanceof LinearGraphQLError) || !DEPTH_EXCEEDED.test(error.detail ?? '') || step.parentId === null) throw error;
       await deps.park(step.id);
+      // Sent until answered: a move Linear made without an answer reaching the run may have left it at the top level.
+      run.detaching.add(step.id);
       run.moved.set(step.id, await deps.linear.updateDocument(step.id, { parentDocumentId: null }));
+      run.detaching.delete(step.id);
       run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
     }
     return true;
@@ -452,5 +457,5 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
 
 /** A pass that made no step yet: the writer holds it, so a run stopped inside the pass knows which steps it made. */
 export function emptyPlacementRun(): PlacementRun {
-  return { done: new Set(), failed: [], createdTexts: new Map(), sentTexts: new Map(), moved: new Map(), relocated: new Set(), held: [], counts: migrationCounts([], new Set()) };
+  return { done: new Set(), failed: [], createdTexts: new Map(), sentTexts: new Map(), moved: new Map(), relocated: new Set(), detaching: new Set(), held: [], counts: migrationCounts([], new Set()) };
 }

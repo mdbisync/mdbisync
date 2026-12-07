@@ -1808,9 +1808,12 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     if (!nextParked.has(id) && parentId !== null && parentId !== undefined) nextParked.set(id, parentId);
   }
 
-  /** The recorded pages that are still at the top level as this run leaves them, and live: the next run puts them back. */
+  /**
+   * The recorded pages that are still at the top level as this run leaves them, or may be (a move there not answered),
+   * and live: the next run puts them back, and drops a record whose page it finds under its parent.
+   */
   function parkedNow(): Map<string, string> {
-    return new Map([...nextParked].filter(([id]) => !trashedIds.has(id) && givenParent(id, inPlaces.get(id)?.parentId) === null));
+    return new Map([...nextParked].filter(([id]) => !trashedIds.has(id) && (givenParent(id, inPlaces.get(id)?.parentId) === null || placed?.detaching.has(id) === true)));
   }
 
   /** Pushes the id map on its own, with its lease, so a saved icon is durable before the mark replaces it. */
@@ -2083,6 +2086,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       if (movedSinceCapture(page) || (listed !== undefined && (page.parentId !== listed.parentId || (!carried && (page.projectId !== listed.projectId || page.teamId !== listed.teamId))))) {
         return skip(change.path, 'edited-in-linear');
       }
+      // Wherever the run read or left it, the page it fills is in the file's place now.
+      if (!resolves(file.place) || !inPlace(page, file.place)) return skip(change.path, 'edited-in-linear');
       if (!storedAs(page.content ?? '', body)) {
         if (!isGeneratedHeading(page.title, page.content ?? '')) return skip(change.path, 'edited-in-linear');
         await checkpoint('after-reread-before-write');
