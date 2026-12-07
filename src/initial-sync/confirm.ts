@@ -19,7 +19,10 @@
 //
 // A run that stops (rate limit, low budget, a rejected write) records no
 // `linear`. Run again with the same inputs: while the `ids` tip is a
-// progress commit, recorded documents are skipped, and a document created
+// progress commit, recorded documents are skipped. A file's recorded document
+// left at the top level to wait for its folder's page, with the title the run
+// gives the file, is never another file's by its title there: it stays its
+// file's (its id is pushed before it is created). A document created
 // just before a crash, before its id was pushed, is matched by its title
 // like any other. One recorded and since renamed, moved out of the places or
 // trashed stays its file's document, neither trashed nor created again; the
@@ -69,9 +72,9 @@ import {
   showCommit,
 } from '../state/index.ts';
 import { type Checkpoint, checkpoint as testCheckpoint, testStopAfterDocuments } from '../test-hooks.ts';
-import { type CreateEntry, type InitialSyncPlan, type OverwriteEntry, SEGMENT, annotatedPlaces, listedTitlePaths, pathTitleChain, placeId, placeKey, planInitialSync } from './plan.ts';
+import { type CreateEntry, type InitialSyncPlan, type OverwriteEntry, SEGMENT, annotatedPlaces, listedTitlePaths, pathTitleChain, placeId, placeKey, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
 import { type Place, generatedHeading } from '../mapping/index.ts';
-import { readPlanSources, unchangedSince } from './run.ts';
+import { readPlanSources, resumedIds, unchangedSince } from './run.ts';
 import { provenanceUnknownTrailer, readPlainLinkProvenance } from './provenance.ts';
 import { provenanceUnknownPathTrailer } from '../sync/pull-repairs.ts';
 import { LINK_PROVENANCE_UNKNOWN } from './uploads.ts';
@@ -228,14 +231,14 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const checkpoint = options.checkpoint ?? ((name: Checkpoint) => testCheckpoint(name));
   const newId = options.newId ?? randomUUID;
 
-  const sources = await readPlanSources(context, { withContent: true });
-  const plan = planInitialSync(sources.input);
-  plan.capacity = assessCapacity(context, sources.containers, [...plan.create, ...(plan.newPages ?? [])], options.documentCap);
-  const texts = sources.input.texts;
-
   const expected: StateSnapshot = { ...fetched.state };
   const resumed = (await readInitialSyncProgress(git, expected.ids)) !== null;
   const previous = await readIds(git, expected.ids);
+  const sources = await readPlanSources(context, { withContent: true });
+  // A resumed run keeps the stopped run's documents by the ids it recorded, as the dry run plans it.
+  const plan = planInitialSync({ ...sources.input, ...(await resumedIds(context)) });
+  plan.capacity = assessCapacity(context, sources.containers, plannedAdditions(plan), options.documentCap);
+  const texts = sources.input.texts;
   /** The pages of folders without a text: a resumed run keeps those the stopped run made. */
   const folders: FolderIds = await readFolders(git, expected.ids);
   // A page already in Linear for a folder without a text keeps that folder; a recorded one stays as recorded while
@@ -292,7 +295,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const filed = new Set(plan.overwrite.map((entry) => entry.documentId));
   for (const [folder, entry] of folders) if (filed.has(entry.id)) folders.delete(folder);
   // Which links came from Linear, rebuilt by document identity before anything is uploaded, and kept in the ids recorded.
-  const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, plan, 'git-to-linear');
+  const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, provenancePlan(plan), 'git-to-linear');
   const withPlainFiles = (path: string, entry: IdEntry): IdEntry => {
     const plain = provenance.plainFiles.get(path);
     return plain === undefined ? entry : { ...entry, plainFiles: [...plain].sort(compare) };
@@ -354,6 +357,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   };
 
   let unpushed = 0;
+  /** Each path's id as the `ids` ref holds it: what a run killed now would leave for the next run to match by. */
+  let pushedIds = recordedIds(resumed ? previous : new Map());
   /** The upload cache's size at the last push; uploads made since are recorded even when no document was. */
   let uploadsPushed = uploads.size;
   const pushProgress = async () => {
@@ -362,6 +367,9 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     for (const [path, hash] of sentHashes) {
       const entry = ids.get(path);
       if (vouched.has(path) && entry?.observedDigest !== undefined) macs.set(path, context.pushedKey.writtenMac(path, entry.id, hash, entry.observedDigest));
+      // A receipt of the stopped run's, for a path not written yet this run, stays as it was signed.
+      else if (!vouched.has(path) && entry !== undefined && entry.id === previous.get(path)?.id && entry.observedDigest === previous.get(path)?.observedDigest
+        && hash === writtenBefore.get(path) && writtenMacs.has(path)) macs.set(path, writtenMacs.get(path) as string);
     }
     const idsCommit = await commitIds(git, expected.ids, ids, identity, {
       message: initialSyncProgressMessage(fetched.tracked, 'git-to-linear'),
@@ -378,6 +386,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const pushed = await pushAtomic(git, options.config, updates);
     if (!pushed.ok) throw new StateMovedError();
     expected.ids = idsCommit;
+    pushedIds = recordedIds(ids);
     if (updates.length > 1) expected.uploads = (updates[1] as RefUpdate).next;
     result.progressPushes += 1;
     unpushed = 0;
@@ -471,8 +480,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   // second one, and it is not trashed); the first sync takes the change in. Not when it now has another file's
   // title: then the plan made it that file's document, a left-out file's, or a newer duplicate of that title.
   const filePaths = new Set([...plan.create, ...plan.overwrite, ...plan.leftOut].map((entry) => entry.path));
+  /** Files whose document waits for its folder's page, as the stopped run created it (`InitialSyncPlan.adopted`). */
+  const adoptedPaths = new Set((plan.adopted ?? []).map((entry) => entry.path));
   const claimed = new Set([
     ...plan.overwrite.map((entry) => entry.documentId),
+    ...(plan.pages ?? []).map((entry) => entry.documentId),
     ...plan.leftOut.flatMap((entry) => (entry.documentId === undefined ? [] : [entry.documentId])),
     ...plan.trash.filter((entry) => filePaths.has(entry.path)).map((entry) => entry.documentId),
   ]);
@@ -523,7 +535,15 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const chosen = saved.get(entry.path);
     const kept = createdElsewhere.get(entry.path)?.id;
     documentIds.set(entry.path, kept ?? (chosen !== undefined && !taken.has(chosen) ? chosen : newId()));
-    ids.set(entry.path, withPlainFiles(entry.path, { id: documentIds.get(entry.path) as string }));
+    // A path that keeps its recorded id keeps the stopped run's receipt in every progress commit until it is written.
+    if (ids.get(entry.path)?.id !== documentIds.get(entry.path)) ids.set(entry.path, withPlainFiles(entry.path, { id: documentIds.get(entry.path) as string }));
+  }
+  // A document the stopped run recorded for one file that the plan gives another file or a folder (a person renamed it
+  // to that title) is no longer the first file's: each id stays on one path in every progress commit.
+  const planned = new Map<string, string>([...(plan.pages ?? []).map((entry) => [entry.documentId, ''] as const), ...plan.overwrite.map((entry) => [entry.documentId, entry.path] as const)]);
+  for (const [path, entry] of ids) {
+    const owner = planned.get(entry.id);
+    if (owner !== undefined && owner !== path) ids.delete(path);
   }
 
   try {
@@ -605,7 +625,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         // since, so it is left out as when the stopped run saw it, never overwritten.
         // So is one the stopped run created that someone renamed, moved or trashed and that no longer holds the text
         // to send (edited, or the file changed): the first sync takes it in as Linear holds it.
-        if (document !== undefined && resumed && before?.id === document.id
+        // One that waits for its folder's page as the stopped run left it (its signed receipt, unchanged since) is this
+        // run's own document still: a file changed since gets its new text.
+        const waitingAsLeft = adoptedPaths.has(path) && document !== undefined && before?.id === document.id
+          && signedBefore(path) && observedDigest(document) === before.observedDigest;
+        if (document !== undefined && resumed && before?.id === document.id && !waitingAsLeft
           && (elsewhere || (before.observedDigest === undefined && !writtenBefore.has(path)))) {
           result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
           skippedTitles.add(fileKey(item.entry.place, path));
@@ -616,13 +640,16 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           beforeWriteReached = true;
           await checkpoint('before-write');
         }
-        if (item.kind === 'create') {
+        if (item.kind === 'create' && !waitingAsLeft) {
           // Under its folder's page when that page is in place, else at the top level, for the placement pass to move;
           // its title is its own name either way. Matching compares titles in NFC; a new title is written in that
           // form too, so the next run matches it.
           const parentId = await parentIdOf(path);
           const title = (nestingOf.get(path)?.title ?? item.entry.title).normalize('NFC');
           const id = documentIds.get(path) as string;
+          // At the top level, its title can be another file's there until the placement pass moves it: its id is
+          // pushed first, so a run that resumes after a crash matches it by that id, not by its title.
+          if (parentId === undefined && pushedIds.get(path) !== id) await pushProgress();
           let changedBeforeRead = false;
           const input = { id, title, content: body, ...(parentId === undefined || parentId === null ? {} : { parentDocumentId: parentId }) };
           const created = await linear.createDocument(placeId(targets, item.entry.place), input, { sameContent: holdsText }).catch((error: unknown) => {
@@ -643,18 +670,19 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           if (!changedBeforeRead) await reconcileMark(path, created, hash);
         } else {
           // The document may have moved, been trashed or edited since the plan read it: write only the one planned.
-          const current = await linear.getDocument(item.entry.documentId);
+          const target = item.kind === 'overwrite' ? item.entry.documentId : (document as LinearDocument).id;
+          const current = await linear.getDocument(target);
           if (current === null || !unchangedSince(current, document as LinearDocument)) {
             result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
             // A folder's text edited since the plan read it is still the folder's page, while it is live where it was.
             const listedAs = document as LinearDocument;
             if (current !== null && !current.trashed && current.archivedAt === null && current.projectId === listedAs.projectId
-              && current.teamId === listedAs.teamId && current.parentId === listedAs.parentId) keepMatchedPage(path, item.entry.documentId);
+              && current.teamId === listedAs.teamId && current.parentId === listedAs.parentId) keepMatchedPage(path, target);
             // Its title's other documents stay too: one of them may be the only match left.
             skippedTitles.add(fileKey(item.entry.place, path));
             continue;
           }
-          const updated = await linear.updateDocument(item.entry.documentId, { content: body });
+          const updated = await linear.updateDocument(target, { content: body });
           remember(path, updated);
           sentHashes.set(path, hash);
           vouched.add(path);
@@ -898,9 +926,10 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     // A left-out text's folder has the page that text matched, when it has one (see `leftOutPages`).
     if (text !== undefined && !(leftOutTexts.has(text) && folders.has(folder))) {
       const written = rememberedDocuments.get(text);
-      return written !== undefined && (result.created.includes(text) || result.overwritten.includes(text) || result.unchanged.includes(text) || result.skippedCompleted.includes(text)) && written.parentId === (await parentIdOf(text) ?? null)
-        ? written.id
-        : undefined;
+      if (written === undefined || !(result.created.includes(text) || result.overwritten.includes(text) || result.unchanged.includes(text) || result.skippedCompleted.includes(text))) return undefined;
+      // A text that itself waits at the top level for its folder's page is not in place: its pages wait too.
+      const above = await parentIdOf(text);
+      return above !== undefined && written.parentId === above ? written.id : undefined;
     }
     // A recorded page this run created, or one Linear listed live; another is a later run's to sort out.
     const recorded = folders.get(folder);
@@ -1012,6 +1041,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const describe = (oid: Oid) => showCommit(git, '%T %P%n%B', oid);
     return (await describe(a)) === (await describe(b));
   }
+}
+
+/** The document id of each path of an id map. */
+function recordedIds(ids: IdMap): Map<string, string> {
+  return new Map([...ids].map(([path, entry]) => [path, entry.id]));
 }
 
 /** Trash entries with the deepest listed page first; entries of one depth keep their order. */

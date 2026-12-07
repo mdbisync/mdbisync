@@ -62,9 +62,9 @@
     },
     "assertions": [
       {
-        "subject": "tracked.movedPath",
+        "subject": "tracked.renamedPath",
         "operator": "equal",
-        "expected": "project/guides%2Frenamed.md"
+        "expected": "./guides%2Frenamed.md"
       },
       {
         "subject": "documents.body",

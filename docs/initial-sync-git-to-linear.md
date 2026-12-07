@@ -102,7 +102,9 @@ folder's documents go under it. Titles are compared after Unicode
 normalization (NFC). Documents in trash or archived are ignored.
 
 New documents are created under their folders' pages, and a folder's page is
-created before the first document under it.
+created before the first document under it. A file that comes before its
+folder's `README.md` in path order waits at the top level until that page is
+written, and moves under it at the end of the run.
 
 - When several live documents share a title, the oldest is the match and the
   others go to trash.
@@ -294,6 +296,9 @@ Run it again with the same inputs, after the reset time in the summary when
 it was rate limited. It plans again, skips the documents an earlier run
 wrote, finds a document created just before a crash by its title instead
 of creating it twice, and records `linear` once everything is written.
+A document an earlier run created for a file stays that file's while it
+waits at the top level for its folder's page, even when another file there
+has its title.
 A folder page an earlier run created that is no longer live in the team or
 project (trashed, archived or moved away) is replaced: by a live page that
 matches the folder, or else by a new page.
