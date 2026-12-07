@@ -268,7 +268,8 @@ before the limit runs out (`stopped`), and the job's time limit of 55 minutes, s
 by the GitHub App token's one-hour lifetime, ends one. When Linear fails or
 rejects a write, the run writes the rest but trashes nothing
 (`write-failed`). A state ref that another run moves under it ends it too
-(`state-moved`). Such a run exits with code 5 (a run the time limit ends
+(`state-moved`). When GitHub refuses a push although no other run moved a
+ref, the run first tries it once more a few seconds later. Such a run exits with code 5 (a run the time limit ends
 just stops) and does not record `linear`. The documents it wrote are in
 `ids` up to its last push; after `state-moved` or a cancelled job, the
 next run finds the rest by their titles.

@@ -186,7 +186,7 @@ App from creating or pushing that branch.
 | `stopped` | Linear's rate limit stopped the run, or a remaining-budget header ran low. The summary gives `Stopped: rate limited`, `Stopped: rate limited, retry after <n> s` or `Stopped: <header> is <n>, below <threshold>`, and Linear's rate-limit headers with their reset times. | Nothing; the next run goes on after the reset. If every run stops, run less often or sync fewer documents. |
 | `linear-failed` | A request to Linear failed while the run read Linear's changes: `Capture partial, will continue: Linear failed <operation> (<error>).` | Nothing, unless it repeats; then see [Linear and GitHub request errors](#linear-and-github-request-errors). |
 | `write-failed` | Linear failed or rejected some writes. The summary's **Failed** table names each path, the operation and the error. | Nothing for a passing failure. For one that repeats, look up the error below. |
-| `state-moved` | A state ref moved while this run worked: another run, or a person, changed it. The run recorded nothing that the move could contradict. | Nothing; the next run writes again what is still missing. Do not push to the `refs/mdbisync/` refs by hand. |
+| `state-moved` | A state ref moved while this run worked: another run, or a person, changed it. The run recorded nothing that the move could contradict. When GitHub refused the record although no other run had moved the state refs (it can answer for a moment with refs from before the run's own last push), the run tried once more a few seconds later; the summary then says GitHub refused its push of the sync state twice. | Nothing; the next run writes again what is still missing. Do not push to the `refs/mdbisync/` refs by hand. |
 | `removal-held` | Linear did not return some documents while their place listed none, which is also how a blank answer looks: `Removal held for <n> files`. The files stay. | Nothing; the next run removes them if Linear still does not have them. |
 
 ## `container-cap`
@@ -304,7 +304,7 @@ instead of creating it twice.
 | --- | --- | --- |
 | `stopped` | Linear's rate limit stopped it. | Run it again after the reset time in the summary. |
 | `write-failed` | Linear failed or rejected a write; the **Failed** table names it. | Run it again; if the same document fails, look up its error. |
-| `state-moved` | A state ref moved while it worked: another run is working on this repository. | Wait for the other run, then run the initial sync again. Keep the sync workflow out of the repository, or disabled, during an initial sync. |
+| `state-moved` | A state ref moved while it worked: another run is working on this repository. Or, when the summary says GitHub refused its push of the sync state twice though no other run had moved the state refs, GitHub answered with refs from before the run's own last push, and the run's one further try met the same. | Wait for the other run, then run the initial sync again. Keep the sync workflow out of the repository, or disabled, during an initial sync. When no other run moved the refs, run it again with the same inputs: it goes on from its recorded progress. |
 | `container-cap` | See [`container-cap`](#container-cap). | |
 | `pull-request-failed` | From Linear: the state is recorded, but the pull request could not be opened. | Run it again with the same inputs to open it. |
 | `sync-branch-changed` | From Linear: the sync branch holds commits this initial sync did not make, so it recorded nothing. | Merge or close the sync branch's pull request and delete the branch, then run it again. |

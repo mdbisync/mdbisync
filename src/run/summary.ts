@@ -110,3 +110,9 @@ function trailingEntity(url: string, end: number): number {
   while (at > 0 && /[A-Za-z0-9]/.test(url[at - 1]!)) at--;
   return at < end - 1 && url[at - 1] === '&' ? at - 1 : -1;
 }
+
+/**
+ * The start of a `state-moved` outcome when the refused push that ended the run met only this run's own state on
+ * the remote (no other run moved a state ref), and its one further try was refused too.
+ */
+export const OWN_STATE_REFUSED = "GitHub refused this run's push of the sync state twice, though no other run had moved the state refs,";

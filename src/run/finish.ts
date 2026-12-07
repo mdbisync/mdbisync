@@ -13,7 +13,7 @@ import { writeReportFile } from './output.ts';
 import { type OperationOutcome, type RunWrites } from './operation.ts';
 import { type PreflightOutcome } from './preflight.ts';
 import { type RecordLeftOutRule } from '../codes.ts';
-import { type RefusedPush, landedRefs } from '../state/index.ts';
+import { type RefusedPush, landedRefs, refusalStands } from '../state/index.ts';
 import { type ConflictNotices } from '../sync/marks.ts';
 
 export interface RunReport {
@@ -103,7 +103,10 @@ export interface RunReport {
     moved?: boolean;
     reformattedCount?: number;
   } | null;
-  /** A push of this run was refused because a ref had moved under it: another run recorded first. */
+  /**
+   * A push of this run was refused because a ref had moved under it, and no further try of it went through
+   * (`refusalStands`).
+   */
   atomicPushRefused: boolean;
   /**
    * Refs of refused pushes that the remote holds at the value pushed (`landedRefs`); 0 expected, since every
@@ -111,7 +114,7 @@ export interface RunReport {
    * ref when the remote holds the push's whole result (another run pushed identical commits).
    */
   partialRefUpdates: number;
-  /** Each push refused for its leases; when git reported a ref updated, git's output, the value sent and the remote's refs. */
+  /** Each push refused for its leases, with git's output, the values sent, the remote's refs and any further try. */
   refusedPushes: RefusedPush[];
   /** A sync run skipped a document because it changed in Linear after the capture. */
   skippedConcurrentDocument: boolean;
@@ -362,7 +365,7 @@ function pathsOf(outcome: OperationOutcome): RunReport['paths'] {
 function raceFacts(outcome: OperationOutcome) {
   const write = outcome.sync?.write;
   return {
-    atomicPushRefused: outcome.refusedPushes.length > 0,
+    atomicPushRefused: outcome.refusedPushes.some(refusalStands),
     partialRefUpdates: outcome.refusedPushes.reduce((sum, push) => sum + landedRefs(push).length, 0),
     refusedPushes: [...outcome.refusedPushes],
     skippedConcurrentDocument: write?.skipped.some((entry) => entry.reason === 'edited-in-linear' || entry.reason === 'missing-in-linear') ?? false,
