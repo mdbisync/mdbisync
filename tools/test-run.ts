@@ -129,10 +129,20 @@ export function partCount(recordedMs: number | undefined): number {
   return recordedMs === undefined ? 1 : Math.min(MAX_PARTS, Math.max(1, Math.ceil(recordedMs / PART_MS)));
 }
 
-/** The files as the units they run as: each in as many parts as its recorded duration asks for. */
-export function unitsOf(files: readonly string[], recorded: Readonly<Record<string, number>>): Unit[] {
+/**
+ * Whether a test file's tests can run as parts: `tools/test-parts.ts` chooses among the tests a file registers
+ * through the `it` and `test` of `node:test`'s exports, which the default import (`import test from 'node:test'`)
+ * and `require('node:test')` pass by, so every part would run all of such a file's tests.
+ */
+export function splittable(source: string): boolean {
+  return !/\bimport\s+[\w$]+\s*(?:,\s*\{[^}]*\}\s*)?from\s*['"]node:test['"]|\brequire\(\s*['"]node:test['"]\s*\)/.test(source);
+}
+
+/** The files as the units they run as: each in as many parts as its recorded duration asks for, when it can run as parts. */
+export function unitsOf(files: readonly string[], recorded: Readonly<Record<string, number>>, read = (file: string) => readFileSync(file, 'utf8')): Unit[] {
   return files.flatMap((file) => {
-    const count = partCount(recorded[file]);
+    const wanted = partCount(recorded[file]);
+    const count = wanted > 1 && !splittable(read(file)) ? 1 : wanted;
     return Array.from({ length: count }, (_, index) => ({ file, index, count }));
   });
 }
@@ -267,8 +277,7 @@ async function main(): Promise<void> {
     ...(chosen.timeout === undefined ? {} : { timeout: chosen.timeout }),
   });
   let success = false;
-  const measured = new Map<string, number>();
-  const failedFiles = new Set<string>();
+  const completed: Completion[] = [];
   // The run's own summary, the one without a file, says whether it passed, as `node --test` decides its exit code.
   stream.on('test:summary', (data: { file?: string; success: boolean }) => { if (data.file === undefined) success = data.success; });
   // Each process the run starts completes once as a whole, named by the path it ran, after its tests: that
@@ -277,8 +286,7 @@ async function main(): Promise<void> {
     if (data.nesting !== 0 || data.file === undefined || resolve(data.name) !== resolve(data.file)) return;
     const file = fileOf.get(resolve(data.file));
     if (file === undefined) return;
-    measured.set(file, (measured.get(file) ?? 0) + data.details.duration_ms);
-    if (!data.details.passed) failedFiles.add(file);
+    completed.push({ file, ms: data.details.duration_ms, passed: data.details.passed });
   });
   // Every reporter reads all events: each gets its own copy.
   const copies = chosen.reporters.map(() => new PassThrough({ objectMode: true }));
@@ -294,15 +302,34 @@ async function main(): Promise<void> {
     mkdirSync(dirname(resolve(destination)), { recursive: true });
     await pipeline(reported, createWriteStream(resolve(destination)));
   }));
-  // Only a whole run says how long a file takes: not one cut short or filtered, nor a file that failed.
+  // Only a whole run says how long a file takes: not one cut short or filtered.
   if (!abort.signal.aborted && chosen.namePatterns.length === 0 && chosen.skipPatterns.length === 0) {
-    const durations = readDurations(DURATIONS_FILE);
-    for (const [key, ms] of measured) {
-      if (!failedFiles.has(key) && !isAbsolute(key) && !key.startsWith(`..${sep}`)) durations[key] = ms;
-    }
-    writeDurations(durations);
+    writeDurations({ ...readDurations(DURATIONS_FILE), ...wholeDurations(units, completed) });
   }
   process.exitCode = success && !abort.signal.aborted ? 0 : 1;
+}
+
+/** One test process of the run that completed: the file it ran a part of (or all of), how long it took, and whether it passed. */
+export interface Completion {
+  file: string;
+  ms: number;
+  passed: boolean;
+}
+
+/**
+ * The durations a run measured of the files inside the repository that it ran whole: every part of the file
+ * completed and passed. A file of which a shard ran only some parts, or a part failed, keeps its last duration.
+ */
+export function wholeDurations(units: readonly Unit[], completed: readonly Completion[]): Record<string, number> {
+  const parts = new Map(units.map((unit) => [unit.file, unit.count]));
+  const byFile = Map.groupBy(completed, (completion) => completion.file);
+  const durations: Record<string, number> = {};
+  for (const [file, runs] of byFile) {
+    if (isAbsolute(file) || file.startsWith(`..${sep}`)) continue;
+    if (runs.length !== parts.get(file) || runs.some((run) => !run.passed)) continue;
+    durations[file] = runs.reduce((sum, run) => sum + run.ms, 0);
+  }
+  return durations;
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

@@ -91,10 +91,10 @@ durations, and commit `test/durations.json`.
 
 The generated corpus takes about half a minute of CPU to build, so test files
 read it through `cachedCorpus` (`test/corpus/cache.ts`), which keeps one copy
-in `node_modules/.cache/test-corpus` until the generator, the fixture bank or
-`src/` changes. Sync tests that start from the same repositories and initial
-sync build them once per process and copy them for each test (`copyFixture`
-and `copyWorld`).
+in `node_modules/.cache/test-corpus` until the generator, the fixture bank,
+`package-lock.json` or `src/` changes. Sync tests that start from the same
+repositories and initial sync build them once per process and copy them for
+each test (`copyFixture` and `copyWorld`).
 
 `npm test` needs no network or accounts. Scenarios that commit as a person
 go through released pre-commit hooks, which need npm 11.16.0 or newer; with

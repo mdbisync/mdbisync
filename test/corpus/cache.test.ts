@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -69,8 +69,22 @@ test('waits for the copy a live process builds instead of building it again', as
   await exited;
 });
 
-test('builds the value itself when a live lock outlasts the wait', (t) => {
+test('takes over a live lock that outlasts the wait, and keeps the copy it builds', (t) => {
   const directory = folder(t);
   writeFileSync(join(directory, 'key.bin.lock'), String(process.pid));
   assert.equal(kept(directory, 'key', () => 'ours', 300), 'ours');
+  assert.equal(existsSync(join(directory, 'key.bin.lock')), false);
+  assert.equal(kept(directory, 'key', () => assert.fail('built again'), 300), 'ours');
+});
+
+test('takes over at once a lock that has named no process for a while', (t) => {
+  const directory = folder(t);
+  const lock = join(directory, 'key.bin.lock');
+  writeFileSync(lock, '');
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(lock, old, old);
+  const started = Date.now();
+  assert.equal(kept(directory, 'key', () => 'ours', 60_000), 'ours');
+  assert.ok(Date.now() - started < 10_000, 'waited for a lock no process holds');
+  assert.equal(kept(directory, 'key', () => assert.fail('built again'), 300), 'ours');
 });

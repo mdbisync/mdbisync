@@ -21,16 +21,18 @@ import { COLLISIONS, EDGE, EDGE_ZONE, LOOSE, preCommitConfig } from "./tree.ts";
 import { CHECK_TRAILER, CHECK_WORKFLOW, CHECK_WORKFLOW_PATH, type CheckEvent, checkStateMessage, readCheckState } from "./check-workflow.ts";
 import { SET_ASIDE_MESSAGE } from "../../src/sync/suspended.ts";
 
-// The default corpus, built once for the tests that only read it.
+// The default corpus for the tests that only read it: the kept copy, which the first test checks against a fresh build.
+// This file runs as several parts, and each part would otherwise build the corpus again.
 let defaultCorpus: ReturnType<typeof buildCorpus> | undefined;
 function corpus(): ReturnType<typeof buildCorpus> {
-  defaultCorpus ??= buildCorpus("a".repeat(40));
+  defaultCorpus ??= cachedCorpus("a".repeat(40));
   return defaultCorpus;
 }
 
-// First, while no test has read (or changed) the default corpus.
 test("the kept corpus the other test files read is the corpus the generator builds", () => {
-  assert.deepEqual(cachedCorpus("a".repeat(40)), corpus());
+  // The first call may build and keep the copy; the second reads the kept copy back, which is what the other files get.
+  cachedCorpus("a".repeat(40));
+  assert.deepEqual(cachedCorpus("a".repeat(40)), buildCorpus("a".repeat(40)));
 });
 
 test("every published slice carries the marker workflow for pull requests and tracked branches", () => {

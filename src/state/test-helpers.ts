@@ -124,20 +124,22 @@ export async function copyFixture(from: Fixture): Promise<Fixture> {
   const root = await temporaryDirectory('state-test-');
   // File by file and synchronously: a fixture is a few hundred small files, which `fs.cp` copies many times slower.
   const moves: Array<[string, string]> = [[pathToFileURL(from.root).href, pathToFileURL(root).href], [from.root, root]];
-  const copyFolder = (source: string, target: string, inGit: boolean) => {
+  /** Copies `source` to `target`; `inGit` is the path of `source` inside a repository's git folder ('' for the folder itself), when it is in one. */
+  const copyFolder = (source: string, target: string, inGit: string | undefined) => {
     mkdirSync(target, { recursive: true });
     for (const entry of readdirSync(source, { withFileTypes: true })) {
       const from = join(source, entry.name);
       const to = join(target, entry.name);
-      if (entry.isDirectory()) copyFolder(from, to, inGit || entry.name === '.git' || entry.name.endsWith('.git'));
+      const gitPath = inGit === undefined ? undefined : inGit === '' ? entry.name : `${inGit}/${entry.name}`;
+      if (entry.isDirectory()) copyFolder(from, to, gitPath ?? (entry.name === '.git' || entry.name.endsWith('.git') ? '' : undefined));
       else if (entry.isSymbolicLink()) symlinkSync(readlinkSync(from), to);
-      else if (inGit && (entry.name === 'config' || /[\\/]logs([\\/]|$)/.test(from))) {
-        // The repository's own paths: its remote's URL, and the clone and fetch lines of its reflogs.
+      else if (gitPath !== undefined && (gitPath === 'config' || gitPath === 'FETCH_HEAD' || gitPath.startsWith('logs/'))) {
+        // The repository's own paths: its remote's URL, and the clone and fetch lines of FETCH_HEAD and the reflogs.
         writeFileSync(to, moves.reduce((text, [old, now]) => text.split(old).join(now), readFileSync(from, 'utf8')), { mode: statSync(from).mode });
       } else copyFileSync(from, to);
     }
   };
-  copyFolder(from.root, root, false);
+  copyFolder(from.root, root, undefined);
   return fixtureAt(root);
 }
 

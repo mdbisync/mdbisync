@@ -23,6 +23,8 @@ const CACHE = join(ROOT, 'node_modules/.cache/test-corpus');
 const KEEP = 4;
 /** How long a process waits for another one's build before it builds the corpus itself. */
 const WAIT_MS = 10 * 60_000;
+/** How long a lock may name no process before it counts as left over. */
+const UNNAMED_MS = 10_000;
 
 /** Hashes the files under `dir` (sorted by path, with their paths) that `include` takes. */
 function hashTree(hash: ReturnType<typeof createHash>, dir: string, include: (path: string) => boolean): void {
@@ -44,7 +46,10 @@ function keyOf(hookRevision: string, seed: string, bankDir: string): string {
   hash.update('\0bank\0');
   hashTree(hash, bankDir, () => true);
   hash.update('\0src\0');
-  hashTree(hash, join(ROOT, 'src'), (path) => path.endsWith('.ts') && !path.endsWith('.test.ts'));
+  // Every file the product reads, data such as the vendored emoji table included; its tests do not change the corpus.
+  hashTree(hash, join(ROOT, 'src'), (path) => !path.endsWith('.test.ts'));
+  // The installed versions of the libraries the formatter runs on.
+  hash.update('\0lock\0').update(readFileSync(join(ROOT, 'package-lock.json')));
   return hash.digest('hex').slice(0, 32);
 }
 
@@ -74,9 +79,17 @@ function write(directory: string, file: string, value: unknown): void {
   const temporary = `${file}.${process.pid}`;
   writeFileSync(temporary, serialize(value));
   renameSync(temporary, file);
-  const others = readdirSync(directory).filter((name) => name.endsWith('.bin')).map((name) => join(directory, name)).filter((path) => path !== file);
-  others.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-  for (const old of others.slice(KEEP - 1)) rmSync(old, { force: true });
+  // Another process may remove a copy between the listing and its stat: such a copy is simply gone.
+  const others = readdirSync(directory)
+    .filter((name) => name.endsWith('.bin'))
+    .map((name) => join(directory, name))
+    .filter((path) => path !== file)
+    .flatMap((path) => {
+      const stat = statSync(path, { throwIfNoEntry: false });
+      return stat === undefined ? [] : [{ path, mtimeMs: stat.mtimeMs }];
+    });
+  others.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const old of others.slice(KEEP - 1)) rmSync(old.path, { force: true });
 }
 
 /**
@@ -110,17 +123,21 @@ export function kept<T>(directory: string, key: string, build: () => T, waitMs =
         rmSync(lock, { force: true });
       }
     }
-    // Another process builds it. A lock whose process is gone is left over from a build that was cut short.
+    // Another process builds it. A lock is left over from a build that was cut short when its process is gone, when
+    // it names no process well after it was made (its maker writes its id right away), or when it outlasts the wait
+    // (its process id may belong to another process by now): then this process takes it over and builds the copy.
     let owner = Number.NaN;
+    let age = 0;
     try {
       owner = Number(readFileSync(lock, 'utf8').trim() || Number.NaN);
+      age = Date.now() - statSync(lock).mtimeMs;
     } catch (error) {
-      // The build finished between the two reads: the next round reads its copy.
+      // The build finished between the reads: the next round reads its copy.
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw error;
     }
-    if (Number.isInteger(owner) && !alive(owner)) rmSync(lock, { force: true });
-    else if (Date.now() > deadline) return build();
+    const stale = Number.isInteger(owner) ? !alive(owner) : age > UNNAMED_MS;
+    if (stale || Date.now() > deadline) rmSync(lock, { force: true });
     else sleep(100);
   }
 }
