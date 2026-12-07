@@ -53,8 +53,8 @@ export interface Fixture {
   url: string;
   /** Clones the remote without checkout and without LFS content. */
   clone(name: string): Promise<Git>;
-  /** Commits files in the seeding working copy and pushes them to `branch`. */
-  seed(files: Record<string, Buffer | string>, options?: { lfs?: string[]; branch?: string; executable?: string[] }): Promise<void>;
+  /** Commits files in the seeding working copy, without the `remove` paths, and pushes them to `branch`. */
+  seed(files: Record<string, Buffer | string>, options?: { lfs?: string[]; branch?: string; executable?: string[]; remove?: string[] }): Promise<void>;
   /** Runs git in the bare remote. */
   remote: Git;
   cleanup(): Promise<void>;
@@ -192,6 +192,7 @@ function fixtureAt(root: string): Fixture {
         const lines = options.lfs.map((pattern) => `${pattern} filter=lfs diff=lfs merge=lfs -text\n`).join('');
         await writeFile(join(work, '.gitattributes'), lines);
       }
+      for (const path of options.remove ?? []) await rm(join(work, path));
       for (const [path, content] of Object.entries(files)) {
         await mkdir(dirname(join(work, path)), { recursive: true });
         await writeFile(join(work, path), content, { mode: options.executable?.includes(path) ? 0o755 : 0o644 });

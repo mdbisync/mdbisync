@@ -4815,7 +4815,13 @@ describe('the setup check step (run.check)', () => {
     assert.equal(check!.inputs['MDBISYNC_SYNC_BRANCH'], ctx.names.syncBranch);
     assert.equal(check!.inputs['MDBISYNC_STATE_REF_PREFIX'], ctx.names.refPrefix);
     assert.equal(check!.inputs['MDBISYNC_LINEAR_API_URL'], ctx.proxy!.url);
-    assert.equal(check!.inputs['MDBISYNC_REPORT_FILE'], join(ctx.runDir, 'engine-0', 'report.json'));
+    const rawReport = check!.inputs['MDBISYNC_REPORT_FILE']!;
+    const evidenceDir = join(ctx.runDir, 'engine-0');
+    assert.ok(rawReport);
+    assert.notEqual(rawReport, join(evidenceDir, 'report.json'));
+    assert.equal(existsSync(rawReport), false);
+    assert.deepEqual(JSON.parse(readFileSync(join(evidenceDir, 'report.json'), 'utf8')), CHECK_REPORT);
+    assert.equal(readFileSync(join(evidenceDir, 'summary.md'), 'utf8'), summary);
     assert.equal(check!.inputs['MDBISYNC_DIRECTION'], undefined);
     assert.equal(check!.inputs['MDBISYNC_CONFIRM'], undefined);
     // The check is the scenario's run 0; the dry run after it is run 1 and the last run.

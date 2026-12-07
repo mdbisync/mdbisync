@@ -690,7 +690,7 @@ head says “it merges after the suspended pull request, whose checks still run.
 Any other line stands for one of the codes (`conflict`, `merge-refused`,
 `merge-blocked`, `merge-misplaced`, `checks-missing`,
 `initial-pull-request-pending`, `state-moved`, `github-failed`,
-`head-unverified`, `push-rejected`), explained in
+`head-unverified`, `push-rejected`, `description-too-long`), explained in
 [the sync pull request](troubleshooting.md#the-sync-pull-request). The
 section also counts the files the pull request changes, and names the
 documents where pending edits on the sync branch met later edits
@@ -748,7 +748,8 @@ step stopped on a moved ref or on a GitHub request that may pass next time
 from there. A run fails when it needs a person: the setup check failed, GitHub refuses
 a merge again (`merge-blocked`), expected checks never started on the sync
 pull request (`checks-missing`), the sync pull request changes files that
-are not synchronized documents (`head-unverified`), GitHub merged a sync
+are not synchronized documents (`head-unverified`), its description cannot
+hold the checks its head must pass (`description-too-long`), GitHub merged a sync
 pull request where the sync had not checked it (`merge-misplaced`),
 GitHub refused the push to the sync branch (`push-rejected`) or refused a
 request for the sync pull request itself (`github-failed` with an HTTP 4xx

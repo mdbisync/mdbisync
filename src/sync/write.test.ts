@@ -1204,6 +1204,75 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal(other.archivedAt, undefined);
   });
 
+  /** A read of a document's body: by itself, or with others in one request. */
+  const readsBody = (call: { operationName?: string; variables?: Record<string, unknown> } | undefined, id: string) =>
+    call?.variables?.withContent === true && (call.operationName === 'GetDocument' ? call.variables.id === id : call.operationName === 'GetDocuments' && (call.variables.ids as string[]).includes(id));
+
+  it('removing many documents reads their bodies together and stays within the request budget', async () => {
+    const paths = Array.from({ length: 20 }, (_, index) => `eng/notes/note-${String(index).padStart(2, '0')}.md`);
+    await commit(Object.fromEntries(paths.map((path, index) => [path, `# Note ${index}\n\nA note. ${CANARY}\n`])));
+    assert.equal((await sync()).result.exitCode, 0);
+    await commit(Object.fromEntries(paths.map((path) => [path, null])));
+    const { result, report, graphql } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.sync?.trashed, paths);
+    // Each trash: one read right before it, and the trash; the bodies in one request. The end-to-end limit is 2.5 per
+    // written document plus 5 per run.
+    assert.ok(graphql <= 2.5 * paths.length + 5, `${graphql} requests`);
+  });
+
+  it('a removed leaf document trashed in Linear after its body is read counts as gone', async () => {
+    const guidePath = 'eng/notes/guide.md';
+    await commit({ [guidePath]: `# Guide\n\nHow to do things. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const guide = await documentOf(guidePath);
+    await commit({ [guidePath]: null });
+    const request = fakeFetch(world);
+    fetchOverride = async (input, init) => {
+      const response = await request(input, init);
+      const call = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) : undefined;
+      if (readsBody(call, guide.id)) {
+        guide.trashed = true;
+        touch(guide);
+      }
+      return response;
+    };
+    const { result, report, writes } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.ok(!writes.includes('TrashDocument'));
+    assert.deepEqual(report.sync?.trashed, [guidePath]);
+    assert.deepEqual(report.sync?.skipped, []);
+    assert.equal((await ids())[guidePath], undefined);
+  });
+
+  it('a removed leaf document stays when a page moves under it after its body is read', async () => {
+    const guidePath = 'eng/notes/guide.md';
+    await commit({
+      [guidePath]: `# Guide\n\nHow to do things. ${CANARY}\n`,
+      'eng/notes/other.md': `# Other\n\nElsewhere. ${CANARY}\n`,
+    });
+    assert.equal((await sync()).result.exitCode, 0);
+    const guide = await documentOf(guidePath);
+    const other = await documentOf('eng/notes/other.md');
+    await commit({ [guidePath]: null });
+    const request = fakeFetch(world);
+    fetchOverride = async (input, init) => {
+      const response = await request(input, init);
+      const call = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) : undefined;
+      if (readsBody(call, guide.id)) {
+        other.parentDocumentId = guide.id;
+        touch(other);
+      }
+      return response;
+    };
+    const { result, report, writes } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(guide.trashed, undefined);
+    assert.equal(other.archivedAt, undefined);
+    assert.ok(!writes.includes('TrashDocument'));
+    assert.deepEqual(report.sync?.skipped, [{ path: guidePath, reason: 'pages-remain' }]);
+  });
+
   it('a removed folder README stays when a page moves under it after its body is read', async () => {
     const readme = 'eng/notes/guides/README.md';
     const install = 'eng/notes/guides/install.md';
@@ -1220,7 +1289,7 @@ describe('sync: the tracked branch to Linear', () => {
     fetchOverride = async (input, init) => {
       const response = await request(input, init);
       const call = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) : undefined;
-      if (call?.operationName === 'GetDocument' && call.variables.id === guide.id && call.variables.withContent === true) {
+      if (readsBody(call, guide.id)) {
         other.parentDocumentId = guide.id;
         touch(other);
       }
@@ -1842,6 +1911,46 @@ describe('sync: the tracked branch to Linear', () => {
       assert.ok(run.report.sync?.skipped.some((entry) => entry.path === 'combined/topics/README.md' && entry.reason === 'edited-in-linear'), JSON.stringify(run.report.sync?.skipped));
     });
 
+    // Inside the synchronized places too: a reserved id another folder's page holds is not the new folder's.
+    it('a reserved id another folder\'s page holds does not make that page the new folder\'s', async () => {
+      await commit({ 'eng/notes/other/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const other = await pageOf('eng/notes/other');
+      const entries = JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>;
+      const parent = await rev('refs/mdbisync/ids');
+      const forged = await commitTree(fixture.remote, { parents: [parent], base: parent, identity: IDENTITY,
+        changes: new Map([['reserved-ids.json', JSON.stringify({ ...entries, 'eng/notes/guide.md': other.id }, null, 2) + '\n']]), message: 'Reserve an id' });
+      await fixture.remote.run(['update-ref', 'refs/mdbisync/ids', forged]);
+      await commit({ 'eng/notes/guide.md': file('guide'), 'eng/notes/guide/one.md': file('one') });
+      const run = await sync();
+      assert.equal(run.result.exitCode, 0, run.result.stderr);
+      assert.deepEqual([other.title, other.content, other.trashed], ['other', '# other\n', undefined]);
+      assert.equal((await folderPages())['eng/notes/other']?.id, other.id);
+      const guide = await documentOf('eng/notes/guide.md');
+      assert.ok(guide.id !== other.id);
+      assert.equal((await documentOf('eng/notes/guide/one.md')).parentDocumentId, guide.id);
+    });
+
+    it('one reserved id for two new folders\' texts makes neither the other\'s page', async () => {
+      await commit({ 'eng/notes/other/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const projectId = (await pageOf('eng/notes/other')).projectId as string;
+      // A page the record does not name yet: an earlier run made it for one of the texts and stopped.
+      const made = { id: 'doc-made', title: 'alpha', projectId, createdAt: '2026-01-03T00:00:00.000Z', content: '# alpha\n' };
+      const entries = JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>;
+      const parent = await rev('refs/mdbisync/ids');
+      const forged = await commitTree(fixture.remote, { parents: [parent], base: parent, identity: IDENTITY,
+        changes: new Map([['reserved-ids.json', JSON.stringify({ ...entries, 'eng/notes/alpha.md': made.id, 'eng/notes/beta.md': made.id }, null, 2) + '\n']]), message: 'Reserve an id twice' });
+      await fixture.remote.run(['update-ref', 'refs/mdbisync/ids', forged]);
+      await commit({ 'eng/notes/alpha.md': file('alpha'), 'eng/notes/alpha/one.md': file('one'), 'eng/notes/beta.md': file('beta'), 'eng/notes/beta/three.md': file('three') });
+      afterCapture(() => world.linear.documents.push(made));
+      await sync();
+      assert.deepEqual([made.title, made.content], ['alpha', '# alpha\n']);
+      const alpha = await documentOf('eng/notes/alpha.md');
+      const beta = await documentOf('eng/notes/beta.md');
+      assert.ok(alpha.id !== made.id && beta.id !== made.id && alpha.id !== beta.id);
+    });
+
     it('a folder page moved to another project after the run listed it stays there: the pass holds its move', async () => {
       await commit({ 'eng/notes/topics/one.md': file('one'), 'eng/notes/archive/old.md': file('old') });
       assert.equal((await sync()).result.exitCode, 0);
@@ -2455,6 +2564,243 @@ describe('sync: the tracked branch to Linear', () => {
       assert.deepEqual(await parked(), {});
       assert.equal(topics.parentDocumentId, x.id);
       assert.equal(p.trashed, true);
+      await settled();
+    });
+
+    it('a page left parked by a refused depth detour keeps its old folder\'s README document until it is placed', async () => {
+      await commit({ 'eng/notes/p/README.md': file('p'), 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf('eng/notes/p/topics');
+      const p = await documentOf('eng/notes/p/README.md');
+      const x = await pageOf('eng/notes/x');
+      assert.equal(topics.parentDocumentId, p.id);
+      // Git deletes `p`'s README with the move: its document goes through the trash of a file, not a folder's page.
+      await commit({ 'eng/notes/p/README.md': null }, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      const refused = await sync();
+      fetchOverride = undefined;
+      assert.equal(refused.result.exitCode, INCOMPLETE_EXIT_CODE, refused.result.stderr);
+      assert.equal(topics.parentDocumentId ?? null, null);
+      assert.equal(p.trashed, undefined, 'the parked page\'s parent was trashed');
+      const parked = async () => JSON.parse(await show('refs/mdbisync/ids:parked.json').catch(() => '{}')) as Record<string, string>;
+      assert.deepEqual(await parked(), { [topics.id]: p.id });
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      assert.deepEqual(await parked(), {});
+      assert.equal(topics.parentDocumentId, x.id);
+      assert.equal(p.trashed, true);
+      await settled();
+    });
+
+    it('a parked page someone trashes in Linear no longer keeps its old folder\'s README document', async () => {
+      await commit({ 'eng/notes/p/README.md': file('p'), 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf('eng/notes/p/topics');
+      const p = await documentOf('eng/notes/p/README.md');
+      await commit({ 'eng/notes/p/README.md': null }, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      assert.equal((await sync()).result.exitCode, INCOMPLETE_EXIT_CODE);
+      fetchOverride = undefined;
+      assert.equal(p.trashed, undefined);
+      // Trashed at the top level: it holds no parent any more, and git's deleted README goes too.
+      topics.trashed = true;
+      touch(topics);
+      for (let run = 0; run < 3 && p.trashed !== true; run += 1) assert.notEqual((await sync()).result.exitCode, 1);
+      assert.equal(p.trashed, true, 'the README document of a gone folder stayed for a trashed parked page');
+      await settled();
+    });
+
+    it('a parked page whose folder git then moves to the top level is not parked any more', async () => {
+      await commit({ 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/p/three.md': file('three'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf('eng/notes/p/topics');
+      const p = await pageOf('eng/notes/p');
+      await commit({}, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      const refused = await sync();
+      fetchOverride = undefined;
+      assert.equal(refused.result.exitCode, INCOMPLETE_EXIT_CODE, refused.result.stderr);
+      const parked = async () => JSON.parse(await show('refs/mdbisync/ids:parked.json').catch(() => '{}')) as Record<string, string>;
+      assert.deepEqual(await parked(), { [topics.id]: p.id });
+      // To get past the refusal, the user puts the folder at the zone's top level, where its page already is.
+      await commit({}, [['eng/notes/x/topics', 'eng/notes/topics']]);
+      const placed = await sync();
+      assert.equal(placed.result.exitCode, 0, placed.result.stderr);
+      assert.deepEqual(await parked(), {});
+      // The next capture reads the page where git has it: no move back under `p`.
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      assert.equal(topics.parentDocumentId ?? null, null);
+      assert.ok(await show('refs/heads/main:eng/notes/topics/one.md'));
+      await settled();
+    });
+
+    it('a parked page whose folder git moves to the top level of another project stays parked until it is there', async () => {
+      await commit({ 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/p/three.md': file('three'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf('eng/notes/p/topics');
+      const p = await pageOf('eng/notes/p');
+      const home = topics.projectId;
+      await commit({}, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      assert.equal((await sync()).result.exitCode, INCOMPLETE_EXIT_CODE);
+      fetchOverride = undefined;
+      const parked = async () => JSON.parse(await show('refs/mdbisync/ids:parked.json').catch(() => '{}')) as Record<string, string>;
+      assert.deepEqual(await parked(), { [topics.id]: p.id });
+      // The user puts the folder at the top of another project's folder; Linear refuses the move there.
+      await commit({}, [['eng/notes/x/topics', 'combined/topics']]);
+      world.linear.writes.reject = (operation, variables) => operation === 'UpdateDocument' && variables.id === topics.id && (variables.input as { projectId?: string } | undefined)?.projectId !== undefined;
+      const refused = await sync();
+      delete world.linear.writes.reject;
+      assert.equal(refused.report.complete, false);
+      assert.equal(topics.projectId, home);
+      assert.deepEqual(await parked(), { [topics.id]: p.id });
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      assert.deepEqual(await parked(), {});
+      assert.ok(topics.projectId !== home);
+      await settled();
+    });
+
+    /** Leaves `eng/notes/p/topics`'s page parked at the top level: Linear refuses every move of it under a parent. */
+    const parkTopics = async (others: Record<string, string>, name = 'topics') => {
+      await commit({ [`eng/notes/p/${name}/one.md`]: file('one'), 'eng/notes/x/two.md': file('two'), ...others });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf(`eng/notes/p/${name}`);
+      const p = await pageOf('eng/notes/p');
+      await commit({}, [[`eng/notes/p/${name}`, `eng/notes/x/${name}`]]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      assert.equal((await sync()).result.exitCode, INCOMPLETE_EXIT_CODE);
+      fetchOverride = undefined;
+      assert.deepEqual(JSON.parse(await show('refs/mdbisync/ids:parked.json')), { [topics.id]: p.id });
+      return { topics, p };
+    };
+
+    it('a parked page whose folder git moves to the top level under a new name stays parked until it is renamed', async () => {
+      const { topics, p } = await parkTopics({ 'eng/notes/p/three.md': file('three') });
+      await commit({}, [['eng/notes/x/topics', 'eng/notes/subjects']]);
+      world.linear.writes.reject = (operation, variables) => operation === 'UpdateDocument' && variables.id === topics.id && (variables.input as { title?: string } | undefined)?.title === 'subjects';
+      const refused = await sync();
+      delete world.linear.writes.reject;
+      assert.equal(refused.report.complete, false);
+      assert.equal(topics.title, 'topics');
+      assert.deepEqual(JSON.parse(await show('refs/mdbisync/ids:parked.json')), { [topics.id]: p.id });
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      assert.deepEqual([topics.title, topics.parentDocumentId ?? null], ['subjects', null]);
+      assert.equal(await show('refs/mdbisync/ids:parked.json').catch(() => null), null);
+      await settled();
+    });
+
+    it('a parked page of a collision-suffixed folder git moves to the top level is not parked any more', async () => {
+      await commit({ 'eng/notes/p/guides/one.md': file('First guide'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const p = await pageOf('eng/notes/p');
+      const now = new Date().toISOString();
+      const page = { id: 'other-guide', title: 'guides', projectId: p.projectId as string, parentDocumentId: p.id, createdAt: now, updatedAt: now, content: file('Other guide') };
+      world.linear.documents.push(page, { id: 'other-guide-child', title: 'details', projectId: p.projectId as string, parentDocumentId: page.id, createdAt: now, updatedAt: now, content: file('Details') });
+      await settle();
+      const path = Object.entries(await ids()).find(([, entry]) => entry.id === page.id)?.[0];
+      assert.ok(path !== undefined);
+      assert.match(path, /^eng\/notes\/p\/guides~[0-9a-f]{12}\/README\.md$/);
+      const name = posix.basename(posix.dirname(path));
+      await commit({}, [[`eng/notes/p/${name}`, `eng/notes/x/${name}`]]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === page.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      assert.equal((await sync()).result.exitCode, INCOMPLETE_EXIT_CODE);
+      fetchOverride = undefined;
+      assert.deepEqual(JSON.parse(await show('refs/mdbisync/ids:parked.json')), { [page.id]: p.id });
+      await commit({}, [[`eng/notes/x/${name}`, `eng/notes/${name}`]]);
+      const top = await sync();
+      assert.equal(top.result.exitCode, 0, top.result.stderr);
+      assert.deepEqual([page.title, page.parentDocumentId ?? null], ['guides', null]);
+      assert.equal(await show('refs/mdbisync/ids:parked.json').catch(() => null), null);
+      const next = await sync();
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+    });
+
+    it('a collision-suffixed folder moved to another folder in its place is recorded there, and its page keeps its title', async () => {
+      await commit({ 'eng/notes/p/guides/one.md': file('First guide'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const p = await pageOf('eng/notes/p');
+      const now = new Date().toISOString();
+      const page = { id: 'other-guide', title: 'guides', projectId: p.projectId as string, parentDocumentId: p.id, createdAt: now, updatedAt: now, content: file('Other guide') };
+      world.linear.documents.push(page, { id: 'other-guide-child', title: 'details', projectId: p.projectId as string, parentDocumentId: page.id, createdAt: now, updatedAt: now, content: file('Details') });
+      await settle();
+      const path = Object.entries(await ids()).find(([, entry]) => entry.id === page.id)?.[0] as string;
+      const name = posix.basename(posix.dirname(path));
+      await commit({}, [[`eng/notes/p/${name}`, `eng/notes/x/${name}`]]);
+      const moved = await sync();
+      assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+      assert.equal((await ids())[`eng/notes/x/${name}/README.md`]?.id, page.id, JSON.stringify(moved.report.sync?.skipped));
+      const next = await sync();
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+    });
+
+    it('a parked page whose folder name is its title as it stands goes to the top level and is not parked any more', async () => {
+      const { topics } = await parkTopics({}, 'topics%');
+      assert.equal(topics.title, 'topics%');
+      await commit({}, [['eng/notes/x/topics%', 'eng/notes/topics%']]);
+      const top = await sync();
+      assert.equal(top.result.exitCode, 0, top.result.stderr);
+      assert.deepEqual([topics.title, topics.parentDocumentId ?? null], ['topics%', null]);
+      assert.equal(await show('refs/mdbisync/ids:parked.json').catch(() => null), null);
+      const next = await sync();
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      await settled();
+    });
+
+    it('a parked page\'s old parent is trashed in the run that trashes the parked page', async () => {
+      const { topics, p } = await parkTopics({});
+      await commit({ 'eng/notes/x/topics/one.md': null });
+      const removed = await sync();
+      assert.equal(removed.result.exitCode, 0, removed.result.stderr);
+      assert.deepEqual([topics.trashed, p.trashed], [true, true]);
       await settled();
     });
 
@@ -3858,6 +4204,27 @@ describe('sync: the tracked branch to Linear', () => {
     assert.ok(!(review.content ?? '').includes('](plan.md)'), 'the relative link reached Linear');
     assert.equal(await rev('refs/mdbisync/linear^{tree}'), await rev('refs/heads/main^{tree}'));
     await assertIdempotent();
+  });
+
+  it('a refused reservation of another tracked file\'s id leaves links to that file as they are', async () => {
+    const plan = await documentOf('eng/notes/plan.md');
+    await commit({ 'eng/notes/review.md': `# Review\n\nSee [the plan](plan.md). ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    // A reservation in the unsigned state names the plan's id for a new file.
+    const entries = JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>;
+    const parent = await rev('refs/mdbisync/ids');
+    const forged = await commitTree(fixture.remote, { parents: [parent], base: parent, identity: IDENTITY,
+      changes: new Map([['reserved-ids.json', JSON.stringify({ ...entries, 'eng/notes/fresh.md': plan.id }, null, 2) + '\n']]), message: 'Reserve another file\'s id' });
+    await fixture.remote.run(['update-ref', 'refs/mdbisync/ids', forged]);
+    // The review still links the plan: its edit in git, with the new file, reaches its document.
+    await commit({ 'eng/notes/fresh.md': '# Fresh\n\nA new document.\n', 'eng/notes/review.md': `# Review\n\nSee [the plan](plan.md) again. ${CANARY}\n` });
+    const edited = await sync();
+    assert.equal(edited.result.exitCode, 0, edited.result.stderr);
+    assert.deepEqual(edited.report.sync?.skipped, []);
+    assert.ok((await documentOf('eng/notes/fresh.md')).id !== plan.id);
+    const review = await documentOf('eng/notes/review.md');
+    assert.ok((review.content ?? '').includes('again'), 'the edit did not reach the review');
+    assert.ok((review.content ?? '').includes(plan.id), 'the link no longer names the plan');
   });
 
   /** Leaves a file out with one commit, syncs, fixes it with another, syncs; the fix must reach the untouched document. */

@@ -352,6 +352,16 @@ describe('reports', () => {
     assert.match(markdown, /remove them from the list\): L2-01/);
   });
 
+  it('names failed setup initial syncs in the report and evidence summary', () => {
+    const withFailedSetup = {
+      ...report,
+      results: [...report.results, result('L2-02', 'env-blocked', { setupInitialSyncFailed: true })],
+    };
+    for (const rendered of [renderRunMarkdown(withFailedSetup), evidenceSummary(withFailedSetup)]) {
+      assert.match(rendered, /Setup initial sync failures \(fail the run\): L2-02\./);
+    }
+  });
+
   it('rewrite the status page from the latest result of each scenario, keeping other sections', () => {
     const dir = fresh('status-');
     const file = join(dir, 'test-status.md');

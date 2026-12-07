@@ -73,6 +73,19 @@ export interface InitialSyncPlan {
   leftOut: LeftOutEntry[];
   /** Absent: none. */
   pages?: PageEntry[];
+  /**
+   * Files to create whose document an unfinished run created and recorded (`PlanInput.resumedIds`): the confirmed run
+   * takes each by its id, so it is no new document in its container. `from`: the path the unfinished run recorded it
+   * for, when git renamed that file to `path` since. Absent: none.
+   */
+  adopted?: Array<{ path: string; documentId: string; from?: string }>;
+  /**
+   * Files this run leaves out whose document an unfinished run created and left waiting at the top level: the
+   * confirmed run keeps that document and moves it under its folder's page. `unchanged` when git's file is what the
+   * unfinished run wrote it from (`PlanInput.resumedUnchanged`): proven by its receipt too, the document is recorded as
+   * the file's. Else its id is reserved for the file, and the first sync takes it in beside the file. Absent: none.
+   */
+  waitingForLeftOut?: Array<{ path: string; documentId: string; unchanged?: true }>;
   /** Folders without a text that no listed page matches: the run creates a page for each, in its place. */
   newPages?: Array<{ folder: string; place: Place }>;
   /**
@@ -101,6 +114,27 @@ export interface PlanInput {
    * names, and neither written, trashed nor imported.
    */
   changed?: ReadonlyMap<string, LinearDocument | null>;
+  /**
+   * The document ids an unfinished initial sync recorded, by path, when this run resumes it. A file's recorded
+   * document that waits at the top level of the file's place for its folder's page, with the title this run gives the
+   * file, is never matched to another file by its title, which can be that other file's there. The confirmed run takes
+   * it by its id. One a person gave another title or moved under a page since is matched by its title.
+   */
+  resumedIds?: ReadonlyMap<string, string>;
+  /**
+   * Files git renamed since the tracked commits of the unfinished sync's runs, old path to new: a document recorded for
+   * the old path, waiting at the top level, is the renamed file's, unless a live document is recorded for the new path.
+   * One recorded for a file gone since stays as it is.
+   */
+  resumedRenames?: ReadonlyMap<string, string>;
+  /**
+   * By recorded id, the title path and place its document was created with: those of the first path an id was recorded
+   * for, in the tree of the run that recorded it. A waiting document keeps them until the placement pass moves it,
+   * whatever git did to its file and its folder's annotation since. Without them, the recorded path's in this tree.
+   */
+  resumedCreated?: ReadonlyMap<string, { title: string; place: Place }>;
+  /** Recorded paths whose file git holds as at every tracked commit of the unfinished sync's runs. */
+  resumedUnchanged?: ReadonlySet<string>;
 }
 
 /** Every place an annotation makes: each project, and each team zone (a team folder without a project). */
@@ -209,7 +243,66 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     return pathTitleChain(zone, path).join(SEGMENT);
   };
   const changed = input.changed ?? new Map<string, LinearDocument | null>();
-  const touched = touchedTitles(input);
+  // The file each document an unfinished run recorded is for (`resumedIds`): any file it maps, synchronized or not.
+  // Its place and title path are those of the path the stopped run wrote it for: where it waits. Its file is that path
+  // now (`resumedRenames` follows a file git renamed since), absent when the file is gone.
+  const mappedFiles = new Map([...mapping.documents, ...mapping.leftOut, ...mapping.unsynced].map((file) => [file.path, file]));
+  // Each zone folder with its place, deepest first: a place may take more than one folder.
+  const zoneList = [...mapping.zones.values()].map((zone) => ({
+    folder: zoneFolder(zone),
+    place: (zone.project !== undefined ? { kind: 'project', team: zone.team, project: zone.project } : { kind: 'team', team: zone.team }) as Place,
+  })).sort((a, b) => b.folder.length - a.folder.length);
+  const zoneOf = (path: string) => zoneList.find(({ folder }) => folder === '' || path.startsWith(`${folder}/`));
+  // A path the mapping no longer holds (deleted or renamed since) takes its title path from its own zone folder.
+  const titleOf = (path: string) => {
+    const zone = zoneOf(path);
+    return titlePaths.get(path) ?? (zone !== undefined && isMarkdownPath(path) ? pathTitleChain(zone.folder, path).join(SEGMENT) : undefined);
+  };
+  // A file renamed onto a path whose recorded document is live keeps that path's own document. An id recorded there
+  // with no live document (its create never happened) does not.
+  const listedIds = new Set(input.places.flatMap(({ documents }) => documents.map((document) => document.id)));
+  const recordedLive = new Set([...(input.resumedIds ?? [])].filter(([, id]) => listedIds.has(id)).map(([path]) => path));
+  const recordedOwners = new Map<string, { recorded: string; file?: string; place: Place; titles: string[] }>();
+  for (const [path, id] of input.resumedIds ?? []) {
+    const created = input.resumedCreated?.get(id);
+    const place = created?.place ?? mappedFiles.get(path)?.place ?? zoneOf(path)?.place;
+    if (place === undefined) continue;
+    const renamed = input.resumedRenames?.get(path);
+    const now = renamed !== undefined && !recordedLive.has(renamed) ? renamed : path;
+    const file = mappedFiles.get(now);
+    const titles = created !== undefined ? [created.title] : (titleOf(path) === undefined ? [] : [titleOf(path) as string]);
+    recordedOwners.set(id, { recorded: path, ...(file === undefined ? {} : { file: now }), place, titles });
+  }
+  /**
+   * Whether a listed document recorded for a file waits for that file's folder's page: at the top level of the file's
+   * place, with the file's own title, while the file lies below a folder. There titles would not find it for that
+   * file, and may find it for another.
+   */
+  const waiting = (place: Place, document: LinearDocument, titlePath: string) => {
+    const owner = recordedOwners.get(document.id);
+    if (owner === undefined || placeKey(owner.place) !== placeKey(place) || titlePath.includes(SEGMENT)) return false;
+    return owner.titles.some((title) => {
+      const own = title.split(SEGMENT);
+      return own.length > 1 && document.title.normalize('NFC') === (own.at(-1) as string).normalize('NFC');
+    });
+  };
+  // A changed document that waits for its file's folder's page leaves out only that file (below), not the files of the
+  // title it holds at the top level.
+  const changedRecorded = new Set(input.places.flatMap(({ place, documents }) => {
+    const titlePath = listedTitlePaths(documents, SEGMENT);
+    return documents.filter((document) => changed.has(document.id) && waiting(place, document, titlePath(document))).map((document) => document.id);
+  }));
+  // Its title there is exempt; a title it holds now elsewhere (renamed or moved during the read) is touched as usual.
+  const touchedByOthers = touchedTitles({ places: input.places, changed: new Map([...changed].filter(([id]) => !changedRecorded.has(id))) });
+  const waitingNow = new Set(input.places.flatMap(({ documents }) => {
+    const titlePath = listedTitlePaths(documents, SEGMENT);
+    return documents.flatMap((document) => {
+      const current = changedRecorded.has(document.id) ? changed.get(document.id) : undefined;
+      if (!current || (current.title === document.title && current.parentId === document.parentId && current.projectId === document.projectId && current.teamId === document.teamId)) return [];
+      return [titlePath({ ...current, id: document.id }).normalize('NFC')];
+    });
+  }));
+  const touched = (place: Place, title: string) => touchedByOthers(place, title) || waitingNow.has(title.normalize('NFC'));
   // Titles of left-out files, by place: their documents stay untouched.
   const leftOutTitles = new Map<string, string>();
   const holdTitles = (place: Place, path: string) => {
@@ -234,9 +327,13 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   }
   const live = (document: LinearDocument) => !document.trashed && document.archivedAt === null;
   const synced: MappedDocument[] = [];
+  // A file whose recorded document changed away from its title path during this run's read waits too, so it gets no
+  // second document.
+  const changedOwners = new Set([...changedRecorded].map((id) => recordedOwners.get(id)?.file));
   for (const document of mapping.documents) {
     lint(document.path, document.nesting.title);
     if (touchedFile(document.place, document.path)) leaveOut(document.path, ['changed-during-run']);
+    if (changedOwners.has(document.path)) leaveOut(document.path, ['changed-during-run']);
     if (leftOut.has(document.path)) holdTitles(document.place, document.path);
     else synced.push(document);
   }
@@ -251,6 +348,30 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   }
   const matched = new Set<string>();
   const matchedPages = new Set<string>();
+  // The documents an unfinished run recorded for files that wait for those files' folders' pages (`waiting`): neither
+  // they nor their files are matched by title. The confirmed run takes such a document by its id as a document it
+  // created; one whose file is not synchronized this run stays as it is. One a person gave another title or moved
+  // under a page is matched by its title, like any document.
+  const held = new Set<string>();
+  const heldFiles = new Set<string>();
+  for (const { place, documents } of input.places) {
+    const titlePath = listedTitlePaths(documents, SEGMENT);
+    for (const document of documents) {
+      const owner = recordedOwners.get(document.id);
+      if (owner === undefined || !live(document) || changed.has(document.id) || !waiting(place, document, titlePath(document))) continue;
+      held.add(document.id);
+      // A file gone since or moved to another place leaves its document as it is; one not synchronized now keeps it.
+      const file = owner.file === undefined ? undefined : mappedFiles.get(owner.file);
+      if (file === undefined || file.place === undefined || placeKey(file.place) !== placeKey(place)) continue;
+      if (leftOut.has(file.path)) {
+        (plan.waitingForLeftOut ??= []).push({ path: file.path, documentId: document.id,
+          ...(owner.recorded === file.path && input.resumedUnchanged?.has(file.path) === true ? { unchanged: true as const } : {}) });
+        continue;
+      }
+      heldFiles.add(file.path);
+      (plan.adopted ??= []).push({ path: file.path, documentId: document.id, ...(owner.recorded === file.path ? {} : { from: owner.recorded }) });
+    }
+  }
   const occupied = new Set([...mapping.documents, ...mapping.leftOut, ...mapping.unsynced].map((file) => file.path));
   for (const { place, documents } of input.places) {
     const folder = folders.get(placeKey(place)) ?? '';
@@ -268,7 +389,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     const shown = (document: LinearDocument) => titlePath(document).replaceAll(SEGMENT, '/');
     const oldestFirst = [...documents].sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id));
     for (const document of oldestFirst) {
-      if (!live(document)) continue;
+      if (!live(document) || held.has(document.id) || changedRecorded.has(document.id)) continue;
       const key = titleIn(place, titlePath(document));
       // A title a changed document holds is taken by nothing this run: no document of it is written, trashed or
       // imported. A changed document without a file is reported by its id (see `wouldBeAt`).
@@ -287,6 +408,9 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
         continue;
       }
       const file = filesByTitle.get(key);
+      // A document with the title path of a file whose waiting document the run adopts stays as it is: the run
+      // writes that file into the adopted one.
+      if (file !== undefined && heldFiles.has(file.path)) continue;
       if (file !== undefined && !matched.has(file.path)) {
         matched.add(file.path);
         plan.overwrite.push({ path: file.path, title: file.title, place, documentId: document.id });
@@ -342,15 +466,36 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   if (plan.parents !== undefined) plan.parents = byPath(plan.parents);
   plan.leftOut = byPath([...leftOut.values()]);
   pages.sort((a, b) => compare(a.folder, b.folder));
-  plan.newPages = newFolderPages(mapping, plan);
+  plan.newPages = newFolderPages(mapping, plan, changed);
   return plan;
 }
 
 /**
- * The folders a run gives a new page, as the writer makes them: while a file the plan writes lies below one, when its
- * text is not written (none, or left out) and no page in Linear is kept for it or matched by its left-out text.
+ * The plan as the link provenance reads it: a file whose recorded document the run adopts has an existing document,
+ * as an overwritten file has, so its links are checked the same way.
  */
-export function newFolderPages(mapping: RepositoryMapping, plan: Pick<InitialSyncPlan, 'create' | 'overwrite' | 'leftOut' | 'pages'>): Array<{ folder: string; place: Place }> {
+export function provenancePlan(plan: InitialSyncPlan): { create: CreateEntry[]; overwrite: Array<{ path: string; documentId: string }> } {
+  return { create: newDocuments(plan), overwrite: [...plan.overwrite, ...(plan.adopted ?? [])] };
+}
+
+/** The files a run creates a document for: those it plans to create but for those whose document it adopts. */
+export function newDocuments(plan: Pick<InitialSyncPlan, 'create' | 'adopted'>): CreateEntry[] {
+  const adopted = new Set((plan.adopted ?? []).map((entry) => entry.path));
+  return plan.create.filter((entry) => !adopted.has(entry.path));
+}
+
+/** What a confirmed run adds to its containers: the files it creates, but for those it adopts, and the new pages. */
+export function plannedAdditions(plan: InitialSyncPlan): Array<{ place: Place }> {
+  return [...newDocuments(plan), ...(plan.newPages ?? [])];
+}
+
+/**
+ * The folders a run gives a new page, as the writer makes them: while a file the plan writes lies below one, when its
+ * text is not written (none, or left out) and no page in Linear is kept for it or matched by its left-out text. A page
+ * that changed between the listing and the read (`PlanInput.changed`) is not one the writer takes, so its folder gets
+ * a new page.
+ */
+export function newFolderPages(mapping: RepositoryMapping, plan: Pick<InitialSyncPlan, 'create' | 'overwrite' | 'leftOut' | 'pages'>, changed: PlanInput['changed'] = new Map()): Array<{ folder: string; place: Place }> {
   const kept = new Set((plan.pages ?? []).map((page) => page.folder));
   const written = new Set([...plan.create, ...plan.overwrite].map((entry) => entry.path));
   const leftOut = new Map(plan.leftOut.map((entry) => [entry.path, entry]));
@@ -361,7 +506,8 @@ export function newFolderPages(mapping: RepositoryMapping, plan: Pick<InitialSyn
       const folder = inZone(parent.folder);
       const text = parent.text === undefined ? undefined : inZone(parent.text);
       if (kept.has(folder) || ![...written].some((path) => path.startsWith(`${folder}/`))) continue;
-      if (text === undefined || (!written.has(text) && leftOut.get(text)?.documentId === undefined)) pages.push({ folder, place });
+      const matched = text === undefined ? undefined : leftOut.get(text)?.documentId;
+      if (text === undefined || (!written.has(text) && (matched === undefined || changed.has(matched)))) pages.push({ folder, place });
     }
   }
   return pages.sort((a, b) => compare(a.folder, b.folder));

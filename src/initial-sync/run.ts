@@ -5,10 +5,16 @@
 import { assessCapacity, containerKey, readContainerDocuments } from '../run/capacity.ts';
 import { type LinearDocument } from '../linear/index.ts';
 import { type RunContext } from '../run/preflight.ts';
-import { readBlobs, readUploads } from '../state/index.ts';
-import { type InitialSyncPlan, type PlaceDocuments, type PlanInput, annotatedPlaces, leaveOutAtWrite, newFolderPages, planInitialSync } from './plan.ts';
+import { parseInitialSyncProgress, readBlobs, readIds, readInitialSyncProgress, readUploads } from '../state/index.ts';
+import { type InitialSyncPlan, type PlaceDocuments, type PlanInput, SEGMENT, annotatedPlaces, leaveOutAtWrite, newFolderPages, pathTitleChain, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
 import { predictUploadLeaveOuts } from './uploads.ts';
 import { readPlainLinkProvenance } from './provenance.ts';
+import { renamesBetween } from '../sync/merge.ts';
+import { zoneAt } from '../sync/tracked-places.ts';
+import { listPaths } from '../state/objects.ts';
+import { MAPPING_TREE_BYTES } from '../mapping/blobs.ts';
+import { type Place, isMarkdownPath, placeOf, zoneFolder } from '../mapping/index.ts';
+import { folderOf } from '../mapping/annotations.ts';
 
 export interface PlanSources {
   input: PlanInput;
@@ -71,13 +77,79 @@ export function unchangedSince(now: LinearDocument, before: LinearDocument): boo
  */
 export async function planFromRepository(context: RunContext, options: { remote: string; cap?: number | undefined }): Promise<InitialSyncPlan> {
   const sources = await readPlanSources(context);
-  const plan = planInitialSync(sources.input);
+  const plan = planInitialSync({ ...sources.input, ...(await resumedIds(context)) });
   // Counted as the confirmed run counts them: before the uploads leave any document out.
-  plan.capacity = assessCapacity(context, sources.containers, [...plan.create, ...(plan.newPages ?? [])], options.cap);
+  plan.capacity = assessCapacity(context, sources.containers, plannedAdditions(plan), options.cap);
   const uploads = await readUploads(context.git, context.fetched.state.uploads, context.pushedKey);
   // The provenance the confirmed run rebuilds, so the dry run leaves out what it would.
-  const { plainFiles, unknown } = await readPlainLinkProvenance(context.git, context.fetched.state, context.fetched.tracked, plan, 'git-to-linear');
+  const { plainFiles, unknown } = await readPlainLinkProvenance(context.git, context.fetched.state, context.fetched.tracked, provenancePlan(plan), 'git-to-linear');
   const predicted = leaveOutAtWrite(plan, await predictUploadLeaveOuts(context.git, context.fetched.tracked, plan, sources.input.texts, uploads, { remote: options.remote, plainFiles, unknownProvenance: unknown }));
   // The folder pages as the confirmed run makes them, after those leave-outs; the counts above stay as they were.
   return { ...predicted, newPages: newFolderPages(context.mapping, predicted) };
+}
+
+/**
+ * The ids an unfinished initial sync recorded, by path, while the `ids` ref is at its progress commit: a resumed run
+ * keeps its documents by them, and matches none that waits at the top level for its file to another file by its title
+ * (`PlanInput.resumedIds`). With them, the files git renamed since the stopped run's tracked commit
+ * (`PlanInput.resumedRenames`).
+ */
+export async function resumedIds(context: RunContext): Promise<Pick<PlanInput, 'resumedIds' | 'resumedRenames' | 'resumedCreated' | 'resumedUnchanged'>> {
+  const { git, fetched } = context;
+  const progress = await readInitialSyncProgress(git, fetched.state.ids);
+  if (progress === null) return {};
+  const ids = new Map([...(await readIds(git, fetched.state.ids))].map(([path, entry]) => [path, entry.id]));
+  // Each run of the unfinished sync recorded the commit it wrote from, newest first, until the first commit that is not
+  // its progress. A path recorded by an earlier run may have been renamed since that commit, also when a later run
+  // stopped before it took the rename in; and the first path an id was recorded for, in that run's tree, is the title
+  // and place its document was created with.
+  const tracked = new Set<string>();
+  const firstRecorded = new Map<string, { path: string; tracked: string }>();
+  const BATCH = 64;
+  walk: for (let skip = 0; ; skip += BATCH) {
+    const log = (await git.text(['log', `--max-count=${BATCH}`, `--skip=${skip}`, '--format=%H%x00%B%x00', fetched.state.ids as string])).split('\0');
+    if (log.length < 2) break;
+    for (let index = 0; index + 1 < log.length; index += 2) {
+      const commit = (log[index] as string).trim();
+      const recorded = parseInitialSyncProgress(log[index + 1] as string);
+      if (recorded === null) break walk;
+      if (recorded.tracked === null) continue;
+      if (recorded.tracked !== fetched.tracked) tracked.add(recorded.tracked);
+      for (const [path, entry] of await readIds(git, commit)) firstRecorded.set(entry.id, { path, tracked: recorded.tracked });
+    }
+  }
+  const renames = new Map<string, string>();
+  const commits = new Map<string, boolean>();
+  const isCommit = async (oid: string) => commits.get(oid) ?? commits.set(oid, (await git.objectInfo(oid))?.type === 'commit').get(oid)!;
+  for (const from of tracked) {
+    // Without that commit (the branch was rewritten), no rename since it is known: its documents stay as they are.
+    if (!(await isCommit(from))) continue;
+    for (const [old, renamed] of await renamesBetween(git, from, fetched.tracked)) if (!renames.has(old)) renames.set(old, renamed);
+  }
+  // The recorded files git holds as at every run's tracked commit: what the unfinished sync wrote them from.
+  const blobsAt = async (commit: string) => new Map((await listPaths(git, commit, [...ids.keys()], MAPPING_TREE_BYTES)).map((entry) => [entry.path, entry.oid]));
+  const now = await blobsAt(fetched.tracked);
+  const unchanged = new Set([...now.keys()]);
+  for (const from of tracked) {
+    if (!(await isCommit(from))) {
+      unchanged.clear();
+      break;
+    }
+    const then = await blobsAt(from);
+    for (const path of [...unchanged]) if (then.get(path) !== now.get(path)) unchanged.delete(path);
+  }
+  const created = new Map<string, { title: string; place: Place }>();
+  const zones = new Map<string, Awaited<ReturnType<typeof zoneAt>>>();
+  for (const id of new Set(ids.values())) {
+    const first = firstRecorded.get(id);
+    if (first === undefined || !isMarkdownPath(first.path) || !(await isCommit(first.tracked))) continue;
+    const folder = folderOf(first.path);
+    const key = `${first.tracked}\0${folder}`;
+    if (!zones.has(key)) zones.set(key, await zoneAt(git, first.tracked, folder));
+    const zone = zones.get(key);
+    if (zone === undefined || zone === null) continue;
+    created.set(id, { title: pathTitleChain(zoneFolder(zone), first.path).join(SEGMENT), place: placeOf(zone) });
+  }
+  return { resumedIds: ids, ...(renames.size === 0 ? {} : { resumedRenames: renames }), ...(created.size === 0 ? {} : { resumedCreated: created }),
+    ...(unchanged.size === 0 ? {} : { resumedUnchanged: unchanged }) };
 }

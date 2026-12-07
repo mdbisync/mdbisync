@@ -5,7 +5,7 @@ import { OWN_STATE_REFUSED, cell, nameCell, placeLabel } from '../run/summary.ts
 import { type ContainerCapacity, renderCapacity } from '../run/capacity.ts';
 import { describeStop } from '../linear/index.ts';
 import { type ConfirmedResult } from './confirm.ts';
-import { type InitialSyncPlan, type LeftOutEntry } from './plan.ts';
+import { type InitialSyncPlan, type LeftOutEntry, newDocuments } from './plan.ts';
 import { type ReversePlan, type ReverseResult } from './reverse.ts';
 import type { Direction } from '../state/index.ts';
 
@@ -19,6 +19,16 @@ export interface PlanReport {
   confirm: boolean;
   plan: {
     create: string[];
+    /**
+     * Files whose document an unfinished initial sync to Linear created and a resumed run keeps by its id: neither
+     * created nor counted as new. Present only when there are any.
+     */
+    adopt?: string[];
+    /**
+     * Left-out files whose document an unfinished initial sync to Linear created: a resumed run keeps it beside the
+     * file, with its id reserved for it. Present only when there are any.
+     */
+    keepForLeftOut?: string[];
     overwrite: string[];
     trash: string[];
     /** Files an initial sync from Linear would remove from the tracked branch. */
@@ -37,12 +47,16 @@ export interface PlanReport {
 
 export function toPlanReport(plan: InitialSyncPlan, direction: Direction, confirm: boolean): PlanReport {
   const paths = (entries: Array<{ path: string }>) => entries.map((entry) => entry.path);
+  const adopt = paths(stillAdopted(plan)).sort(compare);
+  const keepForLeftOut = paths(plan.waitingForLeftOut ?? []).sort(compare);
   return {
     capacity: plan.capacity ?? [],
     direction,
     confirm,
     plan: {
-      create: paths(plan.create),
+      create: paths(newDocuments(plan)),
+      ...(adopt.length === 0 ? {} : { adopt }),
+      ...(keepForLeftOut.length === 0 ? {} : { keepForLeftOut }),
       overwrite: paths(plan.overwrite),
       trash: paths(plan.trash),
       remove: [],
@@ -55,6 +69,12 @@ export function toPlanReport(plan: InitialSyncPlan, direction: Direction, confir
   };
 }
 
+/** The files whose document a resumed run adopts and still writes: not those it now leaves out at the write. */
+function stillAdopted(plan: InitialSyncPlan): NonNullable<InitialSyncPlan['adopted']> {
+  const created = new Set(plan.create.map((entry) => entry.path));
+  return (plan.adopted ?? []).filter((entry) => created.has(entry.path));
+}
+
 /** Markdown for the job summary of a dry run. */
 export function renderDryRun(plan: InitialSyncPlan): string {
   const lines = [
@@ -62,13 +82,18 @@ export function renderDryRun(plan: InitialSyncPlan): string {
     '',
     'Nothing was written. Run again with `confirm` set to `true` to make Linear equal to the tracked branch:',
     '',
-    `- create ${count(plan.create.length, 'document')}${folderPages(plan.newPages?.length ?? 0)};`,
+    `- create ${count(newDocuments(plan).length, 'document')}${folderPages(plan.newPages?.length ?? 0)};`,
+    ...(stillAdopted(plan).length === 0 ? [] : [`- keep ${count(stillAdopted(plan).length, 'document')} an unfinished run created for its file, by its id;`]),
+    ...((plan.waitingForLeftOut ?? []).length === 0 ? [] : [`- keep ${count((plan.waitingForLeftOut ?? []).length, 'document')} an unfinished run created for a file left out now, for that file;`]),
     `- overwrite ${count(plan.overwrite.length, 'document')} with the file's text (same document, comments kept);`,
     `- move ${count(plan.trash.length, 'document')} without a file to Linear's trash, from which they can be restored;`,
     `- leave out ${count(plan.leftOut.length, 'file')}, which stay in git only until they are fixed.`,
     '',
   ];
-  pushTable(lines, 'Create', ['Path', 'In Linear'], plan.create.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place))]), true);
+  pushTable(lines, 'Create', ['Path', 'In Linear'], newDocuments(plan).map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place))]), true);
+  const adopted = new Map((plan.adopted ?? []).map((entry) => [entry.path, entry.documentId]));
+  pushTable(lines, 'Keep from the unfinished run', ['Path', 'In Linear', 'Document'], plan.create.filter((entry) => adopted.has(entry.path))
+    .map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(adopted.get(entry.path) as string)]), true);
   pushTable(lines, 'Create folder pages', ['Folder', 'In Linear'], (plan.newPages ?? []).map((page) => [nameCell(page.folder), nameCell(placeLabel(page.place))]), false);
   pushTable(lines, 'Overwrite', ['Path', 'In Linear', 'Document'], plan.overwrite.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
   pushTable(lines, 'Move to trash', ['Path', 'In Linear', 'Document'], plan.trash.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);

@@ -72,6 +72,23 @@ describe('sync: pull request suspension', () => {
     assertNoRerun();
   });
 
+  it('suspends nothing when the suspended pull request\'s description cannot name the checks its head must pass', async () => {
+    const path = 'eng/notes/plan.md';
+    await editInLinear(path, `# Plan\n\nA new step. ${CANARY}\n`);
+    await sync();
+    const head = await rev(SYNC_BRANCH);
+    // A 256-job matrix with long names, one of them failed: the suspended head would expect them all.
+    checksOn(head, Array.from({ length: 256 }, (_, index) => ({ name: `${'build and test on every platform '.repeat(7)}${index}`, status: 'completed' as const, conclusion: index === 0 ? 'failure' as const : 'success' as const })));
+    const run = await sync();
+    assert.equal(run.result.exitCode, SETUP_FAILED_EXIT_CODE, run.result.stderr);
+    assert.match(run.result.stderr, /setup error \(description-too-long\)/);
+    // Nothing of the suspension is published: the normal pull request stays open on its head, no suspended branch.
+    assert.equal(h.world.github.pullRequests[0]?.state, 'open');
+    assert.equal(await rev(SYNC_BRANCH), head);
+    await assert.rejects(rev('refs/heads/mdbisync/suspended'));
+    assert.equal(openPullRequests().length, 1);
+  });
+
   it('a move whose record failed a check waits in the suspended lane, and no record-only pull request reopens meanwhile', async () => {
     h.world.linear.projects.push({ id: 'project-archive', name: 'Archive', teamIds: ['team-eng'] });
     await gitEdit('eng/notes/README.md', `---\nlinear-project: Archive\n---\n\n# Field notes\n\n${CANARY}\n`);

@@ -101,6 +101,7 @@ describe('the exit status of each sync pull request code alone', () => {
     'suspended-bases-unknown': 'failure',
     'suspended-episode-unverified': 'failure',
     'push-rejected': 'failure',
+    'description-too-long': 'failure',
   };
   for (const code of PULL_REQUEST_CODES) {
     it(`${code} ends the run with ${expected[code]}`, () => {

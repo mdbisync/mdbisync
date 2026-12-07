@@ -15,6 +15,7 @@
 // A scenario on the expected-red list that passes is reported and fails the
 // run (`runGate`): the list must shrink, or a later regression in that
 // scenario would count as expected-red and stay hidden.
+// A failed setup initial sync also fails the gate, whatever stopped it.
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +50,14 @@ export class EnvBlockedError extends Error {
   }
 }
 
+/** Setup could not complete its initial sync, so the batch fails the gate. */
+export class SetupInitialSyncError extends EnvBlockedError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SetupInitialSyncError';
+  }
+}
+
 /** The harness cannot perform a step yet; this is the harness's failure, never the product's. */
 export class HarnessGapError extends Error {
   constructor(step: string) {
@@ -77,6 +86,8 @@ export interface ScenarioResult {
   runId: string;
   result: Result;
   reason?: string;
+  /** Set when setup could not complete its initial sync. */
+  setupInitialSyncFailed?: true;
   /** Set when an expected-red scenario passed. */
   unexpectedPass?: boolean;
   startedAt: string;
@@ -123,17 +134,23 @@ export function unexpectedPasses(results: readonly ScenarioResult[]): string[] {
   return results.filter((result) => result.unexpectedPass === true).map((result) => result.id);
 }
 
+/** The ids of scenarios whose setup could not complete its initial sync. */
+export function setupInitialSyncFailures(results: readonly ScenarioResult[]): string[] {
+  return results.filter((result) => result.setupInitialSyncFailed === true).map((result) => result.id);
+}
+
 /**
- * Whether a run of these results passes: no scenario failed, every cleanup
- * held, and no scenario on the expected-red list passed. The messages say what
- * failed the run, with the ids that passed while listed and what to do with them.
+ * The gate fails on a scenario failure, a failed setup initial sync, a failed
+ * cleanup or an unexpected pass. Each message names the affected scenarios.
  */
 export function runGate(results: readonly ScenarioResult[]): { ok: boolean; messages: string[] } {
   const messages: string[] = [];
   const failed = results.filter((result) => result.result === 'fail').map((result) => result.id);
+  const setupFailed = setupInitialSyncFailures(results);
   const cleanup = results.filter((result) => !result.cleanup.ok).map((result) => result.id);
   const passing = unexpectedPasses(results);
   if (failed.length > 0) messages.push(`failed: ${failed.join(', ')}`);
+  if (setupFailed.length > 0) messages.push(`setup initial sync failed: ${setupFailed.join(', ')}`);
   if (cleanup.length > 0) messages.push(`cleanup failed: ${cleanup.join(', ')}`);
   if (passing.length > 0) messages.push(`unexpected pass: ${passing.join(', ')} passed while on the expected-red list; remove ${passing.length === 1 ? 'it' : 'them'} from test/e2e/expected-red.json`);
   return { ok: messages.length === 0, messages };
@@ -150,9 +167,10 @@ export function gateExitCode(results: readonly ScenarioResult[], log: (line: str
 export function classify(
   error: unknown,
   expectedRed: boolean,
-): { result: Result; reason?: string; unexpectedPass?: boolean } {
+): Pick<ScenarioResult, 'result' | 'reason' | 'setupInitialSyncFailed' | 'unexpectedPass'> {
   if (error === undefined) return expectedRed ? { result: 'pass', unexpectedPass: true, reason: 'passes while on the expected-red list' } : { result: 'pass' };
   const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof SetupInitialSyncError) return { result: 'env-blocked', reason: message, setupInitialSyncFailed: true };
   if (error instanceof EnvBlockedError) return { result: 'env-blocked', reason: message };
   if (error instanceof NotImplementedError || error instanceof ProductError) {
     return expectedRed ? { result: 'expected-red', reason: message } : { result: 'fail', reason: message };
