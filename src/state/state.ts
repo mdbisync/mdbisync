@@ -535,6 +535,11 @@ export interface IdEntry {
    * edit of git's. The writer drops it once git's text or a person's resolution is the file's.
    */
   overLeftOut?: true;
+  /**
+   * With `overLeftOut`: the tracked branch's `README.md` holds conflict markers, which the page cannot show, so the page
+   * shows the conflict mark. The writer sets and drops it from the tracked branch's text.
+   */
+  gitConflict?: true;
 }
 
 /**
@@ -993,6 +998,7 @@ function isIdEntry(value: unknown): value is IdEntry {
   if (entry.releasePaths !== undefined && (!Array.isArray(entry.releasePaths) || !entry.releasePaths.every((path) => typeof path === 'string'))) return false;
   if (entry.capturedWith !== undefined && typeof entry.capturedWith !== 'string') return false;
   if (entry.overLeftOut !== undefined && entry.overLeftOut !== true) return false;
+  if (entry.gitConflict !== undefined && entry.gitConflict !== true) return false;
   if (entry.releaseBase !== undefined && (typeof entry.releaseBase !== 'string' || !/^[0-9a-f]{40,64}$/.test(entry.releaseBase))) return false;
   if (entry.suspended !== undefined) {
     const episode = entry.suspended as SuspensionEpisode | null;

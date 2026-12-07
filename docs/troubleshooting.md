@@ -378,9 +378,12 @@ A folder's `README.md` that is left out does not keep the sync from
 completing: the folder's page keeps its generated heading. Text written on
 that page in Linear meanwhile never replaces the README: the sync pull
 request brings it in as a [conflict](conflicts.md) on `README.md`, with
-both texts. Once the README can be written, the page takes git's text again.
+both texts. While git's README holds the conflict markers, the page shows
+the [conflict mark](conflicts.md#in-linear) though its own text has none,
+and its comment says to resolve the conflict in git's `README.md`. The mark
+clears once git's README has no markers or is removed. Once the README can
+be written, the page takes git's text again.
 
-| Rule | Meaning | What to do |
 | Rule | Meaning | What to do |
 | --- | --- | --- |
 | `duplicate-title` | Two or more files map to one document title (their names differ only in letter case or Unicode normalization). | Rename all but one of them. |

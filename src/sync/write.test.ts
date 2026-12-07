@@ -20,7 +20,7 @@ import { type Fixture, IDENTITY, createFixture, fakeLfsServer, mergeOnGitHub, si
 import { matchesVerifiedObservedBody, observedDigest } from './recorded.ts';
 import { mergeLocally } from './merge.ts';
 import { MERGE_RECORD_MESSAGE, PARTIAL_RECORD_MESSAGE } from './write.ts';
-import { MARKS } from './marks.ts';
+import { GIT_CONFLICT_COMMENT, MARKS } from './marks.ts';
 
 it('requires a signature for the active file before comparing a matching body digest', () => {
   const key = new PushedKey('client-secret', 'owner/repo');
@@ -1702,6 +1702,155 @@ describe('sync: the tracked branch to Linear', () => {
       assert.equal((await folderPages())['eng/notes/subjects']?.id, page.id);
       assert.deepEqual(live().filter((d) => d.title === 'guides' || d.title === 'subjects').map((d) => d.id), [page.id]);
       assert.equal((await documentOf('eng/notes/subjects/one.md')).parentDocumentId, page.id);
+    });
+
+    // Left out at write (an image over the upload limit) or by the merge itself (a footnote, which Linear cannot hold).
+    for (const [kind, gits, resolvedLeftOut] of [
+      ['left out at write', `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, `# Guides\n\nResolved, still left out.\n\n![Big](../../media/big.png)\n\n${CANARY}\n`],
+      ['left out by the merge', `# Guides\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n`, `# Guides\n\nResolved, still left out.[^1] ${CANARY}\n\n[^1]: A source.\n`],
+    ] as const) {
+      it(`the page of a folder whose README ${kind} holds a conflict shows the conflict mark until git's text has none`, async () => {
+        await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+        await commit({ 'eng/notes/guides/README.md': gits, 'eng/notes/guides/one.md': file('one') });
+        assert.equal((await sync()).result.exitCode, 0);
+        const page = await pageOf('eng/notes/guides');
+        page.icon = 'Fire';
+        page.color = '#123456';
+        page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+        touch(page);
+        // The sync pull request brings the conflict into git; the run that writes git's text to Linear marks the page,
+        // though Linear cannot take that text, and the page keeps its own.
+        await settle();
+        assert.match(await show('refs/heads/main:eng/notes/guides/README.md'), /Sync conflict: git version/);
+        assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+        // Its notice points to git, where the markers are.
+        assert.deepEqual([...world.linear.comments.values()].map((comment) => comment.body), [GIT_CONFLICT_COMMENT]);
+        assert.match(page.content ?? '', /Written in Linear\./);
+        // The mark stays through a later Linear edit of the page, with its one notice.
+        page.content = `# guides\n\nWritten again in Linear. ${CANARY}\n`;
+        touch(page);
+        await settle();
+        assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+        assert.equal(world.linear.comments.size, 1);
+        // git resolves it with a text Linear still cannot take: no conflict is left, so the mark and its notice go.
+        await commit({ 'eng/notes/guides/README.md': resolvedLeftOut });
+        await settle();
+        assert.match(page.content ?? '', /Written again in Linear\./);
+        assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });
+        assert.ok([...world.linear.comments.values()].every((comment) => comment.resolved === true), 'the conflict notice is still open');
+        // Written in Linear again, the page meets git's text as a conflict and is marked again.
+        page.content = `# guides\n\nWritten a third time in Linear. ${CANARY}\n`;
+        touch(page);
+        await settle();
+        assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+        // A person resolves it in git with a text Linear can take: the page takes it, and the mark and its notice go.
+        await commit({ 'eng/notes/guides/README.md': `# Guides\n\nResolved. ${CANARY}\n` });
+        await settle();
+        assert.match(page.content ?? '', /Resolved\./);
+        assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });
+        assert.ok([...world.linear.comments.values()].every((comment) => comment.resolved === true), 'the conflict notice is still open');
+        await settled();
+        assert.equal((await ids())['eng/notes/guides/README.md']?.saved, undefined);
+      });
+    }
+
+    it('the conflict mark of such a page comes back after a security finding on its text is fixed, and its observation follows the mark', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      // A security hook this harness cannot run refuses every text: the page's next edit shows the blocked mark.
+      await commit({ '.pre-commit-config.yaml': `${PRE_COMMIT}  - repo: local\n    hooks:\n      - id: text-check\n        alias: security\n        name: Text check\n        entry: node check.mjs\n        language: system\n` });
+      page.content = `# guides\n\nWritten again in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.blocked);
+      // Without the hook capture takes the text in and sets the conflict mark again. That mark is the sync's own: the
+      // page's observation follows the update time it leaves, so the next capture takes no edit of the page in.
+      await commit({ '.pre-commit-config.yaml': PRE_COMMIT });
+      assert.equal((await sync()).result.exitCode, 0);
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      assert.equal((await ids())['eng/notes/guides/README.md']?.observedDigest, observedDigest({ content: page.content, updatedAt: page.updatedAt as string }));
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      await settled();
+    });
+
+    it('the conflict mark of such a page set before a stop keeps its observation: the next run opens no new conflict', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      // Linear takes the conflict icon, then rate limits the notice's comment: the run stops there.
+      stopAt('CommentOnDocument', 1);
+      world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+      let marked: Awaited<ReturnType<typeof sync>> | undefined;
+      for (let run = 0; run < 6 && marked === undefined; run += 1) {
+        const result = await sync();
+        if (page.icon === MARKS.conflict.icon) marked = result;
+      }
+      fetchOverride = undefined;
+      assert.notEqual(marked, undefined, 'the page was never marked');
+      assert.equal(marked?.report.complete, false);
+      assert.equal(world.linear.comments.size, 0);
+      assert.equal((await ids())['eng/notes/guides/README.md']?.observedDigest, observedDigest({ content: page.content, updatedAt: page.updatedAt as string }));
+      // The next runs post the notice and take no edit of the page in: no new pull request.
+      const pulls = world.github.pullRequests.length;
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      assert.deepEqual([...world.linear.comments.values()].map((comment) => comment.body), [GIT_CONFLICT_COMMENT]);
+      assert.equal(world.github.pullRequests.length, pulls);
+      await settled();
+    });
+
+    for (const refused of [undefined, 'clear', 'heading'] as const) it(`the conflict mark of such a page goes when git removes its README and the folder keeps its page${refused === undefined ? '' : `, after a refused ${refused}`}`, async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      page.icon = 'Fire';
+      page.color = '#123456';
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      // git resolves the conflict by removing the README: the page stays as the folder's, with its heading and own icon.
+      await commit({ 'eng/notes/guides/README.md': null });
+      if (refused !== undefined) {
+        // Linear refuses the icon's restore, or the heading after it, once: the page keeps its text and its entry, and
+        // the next run finishes. The observation follows what the clear did, so no run takes it for an edit.
+        let once = false;
+        world.linear.writes.reject = (operation, variables) => {
+          const input = variables.input as { icon?: unknown; content?: unknown } | undefined;
+          if (once || operation !== 'UpdateDocument' || variables.id !== page.id || (refused === 'clear' ? input?.icon : input?.content) === undefined) return false;
+          once = true;
+          return true;
+        };
+        const partial = await sync();
+        delete world.linear.writes.reject;
+        assert.equal(once, true);
+        assert.equal(partial.report.complete, false);
+        assert.match(page.content ?? '', /Written in Linear\./);
+        const entry = (await ids())['eng/notes/guides/README.md'];
+        if (refused === 'clear') assert.notEqual(entry?.saved, undefined);
+        else assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });
+        assert.equal(entry?.observedDigest, observedDigest({ content: page.content, updatedAt: page.updatedAt as string }));
+        const pulls = world.github.pullRequests.length;
+        await settle();
+        assert.equal(world.github.pullRequests.length, pulls);
+      }
+      await settle();
+      assert.equal(page.content, '# guides\n');
+      assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });
+      assert.ok([...world.linear.comments.values()].every((comment) => comment.resolved === true), 'the conflict notice is still open');
+      assert.equal((await folderPages())['eng/notes/guides']?.id, page.id);
+      await settled();
     });
 
     it('text written in Linear on the page of a folder whose README is left out meets git\'s README as a conflict', async () => {
@@ -3621,7 +3770,7 @@ describe('sync: the tracked branch to Linear', () => {
      * Runs until two runs in a row write nothing, open or merge no pull request and record nothing new: a change made
      * in Linear after one run's capture is read by the next.
      */
-    async function settle(log: string[]) {
+    async function settle(log: string[], marks = false) {
       let quiet = 0;
       for (let run = 0; run < 10; run += 1) {
         const before = await rev('refs/mdbisync/linear');
@@ -3629,9 +3778,10 @@ describe('sync: the tracked branch to Linear', () => {
         const result = await sync();
         assert.ok(result.result.exitCode === 0 || result.result.exitCode === INCOMPLETE_EXIT_CODE, `exit ${result.result.exitCode}: ${result.result.stderr}`);
         log.push(`  run: writes ${JSON.stringify(result.writes)} complete ${result.report.complete} skipped ${JSON.stringify(result.report.sync?.skipped ?? [])}`);
-        // No edit is made on both sides: a conflict mark on a page would be the sync's own.
+        // No edit is made on both sides: a conflict mark on a page would be the sync's own. Only a page written in
+        // Linear while git's README for it is left out meets git's text as a conflict (`marks`), and shows its mark.
         assert.deepEqual(result.report.sync?.conflicts ?? [], [], 'a conflict no edit caused');
-        assert.ok(!result.writes.includes('CommentOnDocument'), 'a conflict mark no edit caused');
+        assert.ok(marks || !result.writes.includes('CommentOnDocument'), 'a conflict mark no edit caused');
         // A README left out (a footnote, an upload over the limit) keeps the run partial until git changes it.
         const waitsForGit = !result.report.complete && (result.report.sync?.leftOutAtWrite.length ?? 0) > 0 && (result.report.sync?.skipped.length ?? 0) === 0 && (result.report.sync?.failed.length ?? 0) === 0
           && result.report.sync?.leftOutAtWrite.every((entry) => entry.path.endsWith('/README.md')) === true;
@@ -3802,12 +3952,19 @@ describe('sync: the tracked branch to Linear', () => {
                 log.push(`  linear: ${near(folder) ? 'touches' : 'writes in'} ${page.title} after the capture`);
               }
             }
-            await settle(log);
+            await settle(log, guarded.length > 0);
             delete world.linear.beforeQuery;
             // A Linear edit of a page whose README git left out yields a conflict, never Linear's text in place of git's.
             for (const { path, text } of guarded) {
               const now = await show(`refs/heads/main:${path}`);
               for (const line of text.split('\n').filter((line) => line.trim() !== '')) assert.ok(now.includes(line), `${path} lost git's line ${JSON.stringify(line)}:\n${now}`);
+            }
+            // A page shows the conflict mark exactly while git's README held over its text holds the conflict markers.
+            for (const [path, entry] of Object.entries(await ids())) {
+              const page = world.linear.documents.find((d) => d.id === entry.id);
+              if (page === undefined || page.trashed === true) continue;
+              const conflicted = entry.overLeftOut === true && /\*\*Sync conflict: git version\*\*/.test(await show(`refs/heads/main:${path}`).catch(() => ''));
+              assert.equal(page.icon === MARKS.conflict.icon && page.color === MARKS.conflict.color, conflicted, `${path}: conflict mark ${page.icon}`);
             }
             await assertTree();
             await assertConverged();
