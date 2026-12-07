@@ -98,6 +98,17 @@ describe('nestedPlaces', () => {
       }
     });
 
+    it('gives no such precedence to a plain file whose name matches the folder only in letter case', () => {
+      // `Guides.md` is left out beside `guides/` and keeps its document; the folder's page has a text now.
+      const at = place({
+        docs: [{id: 'a', title: 'guides', parentId: null}, {id: 'z', title: 'Guides', parentId: null}, {id: 'p', title: 'Install', parentId: 'a'}],
+        paths: {z: 'docs/Guides.md', p: 'docs/guides/install.md'}, folders: {a: 'docs/guides'}, texts: {a: true},
+        record: ['docs/Guides.md', 'docs/guides/install.md'],
+      });
+      assert.deepEqual(at('a'), {kind: 'text', folder: 'docs/guides', path: 'docs/guides/README.md'});
+      assert.deepEqual(at('p'), {kind: 'file', folder: 'docs/guides'});
+    });
+
     it('gives an old page someone wrote in a folder of its own, so its text gets a README there', () => {
       for (const [text, page] of [['a', 'z'], ['z', 'a']] as const) {
         const at = setup(text, page, text, true);

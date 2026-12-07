@@ -1657,31 +1657,39 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     if (gone.length === 0) return;
     const listing = await readContainerDocuments(context);
     const all = [...listing.values()].flat();
+    /** Reports a kept page once a run, though the cleanup may pass over it again. */
+    const kept = (folder: string, reason: SkipReason) => {
+      if (!result.skipped.some((entry) => entry.path === `${folder}/` && entry.reason === reason)) skip(`${folder}/`, reason);
+    };
     for (const folder of gone) {
       const id = (nextFolders.get(folder) as { id: string }).id;
+      /** Whether git still has the folder: its text's document took this page's place. */
+      const replaced = resultFolders.has(folder);
       const page = all.find((document) => document.id === id);
       // Pages this run trashed (deeper folders' pages first) no longer hold their parent: the listing predates them.
-      if (page !== undefined && all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id))) continue;
+      if (page !== undefined && all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id))) {
+        if (replaced) kept(folder, 'pages-remain');
+        continue;
+      }
       if (page !== undefined && !page.trashed && page.archivedAt === null) {
-        // A page someone wrote in since it was made is kept: the next capture takes its text in as the folder's README.
+        // A page someone wrote in since it was made is kept. The next capture takes its text in: as the folder's README
+        // when the folder is gone, or as the README of a suffixed folder of its own when the folder has its text.
         const read = await linear.getDocument(id, { withContent: true });
         if (read !== null && !read.trashed && read.archivedAt === null) {
           if (!isGeneratedHeading(read.title, read.content ?? '')) {
-            // A gone folder's page goes to git with the next capture. One whose folder has a text now stays for a person.
-            if (resultFolders.has(folder)) skip(`${folder}/`, 'edited-in-linear');
+            if (replaced) kept(folder, 'edited-in-linear');
             continue;
           }
           // Renamed or moved since capture or since the listing (out of the synchronized places too): the page and
-          // its entry stay for the next capture.
-          const captured = options.captured?.get(id);
-          const renamed = captured !== undefined && placed?.done.has(id) !== true && read.title !== captured.title;
-          if (options.unacceptedIds?.has(id) === true || movedSinceCapture(read) || renamed || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
-            skip(`${folder}/`, 'edited-in-linear');
+          // its entry stay for the next capture. A rename with its heading along still reads as a generated page.
+          const seen = placed?.moved.get(id) ?? options.captured?.get(id);
+          if (options.unacceptedIds?.has(id) === true || movedSinceCapture(read) || (seen !== undefined && read.title !== seen.title) || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
+            kept(folder, 'edited-in-linear');
             continue;
           }
           // A page someone put under it since the listing would go with it (Linear archives a trashed page's pages).
-          if (await pagesArrived(id)) {
-            skip(`${folder}/`, 'pages-remain');
+          if (replaced && await pagesArrived(id)) {
+            kept(folder, 'pages-remain');
             continue;
           }
           await linear.trashDocument(id);

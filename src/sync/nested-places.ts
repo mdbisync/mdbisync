@@ -124,7 +124,7 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
     // A page the folders store names where git now has the folder's text, read as the folder's README: git renamed a
     // file to that text, and the writer has yet to move the folder's pages under it and trash this page. Its pages
     // stay in the folder (no git rename) while it holds only its heading; one someone wrote in gets a folder of its own.
-    if (keeps && owner !== undefined && owner !== id && inputs.recordedFolder(id) === recorded && inputs.hasText(id) !== true && textOwners.get(pathKey(recorded!)) === owner) {
+    if (keeps && owner !== undefined && owner !== id && inputs.recordedFolder(id) === recorded && inputs.hasText(id) !== true && textOwners.get(recorded!) === owner) {
       folders.set(id, recorded!);
       return recorded!;
     }
@@ -148,6 +148,11 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
     // A plain file's name is the folder it becomes when it gets pages.
     return textFolder(doc.zone, path, false) ?? (path.endsWith('.md') ? path.slice(0, -'.md'.length) : undefined);
   };
+  /** The folder whose `README.md` the record names as a document's file. */
+  const readmeFolderOf = (doc: NestedDocument): string | undefined => {
+    const path = inputs.recordedFolder(doc.id) === undefined ? inputs.recordedPath(doc.id) : undefined;
+    return path === undefined ? undefined : textFolder(doc.zone, path, false);
+  };
   /** The recorded folder of a recorded parent whose folder still names the same parent and title. */
   const keptParent = (doc: NestedDocument): string | undefined => {
     const stored = inputs.recordedFolder(doc.id);
@@ -167,20 +172,21 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
   const order = [...documents.values()].filter((doc) => pages.has(doc.id) || recordedFolderOf(doc) !== undefined)
     .map((doc) => {
       // A recorded folder that still names the title (its own suffixed spelling included) keeps it before any new one.
-      // A folder's recorded text keeps it before a page the folders store still names there: git renamed a file to the
-      // folder's text, and the writer has yet to trash the page it replaced.
+      // A folder's recorded README keeps it before a page the folders store still names there: git renamed a file to
+      // the README, and the writer has yet to trash the page it replaced.
       const recorded = recordedFolderOf(doc);
       const kept = recorded !== undefined && (namesTitle(posix.basename(recorded), doc.title, doc.id, inputs.folderInRecord(recorded)) || readsAsTitlePath(recorded, doc.title));
-      return {id: doc.id, rank: !kept ? 2 : inputs.recordedFolder(doc.id) === undefined ? 0 : 1};
+      return {id: doc.id, rank: !kept ? 2 : readmeFolderOf(doc) !== undefined ? 0 : 1};
     })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  /** Recorded folder texts that keep their folders, by folder key: the documents that hold them. */
+  /** Recorded READMEs that keep their folders, by folder as recorded: the documents that hold them. */
   const textOwners = new Map<string, string>();
   for (const {id, rank} of order) {
-    const key = pathKey(recordedFolderOf(documents.get(id)!) ?? '');
+    const recorded = recordedFolderOf(documents.get(id)!) ?? '';
+    const key = pathKey(recorded);
     if (rank < 2 && !reserved.has(key)) {
       reserved.set(key, id);
-      if (rank === 0) textOwners.set(key, id);
+      if (rank === 0) textOwners.set(recorded, id);
     }
   }
   for (const {id} of order) folderOf(id);
