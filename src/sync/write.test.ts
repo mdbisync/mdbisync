@@ -1134,6 +1134,26 @@ describe('sync: the tracked branch to Linear', () => {
       assert.equal((await ids())['eng/notes/guides/README.md']?.overLeftOut, undefined);
     });
 
+    it('text written in Linear on such a page while git renames its folder still meets git\'s README as a conflict', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      // Before the next run, git renames the folder and the page is written in Linear.
+      await commit({}, [['eng/notes/guides', 'eng/notes/manuals']]);
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      const readme = await show('refs/heads/main:eng/notes/manuals/README.md');
+      assert.match(readme, /\*\*Sync conflict: git version\*\*[\s\S]*!\[Big\]\(\.\.\/\.\.\/media\/big\.png\)[\s\S]*\*\*Sync conflict: Linear version\*\*[\s\S]*Written in Linear\./);
+      assert.equal(await show('refs/heads/main:eng/notes/guides/README.md').catch(() => undefined), undefined);
+      assert.deepEqual(live().filter((d) => d.id === page.id || d.title === 'guides' || d.title === 'manuals').map((d) => d.id), [page.id]);
+      // No commit of git's history ever held the README with Linear's text alone.
+      for (const commit of (await fixture.remote.text(['rev-list', 'refs/heads/main', '--', 'eng/notes/manuals/README.md'])).split('\n').filter(Boolean)) {
+        assert.match(await show(`${commit}:eng/notes/manuals/README.md`), /!\[Big\]/, `${commit} dropped git's README`);
+      }
+    });
+
     it('a removed folder with a README and a folder without one under it goes to the trash in one run', async () => {
       await commit({ 'eng/notes/guides/README.md': readme('guides'), 'eng/notes/guides/setup/install.md': file('install') });
       assert.equal((await sync()).result.exitCode, 0);

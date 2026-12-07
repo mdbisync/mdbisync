@@ -60,6 +60,8 @@ import {
   type StateSnapshot,
   branchRef,
   pushAtomic,
+  listTree,
+  placeEntries,
   readIds,
   readSyncPushed,
   stateRef,
@@ -71,7 +73,7 @@ import { HOLD_MARK_LIMIT, type HoldMarksResult, type HoldWriteFailure, LINEAR_ME
 import { CHECKS_MISSING_ADVICE, DEFAULT_CHECK_DEADLINE_MINUTES, checkExpectation, checksAgain, checksAgainTrailer, checksMissing, codeNames, expectedChecks, headNote, missingText, headSince, pastDeadline, readMainVerdict, readRedMainNote, redMainNote, type RedMainHold, type RequiredCheck } from './deadline.ts';
 import { LaneBasesUnknown, LaneEpisodesUnverified, LaneMoved, LaneConflict, commitLaneIds, maintainSuspended, suspendBatch, suspendedPaths, type SuspendedResult } from './suspended.ts';
 import { dropUnverifiedReleases } from './release-provenance.ts';
-import { cleanMergeAfterHookFixes, knownIdLookup, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
+import { cleanMergeAfterHookFixes, knownIdLookup, mergeBaseOf, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
 import { checkPushScope, codePath, UnverifiedHead, oneLine, pullRequestPathLines, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { message } from '../messages.ts';
@@ -377,15 +379,15 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
     // Linear's text for a folder page whose README git left out (`overLeftOut`) meets git's README as a conflict on
     // this branch, so the pull request never takes it in place of git's text. Only while the branch holds Linear's
     // text as captured: once it holds the conflict, it merges as any other file.
-    const overLeftOut = options.state.ids === null ? [] : await overLeftOutProposed(git, await readIds(git, options.state.ids), head, linear, tracked);
-    if (headTree === null || (hold === null && (overLeftOut.length > 0 || await needsTrackedMerge(git, tracked, head, noted)))) {
+    const overLeftOut = options.state.ids === null ? new Map<string, string>() : await overLeftOutProposed(git, await readIds(git, options.state.ids), head, linear, tracked);
+    if (headTree === null || (hold === null && (overLeftOut.size > 0 || await needsTrackedMerge(git, tracked, head, noted)))) {
       // Pending edits on the sync branch and a later tracked-branch edit change
       // the same lines: the tracked branch is merged into the sync branch, both
       // versions between conflict markers, so the pull request can merge. The
       // same when only rename detection merges them, or GitHub refused this
       // head as conflicting: the merge commit pairs the rename, so GitHub's
       // merge is trivial.
-      const merged = await merger(head, tracked, [head, tracked], TRACKED_MERGE_MESSAGE, new Set(overLeftOut));
+      const merged = await merger(head, tracked, [head, tracked], TRACKED_MERGE_MESSAGE, overLeftOut);
       // A conflicting file that cannot hold markers (it is no document) waits for a person.
       if (merged === null) return { ...result, code: 'conflict' };
       head = merged.head;
@@ -625,6 +627,35 @@ async function mergedTree(git: Git, into: Oid, from: Oid): Promise<string | null
 }
 
 /**
+ * The READMEs capture took a folder page's Linear text into over git's left-out one (`overLeftOut`) that `head`
+ * proposes as captured (`linear`'s text) in place of the tracked branch's, each with its path on the tracked branch:
+ * the one git renamed it to (its folder moved) where the tracked branch no longer has it.
+ */
+async function overLeftOutProposed(git: Git, ids: IdMap, head: Oid, linear: Oid, tracked: Oid): Promise<Map<string, string>> {
+  const proposed = new Map<string, string>();
+  let renames: Promise<Map<string, string>> | undefined;
+  const renamedTo = async (path: string) => (await (renames ??= trackedRenames(git, head, tracked))).get(path);
+  for (const [path, entry] of ids) {
+    if (entry.overLeftOut !== true || entry.suspended !== undefined) continue;
+    const [atHead, captured] = await Promise.all([head, linear].map(async (commit) => (await git.objectInfo(`${commit}:${path}`))?.oid));
+    if (atHead === undefined || atHead !== captured) continue;
+    const to = (await git.objectInfo(`${tracked}:${path}`)) === null ? await renamedTo(path) : path;
+    const inGit = to === undefined ? undefined : (await git.objectInfo(`${tracked}:${to}`))?.oid;
+    if (to !== undefined && inGit !== undefined && atHead !== inGit) proposed.set(path, to);
+  }
+  return proposed;
+}
+
+/** The files the tracked branch renamed since its merge base with `head`, from their old path to their new one. */
+async function trackedRenames(git: Git, head: Oid, tracked: Oid): Promise<Map<string, string>> {
+  const base = await mergeBaseOf(git, head, tracked);
+  const fields = (await git.text(['diff', '--name-status', '-z', '-M', '--diff-filter=R', base, tracked])).split('\0');
+  const renames = new Map<string, string>();
+  for (let index = 0; index + 2 < fields.length; index += 3) renames.set(fields[index + 1] as string, fields[index + 2] as string);
+  return renames;
+}
+
+/**
  * Whether a head that git merges cleanly into the tracked branch still needs
  * the tracked branch merged into it first. GitHub's merge does not pair a
  * rename on one side with an edit of the old path on the other, so it
@@ -633,20 +664,6 @@ async function mergedTree(git: Git, into: Oid, from: Oid): Promise<string | null
  * conflict GitHub sees and git does not never becomes a setup error. A head
  * that holds the tracked branch's tip merges trivially.
  */
-/**
- * The READMEs capture took a folder page's Linear text into over git's left-out one (`overLeftOut`) that `head`
- * proposes as captured (`linear`'s text) in place of the tracked branch's.
- */
-async function overLeftOutProposed(git: Git, ids: IdMap, head: Oid, linear: Oid, tracked: Oid): Promise<string[]> {
-  const proposed: string[] = [];
-  for (const [path, entry] of ids) {
-    if (entry.overLeftOut !== true || entry.suspended !== undefined) continue;
-    const [atHead, captured, inGit] = await Promise.all([head, linear, tracked].map(async (commit) => (await git.objectInfo(`${commit}:${path}`))?.oid));
-    if (atHead !== undefined && atHead === captured && inGit !== undefined && atHead !== inGit) proposed.push(path);
-  }
-  return proposed;
-}
-
 async function needsTrackedMerge(git: Git, tracked: Oid, head: Oid, noted: MergeRefusal | null): Promise<boolean> {
   if (await isAncestor(git, tracked, head)) return false;
   if (noted !== null && noted.head === head && CONFLICT_REFUSAL.test(noted.reason)) return true;
@@ -726,17 +743,25 @@ function addResolution(into: Resolution, from: Resolution): void {
  * Linear returned. Null when a conflicting file is no mapped document,
  * which cannot hold markers.
  */
-type Merger = (linearSide: Oid, gitSide: Oid, parents: [Oid, Oid], message: string, absentBase?: ReadonlySet<string>) => Promise<Advanced | null>;
+type Merger = (linearSide: Oid, gitSide: Oid, parents: [Oid, Oid], message: string, absentBase?: ReadonlyMap<string, string>) => Promise<Advanced | null>;
 
 function markedMerger(git: Git, idsCommit: Oid | null, identity: CommitIdentity, frozen: ReadonlySet<string>): Merger {
   let lookup: Promise<{ ids: IdMap; knownId: (path: string) => Promise<string | undefined> }> | undefined;
   const idsOnce = () => (lookup ??= readIds(git, idsCommit).then((ids) => ({ ids, knownId: knownIdLookup(git, idsCommit, ids) })));
-  return async (linearSide, gitSide, parents, message, absentBase = new Set()) => {
+  return async (linearSide, gitSide, parents, message, absentBase = new Map()) => {
     if (frozen.size > 0) linearSide = await treeCommit(git, await takePaths(git, linearSide, gitSide, frozen), linearSide);
-    const clean = absentBase.size > 0 ? null : await mergedTree(git, linearSide, gitSide);
+    // A file of `absentBase` whose folder git renamed meets git's at its new path: the Linear side moves it there too.
+    const moved = [...absentBase].filter(([from, to]) => from !== to);
+    if (moved.length > 0) {
+      const entries = new Map((await listTree(git, linearSide)).map((entry) => [entry.path, entry]));
+      const placed = new Map(moved.flatMap(([from, to]) => [[from, null], [to, entries.get(from) ?? null]] as const));
+      linearSide = await treeCommit(git, await placeEntries(git, linearSide, placed), linearSide);
+    }
+    const absent = new Set([...absentBase].flat());
+    const clean = absent.size > 0 ? null : await mergedTree(git, linearSide, gitSide);
     if (clean !== null) return { head: await commitMerge(git, clean, parents, message, identity), marked: [], decided: [] };
     const { ids, knownId } = await idsOnce();
-    const { resolved } = await mergeWithMarkers(git, linearSide, gitSide, ids, knownId, undefined, false, absentBase);
+    const { resolved } = await mergeWithMarkers(git, linearSide, gitSide, ids, knownId, undefined, false, absent);
     if (resolved.unresolved.length > 0) return null;
     return { head: await commitMerge(git, resolved.tree, parents, message, identity), marked: resolved.marked, decided: resolved.decided.map((entry) => entry.path) };
   };
