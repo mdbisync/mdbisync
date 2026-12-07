@@ -100,7 +100,7 @@ export async function resumedIds(context: RunContext): Promise<Pick<PlanInput, '
   if (progress === null) return {};
   const ids = new Map([...(await readIds(git, fetched.state.ids))].map(([path, entry]) => [path, entry.id]));
   // The folders' pages it recorded: a README's document that became its folder's page left `ids` for `folders.json`.
-  const pages = new Set([...(await readFolders(git, fetched.state.ids)).values()].map((entry) => entry.id));
+  const pages = new Map([...(await readFolders(git, fetched.state.ids))].map(([folder, entry]) => [entry.id, folder]));
   // Each run of the unfinished sync recorded the commit it wrote from, newest first, until the first commit that is not
   // its progress. A path recorded by an earlier run may have been renamed since that commit, also when a later run
   // stopped before it took the rename in; and the first path an id was recorded for, in that run's tree, is the title

@@ -304,19 +304,15 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   /**
    * A folder text's document the stopped run created, as its folder's page when the run leaves the text out: only one
    * that still waits as that run left it, with its folder's title, under its parent folder's page, or at the top level
-   * when it is older than that page (it waited there for it). One a person renamed, or moved up from under an older
-   * page, is theirs as it is, kept reserved for the text, and the first sync takes it in where it is.
+   * when the plan adopted it there (it holds the title that run gave it, in its place). One a person renamed or moved
+   * is theirs as it is, kept reserved for the text, and the first sync takes it in where it is.
    */
   const keepCreatedPage = (path: string, document: LinearDocument) => {
     const own = parentFolders.get(textFolders.get(path) ?? '');
     const above = own?.parent ?? null;
     const abovePage = above === null ? undefined : folders.get(above)?.id ?? ids.get(folderTexts.get(above) ?? '')?.id;
-    // A page this run created is not in the listing, and newer than any document the stopped run created.
-    const aboveListed = abovePage === undefined ? undefined : sources.documents.get(abovePage)
-      ?? [...sources.containers.values()].flat().find((listed) => listed.id === abovePage);
-    const waited = abovePage === undefined || aboveListed === undefined || Date.parse(aboveListed.createdAt) > Date.parse(document.createdAt);
     if (own !== undefined && document.title.normalize('NFC') === own.title.normalize('NFC')
-      && (document.parentId === null ? waited : document.parentId === abovePage)) keepMatchedPage(path, document.id);
+      && (document.parentId === null ? adoptedIds.get(path) === document.id : document.parentId === abovePage)) keepMatchedPage(path, document.id);
   };
   // A page git now gives a file (a README added to its folder) is that file's document: its folder entry goes.
   const filed = new Set(plan.overwrite.map((entry) => entry.documentId));
@@ -751,21 +747,39 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
       } catch (error) {
         // A folder's text left out here keeps its document as its folder's page: the one the plan matched, or the one
         // the stopped run created for it.
-        const keepPage = () => (item.kind === 'overwrite' ? keepMatchedPage(path, item.entry.documentId) : document === undefined ? undefined : keepCreatedPage(path, document));
+        // Not one this run wrote before the error (a mark after the write): that document is the text's. The created
+        // one is read again, as a person may have renamed or moved it since the plan read it.
+        const keepPage = async () => {
+          if ([result.created, result.overwritten, result.unchanged].some((paths) => paths.includes(path))) return;
+          if (item.kind === 'overwrite') {
+            keepMatchedPage(path, item.entry.documentId);
+            return;
+          }
+          if (document === undefined || !textFolders.has(path)) return;
+          let current: LinearDocument | null;
+          try {
+            current = await linear.getDocument(document.id);
+          } catch (readError) {
+            // Not read: the folder gets a page of its own, and the document stays reserved for the text.
+            if (readError instanceof LinearError) return;
+            throw readError;
+          }
+          if (current !== null && !current.trashed && current.archivedAt === null) keepCreatedPage(path, current);
+        };
         if (error instanceof MarkdownLimitError) {
           result.leftOutAtWrite.push({path, rule: 'markdown-complexity'});
-          keepPage();
+          await keepPage();
           continue;
         }
         if (error instanceof LeaveOutError) {
           result.leftOutAtWrite.push(error.files.length > 0 ? { path, rule: error.rule, files: [...error.files] } : { path, rule: error.rule });
-          keepPage();
+          await keepPage();
           continue;
         }
         if (error instanceof DocumentTooLongError) {
           // Refused before any request: the body grew past Linear's limit in a transform.
           result.leftOutAtWrite.push({ path, rule: 'content-too-long' });
-          keepPage();
+          await keepPage();
           continue;
         }
         if (error instanceof LinearStoppedError) {

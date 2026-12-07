@@ -138,8 +138,11 @@ export interface PlanInput {
   resumedCreated?: ReadonlyMap<string, { title: string; place: Place }>;
   /** Recorded paths whose file git holds as at every tracked commit of the unfinished sync's runs. */
   resumedUnchanged?: ReadonlySet<string>;
-  /** Ids of the folders' pages the unfinished sync recorded (`folders.json`): never trashed as unmatched. */
-  resumedPages?: ReadonlySet<string>;
+  /**
+   * The folders' pages the unfinished sync recorded (`folders.json`), by id, with their folders: never trashed as
+   * unmatched, and matched only by their own folder (its text or its page), never by another file of their title.
+   */
+  resumedPages?: ReadonlyMap<string, string>;
 }
 
 /** Every place an annotation makes: each project, and each team zone (a team folder without a project). */
@@ -216,6 +219,8 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   const pageSlots = new Map<string, string>();
   /** Folders' texts (each its folder's page): never a file whose waiting document the run may trash. */
   const folderTexts = new Set<string>();
+  /** Each parent folder's text, by folder. */
+  const textOfFolder = new Map<string, string>();
   for (const { place, folder } of annotatedPlaces(mapping.zones)) {
     const nesting = mapping.nesting.get(folder);
     if (nesting === undefined) continue;
@@ -244,6 +249,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     }
     for (const parent of nesting.folders) {
       if (parent.text !== undefined) folderTexts.add(inZone(parent.text));
+      if (parent.text !== undefined) textOfFolder.set(inZone(parent.folder), inZone(parent.text));
       if (parent.text !== undefined) titlePaths.set(inZone(parent.text), folderPath(parent.folder));
       else {
         pageSlots.set(titleIn(place, folderPath(parent.folder)), inZone(parent.folder));
@@ -429,6 +435,14 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
           (leftOut.get(path) as LeftOutEntry).documentId ??= document.id;
         }
         continue;
+      }
+      // A folder's page an unfinished run recorded is its folder's only: its text, or its page slot, may match it; a
+      // file of another folder with its title leaves it as it is.
+      const pageFolder = input.resumedPages?.get(document.id);
+      if (pageFolder !== undefined) {
+        const own = textOfFolder.get(pageFolder);
+        const owner = filesByTitle.get(key)?.path ?? leftOutTitles.get(key);
+        if (!(owner !== undefined && owner === own) && pageSlots.get(key) !== pageFolder) continue;
       }
       const file = filesByTitle.get(key);
       // A document with the title path of a file whose waiting document the run adopts stays as it is: the run
