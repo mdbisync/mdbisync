@@ -275,6 +275,41 @@ describe('planInitialSync: nested title paths', () => {
     assert.deepEqual(plan.newPages?.map((page) => page.folder), ['eng/guides']);
   });
 
+  it('a resumed plan matches no other file to a document recorded for a file, while it has the title of that file', () => {
+    // A stopped run left `eng/0/A.md`'s document at the top level, where its title is `eng/A.md`'s too.
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const documents = [listed('child', 'A'), listed('renamed', 'README')];
+    const resumedIds = new Map([['eng/0/A.md', 'child'], ['eng/A.md', 'root'], ['eng/0/README.md', 'renamed']]);
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents }], resumedIds });
+    // The child is left to the confirmed run, which takes it by its id; a document a person gave another file's title
+    // is that title's, as without a record.
+    assert.deepEqual(plan.overwrite.map((entry) => [entry.path, entry.documentId]), [['eng/README.md', 'renamed']]);
+    assert.deepEqual(plan.create.map((entry) => entry.path), ['eng/0/A.md', 'eng/0/README.md', 'eng/A.md']);
+    assert.deepEqual(plan.trash, []);
+    // Without the record, the title decides.
+    const titled = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents }] });
+    assert.equal(titled.overwrite.find((entry) => entry.documentId === 'child')?.path, 'eng/A.md');
+  });
+
+  it('a resumed plan matches no other document to the file of a held recorded one: that one is its file\'s duplicate', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    // Since the stop, a person made the page `0` and a document `A` under it.
+    const documents = [listed('child', 'A'), listed('zero', '0'), listed('other', 'A', { parentId: 'zero' })];
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents }], resumedIds: new Map([['eng/0/A.md', 'child']]) });
+    assert.ok(plan.create.some((entry) => entry.path === 'eng/0/A.md'));
+    assert.deepEqual(plan.trash.map((entry) => [entry.path, entry.documentId]), [['eng/0/A.md', 'other']]);
+    assert.equal([...plan.overwrite, ...plan.trash].some((entry) => entry.documentId === 'child'), false);
+  });
+
+  it('a resumed plan leaves out a file whose recorded document changed during the read, so it gets no second document', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const child = listed('child', 'A');
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [child] }],
+      resumedIds: new Map([['eng/0/A.md', 'child']]), changed: new Map([['child', { ...child, content: 'Edited.' }]]) });
+    assert.deepEqual(plan.leftOut.find((entry) => entry.path === 'eng/0/A.md'), { path: 'eng/0/A.md', rules: ['changed-during-run'], lines: [], documentId: 'child' });
+    assert.equal(plan.create.some((entry) => entry.path === 'eng/0/A.md'), false);
+  });
+
   it('a page whose pages git does not have goes to the trash with them', () => {
     const tree = mapTree({ ...ENG_ZONE });
     const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('old', 'old'), listed('kid', 'kid', { parentId: 'old' })] }] });

@@ -101,6 +101,13 @@ export interface PlanInput {
    * names, and neither written, trashed nor imported.
    */
   changed?: ReadonlyMap<string, LinearDocument | null>;
+  /**
+   * The document ids an unfinished initial sync recorded, by path, when this run resumes it. A file's recorded
+   * document that still has the title this run gives the file is never matched to another file by its title: the
+   * stopped run may have left it at the top level to wait for its folder's page, where its title can be another
+   * file's. The confirmed run takes it by its id. One a person gave another title since is matched by its title.
+   */
+  resumedIds?: ReadonlyMap<string, string>;
 }
 
 /** Every place an annotation makes: each project, and each team zone (a team folder without a project). */
@@ -230,9 +237,20 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   }
   const live = (document: LinearDocument) => !document.trashed && document.archivedAt === null;
   const synced: MappedDocument[] = [];
+  // A document an unfinished run recorded for a file that changed during this run's read: the file waits too, so it
+  // gets no second document.
+  const changedRecord = (path: string) => {
+    const id = input.resumedIds?.get(path);
+    return id !== undefined && changed.has(id) ? id : undefined;
+  };
   for (const document of mapping.documents) {
     lint(document.path, document.title);
     if (touchedFile(document.place, document.title, document.path)) leaveOut(document.path, ['changed-during-run']);
+    const record = changedRecord(document.path);
+    if (record !== undefined) {
+      leaveOut(document.path, ['changed-during-run']);
+      (leftOut.get(document.path) as LeftOutEntry).documentId ??= record;
+    }
     if (leftOut.has(document.path)) holdTitles(document.place, document.title, document.path);
     else synced.push(document);
   }
@@ -249,6 +267,28 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   for (const document of synced) if (!filesByTitle.has(titleIn(document.place, document.title))) filesByTitle.set(titleIn(document.place, document.title), document);
   const matched = new Set<string>();
   const matchedPages = new Set<string>();
+  // The documents an unfinished run recorded for files that still have the titles this run gives those files, but
+  // that titles would not match to them (at the top level, waiting for their folders' pages): left to the confirmed
+  // run, which takes each by its id as a document it created. Neither they nor their files are matched by title.
+  // One a person gave another title is matched by its title.
+  const recordedFiles = new Map(synced.flatMap((file) => {
+    const id = input.resumedIds?.get(file.path);
+    return id === undefined ? [] : [[id, file] as const];
+  }));
+  const held = new Set<string>();
+  const heldFiles = new Set<string>();
+  for (const { place, documents } of input.places) {
+    const titlePath = listedTitlePaths(documents, SEGMENT);
+    for (const document of documents) {
+      const file = recordedFiles.get(document.id);
+      if (file === undefined || !live(document) || changed.has(document.id) || placeKey(file.place) !== placeKey(place)) continue;
+      const title = document.title.normalize('NFC');
+      if (title !== file.nesting.title.normalize('NFC') && title !== file.title.normalize('NFC')) continue;
+      if (filesByTitle.get(titleIn(place, titlePath(document)))?.path === file.path) continue;
+      held.add(document.id);
+      heldFiles.add(file.path);
+    }
+  }
   const occupied = new Set([...mapping.documents, ...mapping.leftOut, ...mapping.unsynced].map((file) => file.path));
   for (const { place, documents } of input.places) {
     const folder = folders.get(placeKey(place)) ?? '';
@@ -266,7 +306,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     const shown = (document: LinearDocument) => titlePath(document).replaceAll(SEGMENT, '/');
     const oldestFirst = [...documents].sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id));
     for (const document of oldestFirst) {
-      if (!live(document)) continue;
+      if (!live(document) || held.has(document.id)) continue;
       const key = titleIn(place, titlePath(document));
       // A title a changed document holds is taken by nothing this run: no document of it is written, trashed or
       // imported. A changed document without a file is reported by its id (see `wouldBeAt`).
@@ -285,7 +325,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
         continue;
       }
       const file = filesByTitle.get(key);
-      if (file !== undefined && !matched.has(file.path)) {
+      if (file !== undefined && !matched.has(file.path) && !heldFiles.has(file.path)) {
         matched.add(file.path);
         plan.overwrite.push({ path: file.path, title: file.title, place, documentId: document.id });
         continue;

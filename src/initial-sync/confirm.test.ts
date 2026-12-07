@@ -754,6 +754,113 @@ describe('confirmed initial sync from git to Linear', () => {
     await assertConverged(world);
   });
 
+  // `eng/0/A.md` comes before its folder's text `eng/0/README.md` in path order: it is written before its folder's
+  // page, at the top level, with the title `A` that the root file `eng/A.md` has too.
+  describe('a run stopped in the nested write order', () => {
+    const NESTED = {
+      'eng/0/A.md': `# Child\n\nUnder zero. ${CANARY}`,
+      'eng/0/README.md': `# Zero\n\nThe folder. ${CANARY}`,
+      'eng/A.md': `# Root\n\nAt the root. ${CANARY}`,
+    };
+    const PATHS = [...SYNCED_PATHS, ...Object.keys(NESTED)].sort();
+    const body = (path: keyof typeof NESTED) => NESTED[path];
+
+    /** Each file has one live document, the one its id names, with its body, title and parent. */
+    const assertNested = async (world: FakeWorld) => {
+      const ids = await readIds();
+      assert.deepEqual(Object.keys(ids).sort(), PATHS);
+      const document = (path: string) => world.linear.documents.find((d) => d.id === ids[path]?.id && d.trashed !== true);
+      const zero = document('eng/0/README.md');
+      assert.deepEqual([zero?.title, zero?.teamId, zero?.parentDocumentId, zero?.content], ['0', 'team-eng', undefined, body('eng/0/README.md')]);
+      const child = document('eng/0/A.md');
+      assert.deepEqual([child?.title, child?.teamId, child?.parentDocumentId, child?.content], ['A', 'team-eng', zero?.id, body('eng/0/A.md')]);
+      const root = document('eng/A.md');
+      assert.deepEqual([root?.title, root?.teamId, root?.parentDocumentId, root?.content], ['A', 'team-eng', undefined, body('eng/A.md')]);
+      const keys = live(world).map((d) => `${d.projectId ?? d.teamId}/${d.parentDocumentId ?? ''}/${d.title}`);
+      assert.equal(new Set(keys).size, keys.length, 'duplicate documents');
+    };
+
+    for (let stopAfter = 1; stopAfter < PATHS.length; stopAfter += 1) {
+      it(`keeps each file's document when it resumes after ${stopAfter} documents`, async () => {
+        await fixture.seed(NESTED);
+        const world = fakeWorld();
+        const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: String(stopAfter) };
+        Object.assign(process.env, hooks);
+        let first;
+        try {
+          first = await run(world);
+        } finally {
+          for (const name of Object.keys(hooks)) delete process.env[name];
+        }
+        assert.equal(first.report.code, 'stopped', first.result.stderr);
+        const progress = await readIds();
+        // The dry run plans what the resumed run does: no written document goes to another file or to the trash.
+        const dry = await run(world, { MDBISYNC_CONFIRM: 'false' });
+        const written = PATHS.filter((path) => live(world).some((d) => d.id === progress[path]?.id));
+        assert.deepEqual(dry.report.summary?.plan.overwrite.filter((path) => !written.includes(path)), []);
+        assert.deepEqual(dry.report.summary?.plan.trash, []);
+
+        const second = await run(world);
+        assert.equal(second.result.exitCode, 0, second.result.stderr);
+        assert.equal(second.report.resumed, true);
+        await assertNested(world);
+        // Every document keeps the id the stopped run chose for its file: none moves to another file.
+        const completed = await readIds();
+        for (const path of PATHS) assert.equal(completed[path]?.id, progress[path]?.id, path);
+      });
+    }
+
+    it('leaves out a document the stopped run wrote that a person moved to the top level and edited since', async () => {
+      const world = fakeWorld();
+      world.linear.writes.rateLimitAt = 5;
+      assert.equal((await run(world)).result.exitCode, INCOMPLETE_EXIT_CODE);
+      const path = 'eng/backend/notes.md';
+      const id = (await readIds())[path]?.id as string;
+      const document = world.linear.documents.find((d) => d.id === id);
+      assert.ok(document?.parentDocumentId !== undefined && document.content === SYNCED[path].body, `${path} was not written under its page`);
+      delete document.parentDocumentId;
+      document.content = `${document.content ?? ''}\n\nTyped in Linear.`;
+      touch(document);
+      const changed = structuredClone(document);
+
+      delete world.linear.writes.rateLimitAt;
+      const { result, report } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.initialSync?.leftOutAtWrite, [{ path, rule: 'changed-during-run' }]);
+      assert.deepEqual(world.linear.documents.find((d) => d.id === id), changed);
+    });
+
+    it('keeps each file\'s document when the run is killed right after it created the child at the top level', async () => {
+      await fixture.seed(NESTED);
+      const world = fakeWorld();
+      const values = env();
+      const inputs = readInputs((name) => values[environmentName(name) as keyof typeof values] ?? '');
+      const stateRefs = async () => Object.fromEntries(Object.entries(await refs()).filter(([ref]) => ref.startsWith('refs/mdbisync/')));
+      // What a killed process leaves: the state refs as they were when the child was created, and nothing pushed after.
+      let left: Record<string, string> | undefined;
+      const killed = new Error('killed');
+      const checkpoint = async (name: string) => {
+        if (name !== 'document-created-before-ids-push' || left !== undefined) return;
+        if (!world.linear.documents.some((d) => d.content === body('eng/0/A.md'))) return;
+        left = await stateRefs();
+        throw killed;
+      };
+      await assert.rejects(runPreflight('initial-sync', inputs, { git: new Git(cwd), warn: () => undefined, log: () => undefined, fetch: fakeFetch(world) }, async (context) => {
+        await confirmInitialSync(context, { config: inputs.state, stopAfterDocuments: undefined, checkpoint });
+      }), (error) => error === killed);
+      assert.ok(left !== undefined, 'the child was not created');
+      const now = await stateRefs();
+      for (const ref of Object.keys(now)) if (left[ref] === undefined) await fixture.remote.run(['update-ref', '-d', ref]);
+      for (const [ref, oid] of Object.entries(left)) await fixture.remote.run(['update-ref', ref, oid]);
+      const child = world.linear.documents.find((d) => d.content === body('eng/0/A.md'));
+
+      const { result } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      await assertNested(world);
+      assert.equal((await readIds())['eng/0/A.md']?.id, child?.id);
+    });
+  });
+
   it('a rate limit stops the run; what it wrote is recorded and the next run finishes', async () => {
     const world = fakeWorld();
     world.linear.writes.rateLimitAt = 3;

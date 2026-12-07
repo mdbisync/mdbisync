@@ -19,7 +19,10 @@
 //
 // A run that stops (rate limit, low budget, a rejected write) records no
 // `linear`. Run again with the same inputs: while the `ids` tip is a
-// progress commit, recorded documents are skipped, and a document created
+// progress commit, recorded documents are skipped. A file's recorded document
+// that has the title the run gives it is never another file's by its title,
+// so one left at the top level to wait for its folder's page stays its
+// file's (its id is pushed before it is created). A document created
 // just before a crash, before its id was pushed, is matched by its title
 // like any other. One recorded and since renamed, moved out of the places or
 // trashed stays its file's document, neither trashed nor created again; the
@@ -226,14 +229,14 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const checkpoint = options.checkpoint ?? ((name: Checkpoint) => testCheckpoint(name));
   const newId = options.newId ?? randomUUID;
 
-  const sources = await readPlanSources(context, { withContent: true });
-  const plan = planInitialSync(sources.input);
-  plan.capacity = assessCapacity(context, sources.containers, [...plan.create, ...(plan.newPages ?? [])], options.documentCap);
-  const texts = sources.input.texts;
-
   const expected: StateSnapshot = { ...fetched.state };
   const resumed = (await readInitialSyncProgress(git, expected.ids)) !== null;
   const previous = await readIds(git, expected.ids);
+  const sources = await readPlanSources(context, { withContent: true });
+  // A resumed run matches the stopped run's documents by the ids it recorded before it compares titles.
+  const plan = planInitialSync(resumed ? { ...sources.input, resumedIds: recordedIds(previous) } : sources.input);
+  plan.capacity = assessCapacity(context, sources.containers, [...plan.create, ...(plan.newPages ?? [])], options.documentCap);
+  const texts = sources.input.texts;
   /** The pages of folders without a text: a resumed run keeps those the stopped run made. */
   const folders: FolderIds = await readFolders(git, expected.ids);
   // A page already in Linear for a folder without a text keeps that folder; a recorded one stays as recorded.
@@ -305,6 +308,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   };
 
   let unpushed = 0;
+  /** Each path's id as the `ids` ref holds it: what a run killed now would leave for the next run to match by. */
+  let pushedIds = recordedIds(resumed ? previous : new Map());
   /** The upload cache's size at the last push; uploads made since are recorded even when no document was. */
   let uploadsPushed = uploads.size;
   const pushProgress = async () => {
@@ -329,6 +334,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const pushed = await pushAtomic(git, options.config, updates);
     if (!pushed.ok) throw new StateMovedError();
     expected.ids = idsCommit;
+    pushedIds = recordedIds(ids);
     if (updates.length > 1) expected.uploads = (updates[1] as RefUpdate).next;
     result.progressPushes += 1;
     unpushed = 0;
@@ -566,6 +572,9 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           const parentId = await parentIdOf(path);
           const title = (parentId === undefined ? item.entry.title : (nestingOf.get(path)?.title ?? item.entry.title)).normalize('NFC');
           const id = documentIds.get(path) as string;
+          // At the top level, its title can be another file's there until the placement pass moves it: its id is
+          // pushed first, so a run that resumes after a crash matches it by that id, not by its title.
+          if (parentId === undefined && pushedIds.get(path) !== id) await pushProgress();
           let changedBeforeRead = false;
           const input = { id, title, content: body, ...(parentId === undefined || parentId === null ? {} : { parentDocumentId: parentId }) };
           const created = await linear.createDocument(placeId(targets, item.entry.place), input, { sameContent: holdsText }).catch((error: unknown) => {
@@ -905,6 +914,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const describe = (oid: Oid) => showCommit(git, '%T %P%n%B', oid);
     return (await describe(a)) === (await describe(b));
   }
+}
+
+/** The document id of each path of an id map. */
+function recordedIds(ids: IdMap): Map<string, string> {
+  return new Map([...ids].map(([path, entry]) => [path, entry.id]));
 }
 
 function sha256(text: string): string {
