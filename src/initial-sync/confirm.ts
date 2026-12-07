@@ -29,7 +29,7 @@
 // first sync takes the change in. Run again after the state is lost and the
 // refs are rebuilt, without duplicates.
 
-import { assessCapacity, capacityBlocked, containerKey, readContainerDocuments } from '../run/capacity.ts';
+import { assessCapacity, capacityBlocked, containerKey } from '../run/capacity.ts';
 import { emptyPlacementRun, planPlacement, runPlacement } from '../sync/placement.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
@@ -788,24 +788,6 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
       // Pages before the page they are under, so each goes to the trash on its own: trashing a parent archives every
       // page still under it, whatever the run decided for that page.
       const trash = deepestFirst(plan.trash, sources.documents);
-      // The live pages under each document, as Linear lists them once the writes are done: a page someone put under a
-      // document without a file since the plan keeps it, and so does a page this run leaves in place (changed,
-      // skipped, failed). The pages this run trashes leave the list as they go. One listing for the whole loop.
-      const pagesUnder = new Map<string, Set<string>>();
-      const parentNow = new Map<string, string>();
-      if (trash.length > 0) {
-        try {
-          for (const document of [...(await readContainerDocuments(context)).values()].flat()) {
-            if (document.parentId === null || document.trashed || document.archivedAt !== null) continue;
-            pagesUnder.set(document.parentId, (pagesUnder.get(document.parentId) ?? new Set()).add(document.id));
-            parentNow.set(document.id, document.parentId);
-          }
-        } catch (error) {
-          if (!(error instanceof LinearStoppedError)) throw error;
-          result.stopped = error.reason;
-          result.notAttempted = trash.map((entry) => entry.path);
-        }
-      }
       for (let index = 0; index < trash.length && result.stopped === undefined; index += 1) {
         const entry = trash[index] as (typeof trash)[number];
         if (linear.stopped !== undefined) {
@@ -815,23 +797,18 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         }
         try {
           if (skippedTitles.has(documentKeys.get(entry.documentId) ?? '') || keptElsewhere.has(entry.documentId)) continue;
-          // Trashing it would archive those pages with it: it stays, as the plan keeps such a page, and is reported.
-          if ((pagesUnder.get(entry.documentId)?.size ?? 0) > 0) {
-            if (!work.some((planned) => planned.entry.path === entry.path)) result.leftOutAtWrite.push({ path: entry.path, rule: 'changed-during-run' });
-            continue;
-          }
-          // Trash only the document the plan read in its place, unchanged since. One that shares its would-be
-          // path with a planned file is not reported: that file is written as planned.
+          // Trash only the document the plan read in its place, unchanged since, with no live page under it: Linear
+          // archives a trashed document's pages with it, whenever they arrived (someone's page, or one this run left in
+          // place), so the read right before the trash decides. One that shares its would-be path with a planned file
+          // is not reported: that file is written as planned.
           const listed = sources.documents.get(entry.documentId);
-          const current = await linear.getDocument(entry.documentId);
-          if (listed === undefined || current === null || !unchangedSince(current, listed)) {
+          const current = await linear.getDocument(entry.documentId, { withLiveChildren: true });
+          if (listed === undefined || current === null || !unchangedSince(current, listed) || current.hasLiveChildren === true) {
             if (!work.some((planned) => planned.entry.path === entry.path)) result.leftOutAtWrite.push({ path: entry.path, rule: 'changed-during-run' });
             continue;
           }
           await linear.trashDocument(entry.documentId);
           result.trashed.push(entry.path);
-          const parentId = parentNow.get(entry.documentId);
-          if (parentId !== undefined) pagesUnder.get(parentId)?.delete(entry.documentId);
         } catch (error) {
           if (error instanceof LinearStoppedError) {
             result.stopped = error.reason;
