@@ -182,6 +182,11 @@ export interface ConfirmedResult {
   /** The plan's paths of the documents without a file (`TrashEntry.path`); the documents are in Linear's trash. */
   trashed: string[];
   /**
+   * Left-out files whose waiting document the run moved to Linear's trash: one the unfinished run created that could
+   * not go under its folder's page, holding only that run's write of git's file, both unchanged since.
+   */
+  trashedForLeftOut: string[];
+  /**
    * Files a transform left out while writing, with its rule; and documents
    * that changed since the plan read them (`changed-during-run`), at the
    * path of their file or, without one, at the path named by their id
@@ -333,6 +338,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     unchanged: [],
     skippedCompleted: [],
     trashed: [],
+    trashedForLeftOut: [],
     leftOutAtWrite: [],
     failed: [],
     notAttempted: [],
@@ -827,6 +833,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
 
     // The documents go under their folders' pages, and folders without a text get pages: the world a sync expects.
     if (result.stopped === undefined && result.failed.length === 0) await nestWritten();
+    if (result.stopped === undefined && result.failed.length === 0) await trashUnplacedWaiting();
     result.trashed.sort(compare);
     result.createdPages.sort(compare);
 
@@ -1006,6 +1013,35 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     return page.id;
   }
 
+  /**
+   * A left-out file's waiting document the placement pass could not move under its folder's page (the file's title
+   * collides there) goes to Linear's trash when nothing but the unfinished run's write is in it: that run created it,
+   * its signed receipt and digest (which covers its title and parent too) show it holds that write, git's file is
+   * unchanged at every run's tracked commit, and no page is under it. A fresh run would have left the file out with no
+   * document; the trash keeps it restorable. Else it stays, and the first sync takes it in at a path of its own.
+   */
+  async function trashUnplacedWaiting(): Promise<void> {
+    const candidates = (plan.waitingForLeftOut ?? []).filter(({ path, documentId, unchanged }) => unchanged === true
+      && !keptForFile.has(path) && previous.get(path)?.id === documentId && signedBefore(path));
+    if (candidates.length === 0) return;
+    try {
+      const read = await linear.getDocuments(candidates.map(({ documentId }) => documentId), { withContent: true });
+      const parents = new Set([...(await readContainerDocuments(context)).values()].flat()
+        .filter((document) => !document.trashed && document.archivedAt === null).flatMap((document) => document.parentId ?? []));
+      for (const { path, documentId } of candidates) {
+        const document = read.find((candidate) => candidate.id === documentId);
+        if (document === undefined || document.trashed || document.archivedAt !== null || document.parentId !== null || parents.has(documentId)
+          || observedDigest(document) !== previous.get(path)?.observedDigest) continue;
+        await linear.trashDocument(documentId);
+        result.trashedForLeftOut.push(path);
+      }
+    } catch (error) {
+      // Not read or not trashed: it keeps its reserved id, and the first sync takes it in.
+      if (!(error instanceof LinearError)) throw error;
+    }
+    result.trashedForLeftOut.sort(compare);
+  }
+
   /** Builds `linear`, the final `ids` and `uploads`, and pushes them together. Null when a ref moved. */
   async function record(): Promise<RecordResult | null> {
     const synced = new Set([...result.created, ...result.overwritten, ...result.unchanged, ...result.skippedCompleted]);
@@ -1055,7 +1091,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const stillReserved = new Map([
       ...result.leftOutAtWrite.filter(({ path }) => created.has(path)).map(({ path }) => [path, documentIds.get(path) as string] as const),
       // So do the documents an unfinished run left waiting for files this run leaves out.
-      ...(plan.waitingForLeftOut ?? []).filter(({ path }) => !keptForFile.has(path)).map(({ path, documentId }) => [path, documentId] as const),
+      ...(plan.waitingForLeftOut ?? []).filter(({ path }) => !keptForFile.has(path) && !result.trashedForLeftOut.includes(path))
+        .map(({ path, documentId }) => [path, documentId] as const),
     // A left-out folder text's document its folder keeps as its page is recorded there, not reserved for the text.
     ].filter(([, id]) => ![...folders.values()].some((entry) => entry.id === id)));
     // The record holds what Linear returned for each document written or found holding its body: the first

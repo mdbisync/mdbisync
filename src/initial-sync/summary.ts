@@ -122,6 +122,7 @@ export function renderConfirmed(plan: InitialSyncPlan, result: ConfirmedResult, 
     `- left ${count(result.unchanged.length, 'document')} as they were: they already held the file's text;`,
     ...(result.resumed ? [`- skipped ${count(result.skippedCompleted.length, 'document')} written by the run this one continued;`] : []),
     `- moved ${count(result.trashed.length, 'document')} without a file to Linear's trash, from which they can be restored;`,
+    ...result.trashedForLeftOut.map((path) => `- moved the document an unfinished run created for ${nameCell(path)} to Linear's trash: the file is left out, and the document held only that run's write of it, both unchanged since;`),
     `- left out ${count(plan.leftOut.length + result.leftOutAtWrite.length, 'file')}, which stay in git only until they are fixed.`,
     '',
   ];

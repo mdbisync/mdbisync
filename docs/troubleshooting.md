@@ -387,6 +387,16 @@ and its comment says to resolve the conflict in git's `README.md`. The mark
 clears once git's README has no markers or is removed. Once the README can
 be written, the page takes git's text again.
 
+A file a resumed initial sync leaves out may already have a document: the
+run it continued created one at the top level of the team or project, to
+wait for its folder's page. When neither the file nor the document changed
+since, the run keeps that document as the file's (under its folder's page),
+or, when the file's title collides there (`duplicate-title`), moves it to
+Linear's trash and names it in the job summary: a fresh run would have
+given that file no document, and the trash keeps it restorable. When either
+side changed, the first sync takes the document in at a path of its own
+beside the file, so neither text is lost.
+
 | Rule | Meaning | What to do |
 | --- | --- | --- |
 | `duplicate-title` | Two or more files map to one document title (their names differ only in letter case or Unicode normalization). | Rename all but one of them. |

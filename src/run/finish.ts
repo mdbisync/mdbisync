@@ -190,6 +190,8 @@ export interface ConfirmedReport {
   unchanged: string[];
   skippedCompleted: string[];
   trashed: string[];
+  /** Left-out files whose waiting document, the unfinished run's write only, went to Linear's trash. */
+  trashedForLeftOut: string[];
   leftOutAtWrite: ConfirmedResult['leftOutAtWrite'];
   failed: ConfirmedResult['failed'];
   notAttempted: string[];
@@ -408,6 +410,7 @@ function toConfirmedReport(result: ConfirmedResult): ConfirmedReport {
     unchanged: result.unchanged,
     skippedCompleted: result.skippedCompleted,
     trashed: result.trashed,
+    trashedForLeftOut: result.trashedForLeftOut,
     leftOutAtWrite: result.leftOutAtWrite,
     failed: result.failed,
     notAttempted: result.notAttempted,

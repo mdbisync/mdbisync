@@ -1202,6 +1202,44 @@ describe('confirmed initial sync from git to Linear', () => {
       });
     }
 
+    // A folder `eng/0/A/` added beside `eng/0/A.md` gives its page the child's title: the child is left out, and its
+    // waiting document cannot go under the folder's page.
+    for (const side of ['unchanged', 'edited in Linear'] as const) {
+      it(`${side === 'unchanged' ? 'trashes' : 'keeps'} a colliding child's waiting document when it is ${side} since the stop`, async () => {
+        await fixture.seed(NESTED);
+        const world = fakeWorld();
+        const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '2' };
+        Object.assign(process.env, hooks);
+        try {
+          assert.equal((await run(world)).report.code, 'stopped');
+        } finally {
+          for (const name of Object.keys(hooks)) delete process.env[name];
+        }
+        const child = (await readIds())['eng/0/A.md']?.id as string;
+        await fixture.seed({ 'eng/0/A/README.md': `# A folder\n\nCollides. ${CANARY}` });
+        if (side === 'edited in Linear') {
+          const document = world.linear.documents.find((d) => d.id === child)!;
+          document.content = `Edited. ${CANARY}`;
+          touch(document);
+        }
+
+        const { result, report } = await run(world);
+        assert.equal(result.exitCode, 0, result.stderr);
+        const trashed = world.linear.documents.find((d) => d.id === child)?.trashed === true;
+        assert.deepEqual([trashed, report.initialSync?.trashedForLeftOut ?? []], side === 'unchanged' ? [true, ['eng/0/A.md']] : [false, []]);
+        if (side === 'unchanged') assert.match(await readFile(summaryFile(), 'utf8'), /`eng\/0\/A\.md`.*Linear's trash/);
+        for (let syncs = 0; syncs < 2; syncs += 1) {
+          const sync = await runCli(['sync'], { env: env({ MDBISYNC_DIRECTION: '', MDBISYNC_CONFIRM: '' }), cwd, fetch: fakeFetch(world), checkClock: virtualCheckClock() });
+          assert.equal(sync.exitCode, 0, sync.stderr);
+        }
+        // Unchanged, no copy comes back to git; edited, the document's text is kept in a file of its own.
+        const at = Object.entries(await readIds()).filter(([, entry]) => entry.id === child).map(([path]) => path);
+        if (side === 'unchanged') assert.deepEqual(at, []);
+        else assert.match(at[0] ?? '', /~[0-9a-f]+\.md$/);
+        assert.equal((await show('main:eng/0/A.md')).trimEnd(), body('eng/0/A.md'));
+      });
+    }
+
     it('keeps the child\'s document out of another file when the child\'s file is left out on resume', async () => {
       await fixture.seed(NESTED);
       const world = fakeWorld();

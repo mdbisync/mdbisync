@@ -50,6 +50,7 @@ function confirmedResult(trashed: string[], failed: FailedWrite[]): ConfirmedRes
     unchanged: [],
     skippedCompleted: [],
     trashed,
+    trashedForLeftOut: [],
     leftOutAtWrite: [],
     failed,
     notAttempted: [],
