@@ -1816,7 +1816,27 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    * and live: the next run puts them back, and drops a record whose page it finds under its parent.
    */
   function parkedNow(): Map<string, string> {
-    return new Map([...nextParked].filter(([id]) => !trashedIds.has(id) && (givenParent(id, inPlaces.get(id)?.parentId) === null || placed?.detaching.has(id) === true)));
+    const top = topInGit();
+    return new Map([...nextParked].filter(([id]) => !trashedIds.has(id) && (placed?.detaching.has(id) === true || (givenParent(id, inPlaces.get(id)?.parentId) === null && !top.has(id)))));
+  }
+
+  /** The pages git puts at the top level of their place: one parked there is where git has it, and is not parked. */
+  function topInGit(): Set<string> {
+    const top = new Set<string>();
+    for (const [path, file] of merge.result) {
+      const id = documentIds.get(path);
+      if (id !== undefined && file.nesting.parent === null) top.add(id);
+    }
+    for (const [zone, nesting] of merge.resultNesting) {
+      for (const folder of nesting.folders) {
+        if (folder.parent !== null) continue;
+        const path = inZoneOf(zone, folder.folder);
+        const text = folderTexts.get(path);
+        const id = text !== undefined && merge.result.has(text) ? documentIds.get(text) : nextFolders.get(path)?.id ?? keptFolders.get(path)?.id;
+        if (id !== undefined) top.add(id);
+      }
+    }
+    return top;
   }
 
   /** Pushes the id map on its own, with its lease, so a saved icon is durable before the mark replaces it. */

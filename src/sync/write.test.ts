@@ -2204,6 +2204,39 @@ describe('sync: the tracked branch to Linear', () => {
       await settled();
     });
 
+    it('a parked page whose folder git then moves to the top level is not parked any more', async () => {
+      await commit({ 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/p/three.md': file('three'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf('eng/notes/p/topics');
+      const p = await pageOf('eng/notes/p');
+      await commit({}, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      const refused = await sync();
+      fetchOverride = undefined;
+      assert.equal(refused.result.exitCode, INCOMPLETE_EXIT_CODE, refused.result.stderr);
+      const parked = async () => JSON.parse(await show('refs/mdbisync/ids:parked.json').catch(() => '{}')) as Record<string, string>;
+      assert.deepEqual(await parked(), { [topics.id]: p.id });
+      // To get past the refusal, the user puts the folder at the zone's top level, where its page already is.
+      await commit({}, [['eng/notes/x/topics', 'eng/notes/topics']]);
+      const placed = await sync();
+      assert.equal(placed.result.exitCode, 0, placed.result.stderr);
+      assert.deepEqual(await parked(), {});
+      // The next capture reads the page where git has it: no move back under `p`.
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      assert.equal(topics.parentDocumentId ?? null, null);
+      assert.ok(await show('refs/heads/main:eng/notes/topics/one.md'));
+      await settled();
+    });
+
     it('a depth detour records the parent the page has now over an earlier record of another', async () => {
       await commit({ 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/p/three.md': file('three'), 'eng/notes/x/two.md': file('two'), 'eng/notes/q/four.md': file('four') });
       assert.equal((await sync()).result.exitCode, 0);
