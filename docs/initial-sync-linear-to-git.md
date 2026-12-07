@@ -61,10 +61,11 @@ projects. Each starts empty, so review which files the pull request would remove
 When the repository has security hooks (marked `alias: security`), the dry
 run screens titles for new paths. It sends the document's title and its
 ancestors' titles one per line. A folder already in git needs no folder-name
-check. If the hooks reject a title for a new folder, the new files and folders
-below it are held too. Affected documents are listed under **Left out** with
-`security-hook` at names made from their IDs (`<folder>/<document id>.md`). With `security-step`, the stage step stages these
-titles and the apply step lists the plan; a title the hooks step did not
+check during the dry run. When the confirmed run plans a new README, it
+checks the page title before importing the README or its descendants. Affected documents are listed under **Left out** with
+`security-hook` at names made from their IDs (`<folder>/<document id>.md`).
+With `security-step`, the stage step stages these titles and the apply step
+lists the plan; a title the hooks step did not
 answer is listed the same way, with `security-unchecked`. Like a confirmed
 run, a dry run that screens new paths needs pre-commit on
 `PATH`; the workflow template installs it.

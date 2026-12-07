@@ -841,6 +841,13 @@ function linearTree(ctx: RunContext, view: View): Map<string, string> {
   const live = view.allDocuments.filter((document) => !document.trashed && document.archivedAt === null);
   const byId = new Map(live.map((document) => [document.id, document]));
   const parents = new Set(live.flatMap((document) => (document.parentId === null ? [] : [document.parentId])));
+  const rootFolders = new Set([...view.files.keys()].filter((path) => path.includes('/') && path.endsWith('.md')).map((path) => path.split('/')[0]));
+  const rootName = (title: string, parent: boolean): string => {
+    const encoded = encodeTitlePath(title, '');
+    const existing = encodeTitlePath(title);
+    const exists = (name: string) => parent ? rootFolders.has(name) : view.files.has(`${name}.md`);
+    return existing !== encoded && exists(existing) && !exists(encoded) ? existing : encoded;
+  };
   for (const document of live) {
     const place = placeOf(ctx, document);
     const folder = view.folders.find((candidate) => (candidate.project !== null ? `project:${candidate.project}` : `team:${candidate.team}`) === place && (candidate.project !== null || place?.startsWith('team:')));
@@ -848,10 +855,11 @@ function linearTree(ctx: RunContext, view: View): Map<string, string> {
     const prefix = folder.folder === '' ? '' : `${folder.folder}/`;
     const names: string[] = [];
     for (let parent = byId.get(document.parentId ?? ''); parent !== undefined && !names.includes(parent.id); parent = byId.get(parent.parentId ?? '')) names.unshift(parent.id);
-    const chain = names.map((id, index) => encodeTitlePath(byId.get(id)!.title, index === 0 ? folder.folder : undefined));
+    const chain = names.map((id, index) => index === 0 && prefix === '' ? rootName(byId.get(id)!.title, true) : encodeTitlePath(byId.get(id)!.title));
     // Linear nests five levels: a fifth-level page's title holds the names of the folders below the fourth.
-    const own = chain.length === 4 ? tailNamesOf(document.title).map((name) => encodeTitlePath(name)).join('/')
-      : encodeTitlePath(document.title, chain.length === 0 ? folder.folder : undefined);
+    let own = encodeTitlePath(document.title);
+    if (chain.length === 0 && prefix === '') own = rootName(document.title, parents.has(document.id));
+    if (chain.length === 4) own = tailNamesOf(document.title).map((name) => encodeTitlePath(name)).join('/');
     if (!parents.has(document.id)) result.set(`${prefix}${[...chain, own].join('/')}.md`, document.content ?? '');
     else if (!isFolderHeading(document.content ?? '', document.title)) result.set(`${prefix}${[...chain, own, 'README'].join('/')}.md`, document.content ?? '');
   }

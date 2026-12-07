@@ -109,7 +109,7 @@ export interface ReverseEntry {
   title: string;
   place: Place;
   documentId: string;
-  /** The folder a new README is the text of, if it represents a parent page. */
+  /** The folder a new file supplies the text for, if it represents a parent page. */
   folder?: string;
   /**
    * The title the file's path gives it: the document's title, or its encoded
@@ -327,7 +327,7 @@ export function planLinearToGit(input: ReversePlanInput, chains = titleChains(in
       const tail = at?.kind === 'file' && levelUnder(folder === zone ? null : folder.slice(zone === '' ? 0 : zone.length + 1)) === MAX_LEVELS;
       path = documentPath(folder, title, entry.documentId, taken, undefined, invalid(entry.place), tail);
     }
-    const folder = at?.kind === 'text' && at.path === path ? at.folder : undefined;
+    const folder = at?.kind === 'text' ? at.folder : undefined;
     result.create.push({ path, title: entry.title, place: entry.place, documentId: entry.documentId,
       ...(folder === undefined ? {} : { folder }), fileTitle: posix.relative(zone, path).slice(0, -'.md'.length) });
     occupied.add(path);
@@ -366,6 +366,11 @@ function landsInPlace(mapping: RepositoryMapping, path: string, place: Place): b
   return placeKey(zonePlace) === placeKey(place);
 }
 
+/** A dry-run README candidate for a tracked folder whose page text has not been read. */
+function trackedReadme({ folder, path }: ReverseEntry, trackedFolders: ReadonlySet<string>): boolean {
+  return folder !== undefined && path === `${folder}/${ANNOTATION_FILE}` && trackedFolders.has(folder);
+}
+
 /**
  * The dry run's plan: reads the files and lists the documents, without content. Each new file's title is screened
  * as in a confirmed run, so the job summary and the run report never hold a title the hooks refused or had no answer
@@ -378,7 +383,7 @@ export async function planLinearToGitFromRepository(context: RunContext, securit
   const chains = titleChains(input.places);
   const plan = planLinearToGit({ ...input, treePaths }, chains);
   const trackedFolders = foldersOf(treePaths);
-  if (plan.create.length === 0 && plan.pages.every(({ folder }) => trackedFolders.has(folder))) {
+  if (plan.create.every((entry) => trackedReadme(entry, trackedFolders)) && plan.pages.every(({ folder }) => trackedFolders.has(folder))) {
     // No new file or folder name needs screening.
     await security?.close?.();
     return plan;
@@ -386,7 +391,7 @@ export async function planLinearToGitFromRepository(context: RunContext, securit
   const gate = security ?? (await securityGate(context.git, context.fetched.tracked));
   let held;
   try {
-    held = await screenNewTitles(context, plan, treePaths, trackedFolders, chains, gate);
+    held = await screenNewTitles(context, plan, treePaths, trackedFolders, chains, gate, true);
   } finally {
     await gate.close?.();
   }
@@ -408,6 +413,7 @@ async function screenNewTitles(
   trackedFolders: ReadonlySet<string>,
   chains: ReadonlyMap<string, readonly string[]>,
   gate: SecurityGate,
+  dryRun = false,
 ): Promise<Array<{ path: string; rule: TitleLeftOutRule; documentId: string }>> {
   if (!gate.configured) return [];
   const zones = new Map(annotatedPlaces(context.mapping.zones).map(({ place, folder }) => [placeKey(place), folder]));
@@ -417,14 +423,14 @@ async function screenNewTitles(
       const zone = nearestZone(context.mapping.zones, page.folder);
       return { ...page, path: `${page.folder}/${ANNOTATION_FILE}`, zone: zone?.projectFolder ?? zone?.teamFolder ?? '', tracked: trackedFolders.has(page.folder) };
     }),
-    ...plan.create.map((entry) => ({ ...entry, zone: zones.get(placeKey(entry.place)) ?? '', tracked: false })),
+    ...plan.create.map((entry) => ({ ...entry, zone: zones.get(placeKey(entry.place)) ?? '', tracked: dryRun && trackedReadme(entry, trackedFolders) })),
   ].sort((a, b) => compare(a.folder ?? a.path, b.folder ?? b.path));
 
   const refused = new Map<string, TitleLeftOutRule>();
   const held: Array<{ path: string; rule: TitleLeftOutRule; documentId: string }> = [];
   const heldIds = new Set<string>();
   for (const { documentId, path, folder, zone, tracked } of candidates) {
-    const under = [...refused].find(([ancestor]) => path.startsWith(`${ancestor}/`));
+    const under = [...refused].find(([ancestor]) => (folder ?? path).startsWith(`${ancestor}/`));
     const titles = chains.get(documentId);
     const findings = under !== undefined || tracked ? [] : titles === undefined ? null : await checkTitle(gate, path, titles.join('\n'));
     if (under === undefined && findings?.length === 0) continue;

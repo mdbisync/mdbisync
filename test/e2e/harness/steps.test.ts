@@ -4641,6 +4641,30 @@ describe('initial sync from Linear: kept annotation READMEs (L1R-01, L1R-02, L1R
     }
   });
 
+  it('keeps matched leading-dash root paths and escapes names for new documents', async () => {
+    const { ctx, linear } = await fakeRun({
+      teamZone: true,
+      files: { 'zone/README.md': '# Zone\n', 'README.md': '---\nlinear-team: ENG\n---\n', '-draft.md': '# Draft\n', '-notes/agenda.md': '# Agenda\n' },
+    });
+    const team = { teamId: 'team-eng' };
+    const add = (title: string, text: string) => {
+      const document = linear.add(team, title, text);
+      ctx.owned.record({ kind: 'document', id: document.id, confirmed: true });
+      return document;
+    };
+    add('-draft', '# Revised draft\n');
+    add('-new', '# New\n');
+    const notes = add('-notes', '# -notes\n');
+    add('agenda', '# Revised agenda\n').parentId = notes.id;
+    add('summary', '# Summary\n').parentId = notes.id;
+    refreshView(ctx);
+    const tree = (await resolveSubject(ctx, 'expected.linearTree')).value as Map<string, string>;
+    assert.equal(tree.get('-draft.md'), '# Revised draft\n');
+    assert.equal(tree.get('%2Dnew.md'), '# New\n');
+    assert.equal(tree.get('-notes/agenda.md'), '# Revised agenda\n');
+    assert.equal(tree.get('-notes/summary.md'), '# Summary\n');
+  });
+
   it('expect the pull request to hold Linear\'s documents and the kept READMEs with their annotations and bodies (L1R-02, L1R-06)', async () => {
     const { ctx, linear } = await miniCase();
     await syncHead(ctx, linear);
