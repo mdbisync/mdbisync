@@ -87,3 +87,19 @@ describe('initial-sync summaries show paths that hold markup as their own text',
     for (const entry of failed) assert.ok(rows.some((row) => row.join('\u0000') === [entry.path, entry.operation, entry.error].join('\u0000')), entry.path);
   });
 });
+
+describe('initial-sync summary of a run whose record a state ref refused', () => {
+  const plan: InitialSyncPlan = { create: [], overwrite: [], leftOut: [], trash: [] };
+  const moved: ConfirmedResult = { ...confirmedResult([], []), complete: false, code: 'state-moved' };
+
+  it('names another run when one may have moved a state ref', () => {
+    const summary = renderConfirmed(plan, moved);
+    assert.match(summary, /A state ref moved while this run was writing, so it recorded nothing more\. Another run may be working on this repository/);
+  });
+
+  it('names no other run when the remote held only this run\'s own state, and says to run again', () => {
+    const summary = renderConfirmed(plan, moved, true);
+    assert.doesNotMatch(summary, /Another run/);
+    assert.match(summary, /refused this run's push of the sync state twice, though no other run had moved the state refs, so it recorded nothing more\. Run initial sync again with the same inputs/);
+  });
+});

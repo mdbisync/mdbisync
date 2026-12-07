@@ -21,6 +21,8 @@ import {
   readFiles,
   readIds,
   readUploads,
+  onlyOwnStateRefused,
+  refusalStands,
   refusedPushes,
   resolveStateConfig,
   stateRef,
@@ -161,9 +163,146 @@ describe('state: stores and atomic lease pushes', () => {
     assert.equal(await remoteRef(fixture, LINEAR), seen.state.linear);
     assert.equal(await remoteRef(fixture, UPLOADS), seen.state.uploads);
     assert.equal(await remoteRef(fixture, IDS), otherIds);
-    // The refusal is logged for the run's report, with nothing moved.
-    assert.deepEqual(refusedPushes(writer), [{ refs: [LINEAR, IDS, UPLOADS], moved: [], output: [], pushed: {}, remoteAfter: {} }]);
+    // The refusal is logged for the run's report, with nothing moved, git's output and the remote's refs. Another
+    // writer's move is no own state of this run, so the push is not tried again.
+    const [refusal, ...more] = refusedPushes(writer);
+    assert.deepEqual(more, []);
+    assert.ok(refusal !== undefined);
+    assert.deepEqual({ ...refusal, output: [] }, {
+      refs: [LINEAR, IDS, UPLOADS],
+      moved: [],
+      output: [],
+      pushed: { [LINEAR]: next.linear, [IDS]: next.ids, [UPLOADS]: next.uploads },
+      remoteAfter: { [LINEAR]: seen.state.linear, [IDS]: otherIds, [UPLOADS]: seen.state.uploads },
+      ownState: false,
+    });
+    assert.ok(refusal.output.some((line) => line.includes('stale info')), refusal.output.join('\n'));
     assert.deepEqual(refusedPushes(other), []);
+  });
+
+  /**
+   * A remote that answers for a moment with refs older than this run's own
+   * last push: for the pushes `lagging` picks, `ids` goes back to the commit
+   * before that push, and forward again once the refusal's read of the
+   * remote's refs is done, so git refuses the lease as stale although no
+   * other writer moved a ref.
+   */
+  async function laggingRemote(name: string, lagging: (push: number) => boolean) {
+    const writer = await fixture.clone(name);
+    const seen = await fetchState(writer, config);
+    let armed = false;
+    let pushes = 0;
+    let restore = false;
+    const back = () => fixture.remote.run(['update-ref', IDS, seen.state.ids as string, progress]);
+    const forward = () => fixture.remote.run(['update-ref', IDS, progress, seen.state.ids as string]);
+    const git = new (class extends Git {
+      override async run(args: readonly string[], options?: Parameters<Git['run']>[1]) {
+        if (!armed) return super.run(args, options);
+        if (args[0] === 'ls-remote' && restore) {
+          // The refusal's read of the remote: it sees the older commit, then the remote answers from now on.
+          const result = await super.run(args, options);
+          restore = false;
+          await forward();
+          return result;
+        }
+        if (args[0] !== 'push') return super.run(args, options);
+        pushes += 1;
+        if (lagging(pushes)) {
+          await back();
+          restore = true;
+        }
+        return super.run(args, options);
+      }
+    })(writer.dir);
+    // The run's own progress push, which the remote then answers from before.
+    const progress = await commitIds(writer, seen.state.ids, new Map([[`docs/${name}.md`, { id: `doc-${name}` }]]), IDENTITY);
+    assert.ok((await pushAtomic(git, config, [{ ref: IDS, expected: seen.state.ids, next: progress }])).ok);
+    const next = await buildState(writer, seen.tracked, name);
+    const record = await commitIds(writer, progress, new Map([[`docs/${name}.md`, { id: `doc-${name}` }], ['docs/a.md', { id: 'doc-a' }]]), IDENTITY);
+    armed = true;
+    const updates = [
+      { ref: LINEAR, expected: seen.state.linear, next: next.linear, replace: true },
+      { ref: IDS, expected: progress, next: record },
+    ];
+    const result = await pushAtomic(git, config, updates, { retryDelayMs: 50 });
+    return { git, result, seen, progress, record, next, pushes: () => pushes };
+  }
+
+  it('tries a push once more when the remote held only this run\'s own state, and it goes through', async () => {
+    const { git, result, seen, progress, record, next, pushes } = await laggingRemote('lag-once', (push) => push === 1);
+    assert.deepEqual(result, { ok: true, updated: [LINEAR, IDS] });
+    assert.equal(pushes(), 2);
+    assert.equal(await remoteRef(fixture, IDS), record);
+    assert.equal(await remoteRef(fixture, LINEAR), next.linear);
+    const [refusal, ...more] = refusedPushes(git);
+    assert.deepEqual(more, []);
+    assert.ok(refusal !== undefined);
+    assert.equal(refusal.ownState, true);
+    assert.equal(refusal.retry, 'pushed');
+    // The remote's refs as read after the refusal: `ids` at the commit before this run's own last push.
+    assert.deepEqual(refusal.remoteAfter, { [LINEAR]: seen.state.linear, [IDS]: seen.state.ids });
+    assert.deepEqual(refusal.pushed, { [LINEAR]: next.linear, [IDS]: record });
+    assert.ok(refusal.output.some((line) => line.includes('stale info')), refusal.output.join('\n'));
+    assert.notEqual(progress, seen.state.ids);
+    assert.equal(refusalStands(refusal), false);
+    assert.equal(onlyOwnStateRefused(git), false);
+  });
+
+  it('tries a push only once more, and reports it refused when the remote still answers from before', async () => {
+    const { git, result, seen, progress, pushes } = await laggingRemote('lag-twice', () => true);
+    assert.ok(!result.ok && result.reason === 'stale', JSON.stringify(result));
+    assert.equal(pushes(), 2);
+    // The refs stay where this run's own last push left them.
+    assert.equal(await remoteRef(fixture, IDS), progress);
+    assert.equal(await remoteRef(fixture, LINEAR), seen.state.linear);
+    const refusals = refusedPushes(git);
+    assert.deepEqual(refusals.map((push) => ({ ownState: push.ownState, retry: push.retry })), [
+      { ownState: true, retry: 'refused' },
+      { ownState: true, retry: undefined },
+    ]);
+    assert.ok(refusals.every(refusalStands));
+    assert.equal(onlyOwnStateRefused(git), true);
+  });
+
+  it('does not try again when another writer deleted a ref this run did not push', async () => {
+    const writer = await fixture.clone('deleted-writer');
+    const seen = await fetchState(writer, config);
+    assert.ok(seen.state.ids !== null);
+    const next = await buildState(writer, seen.tracked, 'deleted');
+    await fixture.remote.run(['update-ref', '-d', IDS, seen.state.ids]);
+    try {
+      const result = await pushAtomic(writer, config, [{ ref: IDS, expected: seen.state.ids, next: next.ids, replace: true }], { retryDelayMs: 60_000 });
+      assert.ok(!result.ok && result.reason === 'stale');
+      const [refusal, ...more] = refusedPushes(writer);
+      assert.deepEqual(more, []);
+      assert.equal(refusal?.ownState, false);
+      assert.equal(refusal?.retry, undefined);
+      assert.deepEqual(refusal?.remoteAfter, { [IDS]: null });
+    } finally {
+      await fixture.remote.run(['update-ref', IDS, seen.state.ids]);
+    }
+  });
+
+  it('does not try again when another writer moved a ref', async () => {
+    const writer = await fixture.clone('moved-writer');
+    const other = await fixture.clone('moved-other');
+    const seen = await fetchState(writer, config);
+    const otherSeen = await fetchState(other, config);
+    const otherIds = await commitIds(other, otherSeen.state.ids, new Map([['docs/moved.md', { id: 'doc-moved' }]]), IDENTITY);
+    assert.ok((await pushAtomic(other, config, [{ ref: IDS, expected: otherSeen.state.ids, next: otherIds }])).ok);
+    const next = await buildState(writer, seen.tracked, 'moved');
+    const started = Date.now();
+    // A retry would wait a minute: the push must end at once.
+    const result = await pushAtomic(writer, config, [{ ref: IDS, expected: seen.state.ids, next: next.ids, replace: true }], { retryDelayMs: 60_000 });
+    assert.ok(Date.now() - started < 30_000);
+    assert.ok(!result.ok && result.reason === 'stale');
+    assert.equal(await remoteRef(fixture, IDS), otherIds);
+    const [refusal, ...more] = refusedPushes(writer);
+    assert.deepEqual(more, []);
+    assert.equal(refusal?.ownState, false);
+    assert.equal(refusal?.retry, undefined);
+    assert.deepEqual(refusal?.remoteAfter, { [IDS]: otherIds });
+    assert.equal(onlyOwnStateRefused(writer), false);
   });
 
   /**

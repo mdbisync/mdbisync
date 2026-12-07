@@ -1,4 +1,4 @@
-import { cell, nameCell } from '../run/summary.ts';
+import { OWN_STATE_REFUSED, cell, nameCell } from '../run/summary.ts';
 // The sync run's job summary: paths, rule names and reasons only, never
 // document content.
 
@@ -20,7 +20,7 @@ export const SKIP_REASON_TEXTS: Record<SkipReason, string> = {
   'renamed-to-unwritable': 'its file was renamed to one that is in conflict or left out; the document stays as it is until that is fixed',
 };
 
-export function renderSync(result: CycleResult): string {
+export function renderSync(result: CycleResult, ownStateOnly = false): string {
   const write = result.write;
   const lines = ['## Sync', '', result.capture.summary, ''];
   if (result.pullRequest !== undefined) lines.push(...renderPullRequest(result.pullRequest));
@@ -36,7 +36,9 @@ export function renderSync(result: CycleResult): string {
       write.code === 'container-cap'
         ? 'Nothing was written. Reduce planned additions or increase document-cap after checking the container limit.'
         : write.code === 'state-moved'
-        ? 'A state ref moved while this run was writing, so it recorded nothing. Another run may be working on this repository; the next run writes again what is still missing.'
+        ? ownStateOnly
+          ? `${OWN_STATE_REFUSED} so it recorded nothing. The next run writes again what is still missing.`
+          : 'A state ref moved while this run was writing, so it recorded nothing. Another run may be working on this repository; the next run writes again what is still missing.'
         : write.complete
           ? 'Linear now holds the tracked branch.'
           : 'Some documents were not written; the next run writes them.';

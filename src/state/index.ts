@@ -68,6 +68,8 @@ export {
   landedRefs,
   movedRefs,
   refusedPushes,
+  refusalStands,
+  onlyOwnStateRefused,
   type StateSnapshot,
   UPLOADS_FILE,
   UPLOADS_REBUILDING,

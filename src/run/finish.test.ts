@@ -41,6 +41,7 @@ function liveRefusal(linearAfter: string | null, idsAfter = IDS_WINNER): Refused
     ],
     pushed: { [UPLOADS]: UPLOADS_SHA, [LINEAR]: PUSHED, [IDS]: IDS_PUSHED },
     remoteAfter: { [UPLOADS]: UPLOADS_SHA, [LINEAR]: linearAfter, [IDS]: idsAfter },
+    ownState: false,
   };
 }
 
@@ -95,5 +96,32 @@ describe('the refs a refused push updated', () => {
 
   it('leaves out a reported ref the refusal left absent on the remote', () => {
     assert.equal(reportOf(liveRefusal(null)).partialRefUpdates, 0);
+  });
+});
+
+describe('a refused push tried once more', () => {
+  const own = (retry: RefusedPush['retry']): RefusedPush => ({
+    refs: [IDS],
+    moved: [],
+    output: [`!\t${IDS_PUSHED}:${IDS}\t[rejected] (stale info)`],
+    pushed: { [IDS]: IDS_PUSHED },
+    remoteAfter: { [IDS]: IDS_WINNER },
+    ownState: true,
+    ...(retry === undefined ? {} : { retry }),
+  });
+
+  it('is no refusal of the run when its further try went through, and stays in the report', () => {
+    const report = reportOf(own('pushed'));
+    assert.equal(report.atomicPushRefused, false);
+    assert.deepEqual(report.refusedPushes, [own('pushed')]);
+  });
+
+  it('is a refusal of the run when its further try was refused too', () => {
+    assert.equal(reportOf(own('refused')).atomicPushRefused, true);
+  });
+
+  it('is no refusal of the run when its further try ended for another reason', () => {
+    assert.equal(reportOf(own('rejected')).atomicPushRefused, false);
+    assert.equal(reportOf(own('failed')).atomicPushRefused, false);
   });
 });
