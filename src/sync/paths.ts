@@ -166,7 +166,8 @@ function encodesAnother(name: string, encode: (title: string) => string): boolea
   } catch {
     return false;
   }
-  return decoded !== name && !/[\u0000-\u001f\u007f]/.test(decoded) && encode(decoded) === name;
+  // As `decodedName` reads names: encoded spaces only, or a control character, encode no other title.
+  return decoded !== name && decoded.trim() !== '' && !/[\u0000-\u001f\u007f]/.test(decoded) && encode(decoded) === name;
 }
 
 export function documentPath(folder: string, documentTitle: string, id: string, occupied: ReadonlySet<string>, previous?: string, invalid: (path: string) => boolean = () => false, tail = false): string {
