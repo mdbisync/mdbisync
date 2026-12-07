@@ -747,9 +747,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           listed: (id) => inPlaces.get(id) ?? leftBehind.get(id),
           captured: (id) => options.captured?.get(id),
           park: async (id) => {
-            if (nextParked.has(id)) return;
-            park(id);
-            if (nextParked.has(id)) await pushIds();
+            if (park(id)) await pushIds();
           },
         }, run);
       } finally {
@@ -1802,10 +1800,15 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     nextIds.delete(path);
   }
 
-  /** Records a page about to go to the top level with the parent it is under now, unless already recorded. */
-  function park(id: string): void {
+  /**
+   * Records a page about to go to the top level with the parent it is under now; an earlier record of a page under a
+   * parent now is replaced. True when the record changed.
+   */
+  function park(id: string): boolean {
     const parentId = givenParent(id, inPlaces.get(id)?.parentId);
-    if (!nextParked.has(id) && parentId !== null && parentId !== undefined) nextParked.set(id, parentId);
+    if (parentId === null || parentId === undefined || nextParked.get(id) === parentId) return false;
+    nextParked.set(id, parentId);
+    return true;
   }
 
   /**
@@ -1908,7 +1911,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const replaced = resultFolders.has(folder);
       const page = all.find((document) => document.id === id);
       // Pages this run trashed (deeper folders' pages first) no longer hold their parent: the listing predates them.
-      if (page !== undefined && all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id))) {
+      // A page parked at the top level still holds its recorded parent: the next capture reads it there.
+      const parkedUnder = [...parkedNow().values()].includes(id);
+      if (page !== undefined && (parkedUnder || all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id)))) {
         if (replaced) kept(folder, 'pages-remain');
         continue;
       }
@@ -1995,10 +2000,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const fit = async (page: string, parent: string | null, apply: () => Promise<void>): Promise<boolean> => {
       const cut = tree.cut(page, tree.levelUnder(parent));
       if (cut.some((below) => !ends.has(below))) return false;
-      if (cut.some((below) => !nextParked.has(below))) {
-        for (const below of cut) park(below);
-        await pushIds();
-      }
+      // Every page in the way is recorded (`map`, so none is passed over), and pushed once when one changed.
+      if (cut.map(park).some(Boolean)) await pushIds();
       for (const below of cut) {
         await linear.updateDocument(below, { parentDocumentId: null });
         parentsGiven.set(below, null);
