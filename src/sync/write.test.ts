@@ -1738,6 +1738,35 @@ describe('sync: the tracked branch to Linear', () => {
       await settled();
     });
 
+    it('the conflict mark of such a page set before a stop keeps its observation: the next run opens no new conflict', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      // Linear takes the conflict icon, then rate limits the notice's comment: the run stops there.
+      stopAt('CommentOnDocument', 1);
+      world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+      let marked: Awaited<ReturnType<typeof sync>> | undefined;
+      for (let run = 0; run < 6 && marked === undefined; run += 1) {
+        const result = await sync();
+        if (page.icon === MARKS.conflict.icon) marked = result;
+      }
+      fetchOverride = undefined;
+      assert.notEqual(marked, undefined, 'the page was never marked');
+      assert.equal(marked?.report.complete, false);
+      assert.equal(world.linear.comments.size, 0);
+      assert.equal((await ids())['eng/notes/guides/README.md']?.observedDigest, observedDigest({ content: page.content, updatedAt: page.updatedAt as string }));
+      // The next runs post the notice and take no edit of the page in: no new pull request.
+      const pulls = world.github.pullRequests.length;
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      assert.deepEqual([...world.linear.comments.values()].map((comment) => comment.body), [GIT_CONFLICT_COMMENT]);
+      assert.equal(world.github.pullRequests.length, pulls);
+      await settled();
+    });
+
     for (const refused of [undefined, 'clear', 'heading'] as const) it(`the conflict mark of such a page goes when git removes its README and the folder keeps its page${refused === undefined ? '' : `, after a refused ${refused}`}`, async () => {
       await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
       await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });

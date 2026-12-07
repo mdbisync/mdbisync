@@ -65,6 +65,11 @@ export interface MarkOptions {
   /** Must durably record the entry in ids before resolving. Never just queue it. */
   persistEntry: (entry: IdEntry, cleared?: LinearDocument) => Promise<void>;
   /**
+   * Called with Linear's answer to the decoration's update, before any later request: a caller following the
+   * document's observation keeps the update time the decoration left though a later request fails or stops.
+   */
+  onDecorated?: (updated: LinearDocument) => Promise<void>;
+  /**
    * The id of a new notice's comment; random by default. A caller that may run
    * again without the entry it saved (a rebuilt state) passes an id derived from
    * the episode, so the comment posted before is found instead of added again.
@@ -237,6 +242,7 @@ export async function reconcileDocumentMark(options: MarkOptions): Promise<MarkR
       cleared = await linear.updateDocument(document.id, { icon: entry.saved.icon, color: entry.saved.color }, options.includeUpdatedBody);
       result.updated = true;
       result.updatedDocument = cleared;
+      await options.onDecorated?.(cleared);
     }
     // A blocked notice is forgotten here, not resolved.
     const { saved: _saved, ...restored } = entry;
@@ -261,6 +267,7 @@ export async function reconcileDocumentMark(options: MarkOptions): Promise<MarkR
   if (document.icon !== mark.icon || document.color !== mark.color) {
     result.updatedDocument = await linear.updateDocument(document.id, mark, options.includeUpdatedBody);
     result.updated = true;
+    await options.onDecorated?.(result.updatedDocument);
   }
   if (notice.posted) return result;
   // The pending id is durable before the mutation. Lost responses and failed

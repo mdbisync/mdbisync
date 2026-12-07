@@ -1176,11 +1176,15 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
           const blob = observedOids.get(path) ?? recordedOids.get(path);
           const digest = verifiedObservedDigest(context.pushedKey, path, blob, before);
           const canRefresh = digest !== undefined && digest === observedDigest(doc);
+          // The observation a decoration's answer moved this run: every later save of the entry keeps it.
+          let followed: Partial<IdEntry> | undefined;
           const persistEntry = async (entry: IdEntry, cleared?: LinearDocument) => {
+            if (followed !== undefined) entry = {...entry, ...followed};
             // Clearing a mark can advance updatedAt. Refresh the digest only from a response holding the
             // same accepted body, because a Linear edit may have arrived while the mark was cleared.
             if (canRefresh && cleared !== undefined && matchesObservedBody(cleared, doc)) {
-              entry = {...entry, ...observedFields(context.pushedKey, path, blob, cleared)};
+              followed = observedFields(context.pushedKey, path, blob, cleared);
+              entry = {...entry, ...followed};
             }
             ids.set(path, entry);
             const tip = await commitIds(git, result.state.ids, ids, identity, {reserved, superseded, message:'Capture document marks'});
@@ -1190,9 +1194,12 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
             result.state = updated;
           };
           const outcome = await reconcileDocumentMark({document: doc, entry: before, linear, blocked, gitConflict: gitConflict(before),
-            includeUpdatedBody: before.saved !== undefined && blocked.length === 0 && canRefresh,
+            includeUpdatedBody: (before.saved !== undefined && blocked.length === 0 || gitConflict(before)) && canRefresh,
             onConflictNotice: (change) => result.conflictNotices[change].push(path),
             persistEntry,
+            // A page held over git's conflicted README follows the decoration at once: a stop or a failure of the
+            // notice's requests after it leaves no update time the recorded observation does not know.
+            ...(gitConflict(before) && canRefresh ? {onDecorated: async (updated: LinearDocument) => persistEntry(ids.get(path)!, updated)} : {}),
           });
           // A page held over git's left-out README is known only by its observation: a mark set on it moves its update
           // time (the icon, the comment), so the page is read again and the observation follows when it still holds

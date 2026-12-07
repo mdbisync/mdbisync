@@ -74,7 +74,7 @@ import { nameFixingHooks } from './fix-hooks.ts';
 import { type CreateChange, type Decided, type DocumentChange, type KeepChange, type SideFile, type TrashChange, alreadyMerged, changePath, mergedInitialRecord, filesOf, knownIdLookup, lastSynchronized, renamesBetween, tipLeftOut, mergeLocally } from './merge.ts';
 import { addRecordedPlainFiles, provenanceKnownTrailers, provenanceUnknownPathTrailer, readProvenanceHolds, signRepair, signedRepair, signedRepairs } from './pull-repairs.ts';
 import { clearRelease, dropUnverifiedReleases } from './release-provenance.ts';
-import { type ConflictNotices, heldGitConflict, noConflictNotices, reconcileDocumentMark, releasedHold } from './marks.ts';
+import { type ConflictNotices, type MarkOptions, heldGitConflict, noConflictNotices, reconcileDocumentMark, releasedHold } from './marks.ts';
 import { stableId } from './stable-id.ts';
 import { listPaths } from '../state/objects.ts';
 import { pathLinks } from '../initial-sync/provenance.ts';
@@ -1660,11 +1660,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           entry,
           linear,
           gitConflict,
+          ...decorationFollower(path, document, tipPaths.get(entry.id)),
           onConflictNotice: (change) => result.conflictNotices[change].push(path),
-          persistEntry: async (next) => {
-            nextIds.set(path, next);
-            await pushIds();
-          },
+          persistEntry: persistMark(path),
         });
       } catch (error) {
         // A page whose own text is past the Markdown limits keeps its mark: whether it holds markers cannot be told.
@@ -1698,11 +1696,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         document: { ...document, content: heading },
         entry,
         linear,
+        ...decorationFollower(change.path, document, change.path),
         onConflictNotice: (notice) => result.conflictNotices[notice].push(change.path),
-        persistEntry: async (next) => {
-          nextIds.set(change.path, next);
-          await pushIds();
-        },
+        persistEntry: persistMark(change.path),
       });
     } catch (error) {
       if (error instanceof LinearError && !(error instanceof LinearStoppedError)) await followObservation(change.path, document, change.path);
@@ -1717,8 +1713,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    * capture observed, the observation takes the update time the mark left, and `record` signs it for the file it records.
    */
   async function followObservation(path: string, before: LinearDocument, tipPath: string | undefined): Promise<void> {
-    const tipBlob = tipPath === undefined ? undefined : linearFiles.get(tipPath);
-    if (tipPath === undefined || tipBlob === undefined || !matchesVerifiedObservedBody(context.pushedKey, tipPath, tipBlob, ids.get(tipPath), before)) return;
+    if (!followsObservation(before, tipPath)) return;
     let after: LinearDocument | null;
     try {
       after = await linear.getDocument(before.id, { withContent: true });
@@ -1728,9 +1723,38 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       if (error instanceof LinearStoppedError) result.stopped = error.reason;
       return;
     }
-    if (after === null || after.updatedAt === before.updatedAt || !matchesObservedBody(after, before)) return;
+    if (after !== null) observe(path, before, after);
+  }
+
+  /** Saves a mark's entry, with the observation the page's decoration was followed to this run. */
+  function persistMark(path: string): MarkOptions['persistEntry'] {
+    return async (next) => {
+      const current = nextIds.get(path);
+      nextIds.set(path, remarked.has(next.id) && current !== undefined ? { ...next, observedDigest: current.observedDigest, observedMac: undefined } : next);
+      await pushIds();
+    };
+  }
+
+  /** Whether the page's recorded observation is the one capture verified for the tip's file: only that one follows. */
+  function followsObservation(before: LinearDocument, tipPath: string | undefined): boolean {
+    const tipBlob = tipPath === undefined ? undefined : linearFiles.get(tipPath);
+    return tipPath !== undefined && tipBlob !== undefined && matchesVerifiedObservedBody(context.pushedKey, tipPath, tipBlob, ids.get(tipPath), before);
+  }
+
+  /** The observation takes the page's update time when the page still holds the observed text. */
+  function observe(path: string, before: LinearDocument, after: LinearDocument): void {
+    if (after.content === undefined || after.updatedAt === before.updatedAt || !matchesObservedBody(after, before)) return;
     nextIds.set(path, { ...(nextIds.get(path) as IdEntry), observedDigest: observedDigest(after), observedMac: undefined });
     remarked.add(before.id);
+  }
+
+  /**
+   * The decoration's answer, with its text, as soon as Linear gives it: the observation follows it before the
+   * notice's requests, so a stop or a failure between them leaves no update time the record does not know.
+   */
+  function decorationFollower(path: string, before: LinearDocument, tipPath: string | undefined): Pick<MarkOptions, 'includeUpdatedBody' | 'onDecorated'> {
+    if (!followsObservation(before, tipPath)) return {};
+    return { includeUpdatedBody: true, onDecorated: async (updated) => observe(path, before, updated) };
   }
 
   /**
