@@ -15,7 +15,7 @@ import { CheckpointControl } from './checkpoints.ts';
 import { maskSecrets, stderrTail, type EngineResult } from './engine.ts';
 import { REF_MOVES, runChecks, snapshotRefs, recordRefs, startRefHistory, bodyOf, titleOf } from './checks.ts';
 import type { LinearApp, TestConfig } from './config.ts';
-import type { LiveWorld, RunContext } from './context.ts';
+import { runSecrets, type LiveWorld, type RunContext } from './context.ts';
 import { annotatedFolders, CORPUS_DIR, heldBack, inheritedTeam, owningFolder, readAnnotation, type Manifest, type RunTree } from './corpus.ts';
 import { startFaultProxy } from './fault-proxy.ts';
 import { runScheduled } from './schedule.ts';
@@ -445,7 +445,7 @@ export async function requireSetupSync(live: LiveWorld, names: RunNames, runs: r
     try { return (await live.sandbox.runRefs()).some((ref) => ref.ref === `${names.refPrefix}/linear`); }
     catch (error) {
       // The first line of git's error, masked and bounded: not the whole command.
-      unreadable = maskSecrets(String((error as Error).message), setupSecrets(live)).split('\n')[0]!.slice(0, 300);
+      unreadable = maskSecrets(String((error as Error).message), runSecrets(live)).split('\n')[0]!.slice(0, 300);
       return false;
     }
   });
@@ -454,14 +454,9 @@ export async function requireSetupSync(live: LiveWorld, names: RunNames, runs: r
   throw new EnvBlockedError(`${reason}; ${setupStderr(live, runs.at(-1))}`);
 }
 
-/** Every credential of the run, minted GitHub tokens included (they are among the output secrets). */
-function setupSecrets(live: LiveWorld): string[] {
-  return [live.engineApp.clientSecret, live.githubToken, ...(live.outputSecrets ?? [])].filter((secret) => secret !== '');
-}
-
 /** The end of a setup engine run's stderr, masked, for a reason that stops setup. */
 function setupStderr(live: LiveWorld, run: EngineResult | undefined): string {
-  const stderr = run === undefined ? '' : stderrTail(run.stderr, setupSecrets(live));
+  const stderr = run === undefined ? '' : stderrTail(run.stderr, runSecrets(live));
   return stderr === '' ? 'stderr was empty' : `stderr: ${stderr}`;
 }
 

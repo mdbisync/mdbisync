@@ -20,9 +20,9 @@ import type { RunReport } from '../../../src/run/finish.ts';
 import { observedBlobs } from '../../../src/sync/recorded.ts';
 import { type ParentFolder, type ZoneNesting, nestZone } from '../../../src/mapping/nesting.ts';
 import { IDS_FILE, PushedKey, readIds, readUploads, resolveStateConfig, stateRef, type Git, type IdMap, type Oid } from '../../../src/state/index.ts';
-import type { RunContext } from './context.ts';
+import { evidenceSecrets, type RunContext } from './context.ts';
 import { annotatedFolders, annotationPath, heldBack, owningFolder, type Folder } from './corpus.ts';
-import type { EngineResult } from './engine.ts';
+import { maskSecrets, type EngineResult } from './engine.ts';
 import { ownedDocuments } from './ownership.ts';
 import { pullTracked } from './person-git.ts';
 import { HarnessGapError, NotImplementedError, ProductError, type CheckOutcome } from './results.ts';
@@ -1309,7 +1309,7 @@ export type CommentedDocument = Pick<LinearDocument, 'id' | 'title' | 'teamId' |
  */
 export type ScannedDocument = Omit<CommentedDocument, 'id' | 'bodies'> & { reason: 'project' | 'run prefix' | 'ownership record' };
 
-/** Canary tokens of the run's slice in run logs and summaries and, unless `summariesOnly`, in pull request texts and Linear comments. */
+/** Canary tokens of the run's slice in run logs and summaries and, unless `summariesOnly`, in pull request texts and Linear comments; the run's credentials masked. */
 export async function collectCanaryEvidence(ctx: RunContext, options: { summariesOnly: boolean }) {
   const world = ctx.live;
   const canaries = new Set<string>();
@@ -1370,7 +1370,14 @@ export async function collectCanaryEvidence(ctx: RunContext, options: { summarie
     ctx.observations.set('canary.remoteTexts', Object.fromEntries([...texts].filter(([source]) => source.startsWith('pull request #') || source.startsWith('comments on '))));
     ctx.observations.set('canary.documents', documents);
   }
-  return { canaries: [...canaries], texts: Object.fromEntries(texts), documents };
+  // The run's credentials are masked in every text kept; content canaries stay, so the night scan still finds them.
+  const secrets = evidenceSecrets(ctx);
+  const mask = (text: string) => maskSecrets(text, secrets);
+  return {
+    canaries: [...canaries],
+    texts: Object.fromEntries([...texts].map(([source, text]) => [source, mask(text)])),
+    documents: Object.fromEntries(Object.entries(documents).map(([id, document]) => [id, { ...document, title: mask(document.title) }])),
+  };
 }
 
 export async function canaryScan(ctx: RunContext, options: { summariesOnly: boolean }): Promise<CanaryHit[]> {
