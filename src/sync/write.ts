@@ -53,6 +53,7 @@ import {
   commitTree,
   commitUploads,
   pushAtomic,
+  listTree,
   readBlobs,
   readFolders,
   readIds,
@@ -73,12 +74,12 @@ import { nameFixingHooks } from './fix-hooks.ts';
 import { type CreateChange, type Decided, type DocumentChange, type KeepChange, type SideFile, type TrashChange, alreadyMerged, changePath, mergedInitialRecord, filesOf, knownIdLookup, lastSynchronized, renamesBetween, tipLeftOut, mergeLocally } from './merge.ts';
 import { addRecordedPlainFiles, provenanceKnownTrailers, provenanceUnknownPathTrailer, readProvenanceHolds, signRepair, signedRepair, signedRepairs } from './pull-repairs.ts';
 import { clearRelease, dropUnverifiedReleases } from './release-provenance.ts';
-import { type ConflictNotices, noConflictNotices, reconcileDocumentMark, releasedHold } from './marks.ts';
+import { type ConflictNotices, heldGitConflict, noConflictNotices, reconcileDocumentMark, releasedHold } from './marks.ts';
 import { stableId } from './stable-id.ts';
 import { listPaths } from '../state/objects.ts';
 import { pathLinks } from '../initial-sync/provenance.ts';
 import { suspendedPaths } from './suspended.ts';
-import { matchesObservedBody, matchesVerifiedObservedBody, observedBlobs, observedFields, recordedTrailers, verifiedObservedDigest } from './recorded.ts';
+import { matchesObservedBody, matchesVerifiedObservedBody, observedBlobs, observedDigest, observedFields, recordedTrailers, verifiedObservedDigest } from './recorded.ts';
 import { message } from '../messages.ts';
 import { MIGRATION_STEPS_PER_RUN, type MigrationCounts, migrationCounts } from './nesting-migration.ts';
 import { type PlacementRun, emptyPlacementRun, planPlacement, runPlacement, sameAsCaptured, suffixedFolder } from './placement.ts';
@@ -429,6 +430,10 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const unplacedFolders = new Set<string>();
   /** Whether trashing the pages of removed folders failed or stopped this run. */
   let cleanupLeft = false;
+  /** Whether a mark of a page held over a left-out README failed or stopped this run (see `markHeldOver`). */
+  let marksLeft = false;
+  /** Documents whose observation `markHeldOver` moved to the update time its mark left: `record` signs it anew. */
+  const remarked = new Set<string>();
   /** Folder text trashes that wait for the pages under them: retried once those go. */
   const waitingForPages = new Set<TrashChange>();
   await findGoneRestores();
@@ -807,6 +812,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         throw error;
       }
     }
+    await markHeldOver();
     // Removed folders' generated pages go after the writes, deepest first. A folder text's page that waits for the
     // pages under it goes once they did, and the pages above it then: generated and text pages can nest either way.
     // The empty ones go in a partial run too: nothing git has goes under a removed folder, and a page left there
@@ -888,7 +894,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   // Placement left for the next run (a step that failed or did not run, or a pass cut by its limit) keeps the record
   // partial, so the next run plans the pass again though git has nothing new.
   const placementLeft = placement.steps.length >= placementLimit || placement.steps.some((step) => placed?.done.has(step.id) !== true) || unplacedFolders.size > 0;
-  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === heldOver.length && pendingRepairs.size === 0 && !placementLeft && !cleanupLeft;
+  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === heldOver.length && pendingRepairs.size === 0 && !placementLeft && !cleanupLeft && !marksLeft;
   const recorded = await record(allDone);
   if (recorded === null) {
     result.code = 'state-moved';
@@ -1298,6 +1304,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const kept = keptPages.get(change.path);
     if (kept !== undefined) {
       if (!(await keepPage(change))) return false;
+      await clearKeptMark(change);
       // The page holds the heading now: its id is the folder's (one id in both stores is refused).
       nextIds.delete(change.path);
       nextFolders.set(kept, { id: change.id });
@@ -1402,6 +1409,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     if (change.content) {
       // Linear holds git's text now: a README taken over a left-out one merges as any other from here.
       delete next.overLeftOut;
+      delete next.gitConflict;
       delete next.pullRewrite;
       delete next.observedDigest;
       delete next.observedMac;
@@ -1605,6 +1613,122 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const updated = outcome.updatedDocument;
     const written = stored.get(path);
     if (written !== undefined && updated !== undefined && matchesObservedBody(updated, document)) written.document = updated;
+  }
+
+  /**
+   * A page whose README is held over git's left-out one (`overLeftOut`) keeps its own text, so its markers cannot
+   * show git's conflict: the tracked branch's README does. Not the local merge result: a partial record before it can
+   * hold the page's own text there. The entry records the answer (`gitConflict`), which capture marks by too, and the
+   * page is read only when its mark would change. Writing git's text to the page drops both flags, and its write sets
+   * the mark from the text sent (`reconcileMark`).
+   * Capture knows the page's text only by its observation (the text and the update time it read). A mark's icon and
+   * comment move the update time: the page is read again after them, and the observation follows when it still holds
+   * the text observed (`remarked`).
+   */
+  async function markHeldOver(): Promise<void> {
+    const over = [...nextIds].filter(([path, entry]) => entry.overLeftOut === true && !stored.has(path));
+    if (over.length === 0) return;
+    // Only a regular file is a README: a gitlink there is left out by the mapping and has no text.
+    const gitFiles = new Map((await listTree(git, tracked)).filter((file) => file.type === 'blob').map((file) => [file.path, file.oid]));
+    const held = over.filter(([path]) => gitFiles.has(path));
+    const texts = await readBlobs(git, held.map(([path]) => gitFiles.get(path) as Oid));
+    /** Where the `linear` tip has each document: its observation is signed for that file. */
+    const tipPaths = new Map([...ids].map(([path, entry]) => [entry.id, path]));
+    for (const [path, found] of held) {
+      // A text past the Markdown limits cannot tell whether its markers are gone: the answer stays as it was.
+      const gitConflict = heldGitConflict((texts.get(gitFiles.get(path) as Oid) as Buffer).toString('utf8')) ?? found.gitConflict === true;
+      const entry: IdEntry = { ...found };
+      if (gitConflict) entry.gitConflict = true;
+      else delete entry.gitConflict;
+      nextIds.set(path, entry);
+      const notice = entry.saved?.notice;
+      const marked = notice?.kind === 'conflict' && notice.posted;
+      // A blocked mark is capture's: its findings on the page's text come first. A suspended page's mark follows its lane.
+      if (entry.suspended !== undefined || notice?.kind === 'blocked' || (gitConflict ? marked : notice?.kind !== 'conflict')) continue;
+      // Only a page in the places as capture left it: one moved out since, or one capture did not take in, is not marked.
+      const listed = inPlaces.get(entry.id);
+      if (listed === undefined || listed.trashed || listed.archivedAt !== null || options.unacceptedIds?.has(entry.id) === true) continue;
+      let document: LinearDocument | null = null;
+      try {
+        document = await linear.getDocument(entry.id, { withContent: true });
+        if (document === null || document.content === undefined || movedSinceCapture(document)
+          || document.projectId !== listed.projectId || document.teamId !== listed.teamId) continue;
+        await reconcileDocumentMark({
+          document,
+          entry,
+          linear,
+          gitConflict,
+          onConflictNotice: (change) => result.conflictNotices[change].push(path),
+          persistEntry: async (next) => {
+            nextIds.set(path, next);
+            await pushIds();
+          },
+        });
+      } catch (error) {
+        // A page whose own text is past the Markdown limits keeps its mark: whether it holds markers cannot be told.
+        if (error instanceof MarkdownLimitError) continue;
+        // The writes are done: a stop ends the marks and leaves them, as a failed request does, to the next run, which
+        // the partial record brings back here.
+        if (!(error instanceof LinearError)) throw error;
+        marksLeft = true;
+        if (error instanceof LinearStoppedError) {
+          result.stopped = error.reason;
+          return;
+        }
+        result.failed.push({ path, operation: error.operation, error: describeLinearError(error) });
+      }
+      if (document !== null && document.content !== undefined) await followObservation(path, document, tipPaths.get(entry.id));
+    }
+  }
+
+  /**
+   * A removed folder text's page kept as its folder's page holds the generated heading, which shows no conflict: its
+   * mark goes before its entry, which holds the page's own icon and color. A failed clear is reported, and the mark
+   * stays, as the folder's page has no entry to keep them in.
+   */
+  async function clearKeptMark(change: TrashChange): Promise<void> {
+    const entry = nextIds.get(change.path);
+    if (entry?.saved === undefined) return;
+    try {
+      const document = await linear.getDocument(change.id, { withContent: true });
+      if (document === null || document.content === undefined) return;
+      await reconcileDocumentMark({
+        document,
+        entry,
+        linear,
+        onConflictNotice: (notice) => result.conflictNotices[notice].push(change.path),
+        persistEntry: async (next) => {
+          nextIds.set(change.path, next);
+          await pushIds();
+        },
+      });
+    } catch (error) {
+      if (error instanceof MarkdownLimitError) return;
+      if (!(error instanceof LinearError)) throw error;
+      if (error instanceof LinearStoppedError) result.stopped = error.reason;
+      else result.failed.push({ path: change.path, operation: error.operation, error: describeLinearError(error) });
+    }
+  }
+
+  /**
+   * After a mark of a held-over page (done or failed part way), reads the page again: when it still holds the text
+   * capture observed, the observation takes the update time the mark left, and `record` signs it for the file it records.
+   */
+  async function followObservation(path: string, before: LinearDocument, tipPath: string | undefined): Promise<void> {
+    const tipBlob = tipPath === undefined ? undefined : linearFiles.get(tipPath);
+    if (tipPath === undefined || tipBlob === undefined || !matchesVerifiedObservedBody(context.pushedKey, tipPath, tipBlob, ids.get(tipPath), before)) return;
+    let after: LinearDocument | null;
+    try {
+      after = await linear.getDocument(before.id, { withContent: true });
+    } catch (error) {
+      if (!(error instanceof LinearError)) throw error;
+      marksLeft = true;
+      if (error instanceof LinearStoppedError) result.stopped = error.reason;
+      return;
+    }
+    if (after === null || after.updatedAt === before.updatedAt || !matchesObservedBody(after, before)) return;
+    nextIds.set(path, { ...(nextIds.get(path) as IdEntry), observedDigest: observedDigest(after), observedMac: undefined });
+    remarked.add(before.id);
   }
 
   /**
@@ -1990,13 +2114,20 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const asWritten = new Map<string, string>();
     // A write that Linear accepted provides evidence for the file that was sent even if its returned
     // text exceeds the parser limits. Its exact returned body is still authenticated for that file.
-    const blobs = await observedBlobs(git, commit, [...stored.keys(), ...(merged ? leftOutOver : [])]);
+    const remarkedPaths = [...nextIds].filter(([, entry]) => remarked.has(entry.id)).map(([path]) => path);
+    const blobs = await observedBlobs(git, commit, [...stored.keys(), ...(merged ? leftOutOver : []), ...remarkedPaths]);
     // A README update left out over git's left-out text: the record holds git's text, and the observation of Linear's
     // stays the one capture made, now for that file, so the next capture finds no Linear change.
     if (merged) for (const path of leftOutOver) {
       const entry = nextIds.get(path);
       const blob = blobs.get(path);
       if (entry?.observedDigest !== undefined && blob !== undefined) nextIds.set(path, {...entry, observedMac: context.pushedKey.observedMac(path, entry.id, blob, entry.observedDigest)});
+    }
+    // A page `markHeldOver` marked: its observation moved to the mark's update time, signed for the file recorded.
+    for (const path of remarkedPaths) {
+      const entry = nextIds.get(path) as IdEntry;
+      const blob = blobs.get(path);
+      nextIds.set(path, {...entry, observedMac: entry.observedDigest === undefined || blob === undefined ? undefined : context.pushedKey.observedMac(path, entry.id, blob, entry.observedDigest)});
     }
     for (const [path, {document}] of stored) {
       const file = merge.result.get(path);

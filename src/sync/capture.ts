@@ -925,6 +925,10 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // decoration; any other that changed since keeps its mark until the next
     // run captures it.
     const unmarked = new Set<string>();
+    // A page held over git's left-out README shows the conflict mark while the tracked branch's README holds markers, as
+    // the write step recorded it (`gitConflict`): the page's own text cannot show them, and the record holds the page's
+    // text once capture takes an edit of it.
+    const gitConflict = (entry: IdEntry) => entry.overLeftOut === true && entry.gitConflict === true;
     const marking = new Set([
       ...result.blocked.map(({id}) => id),
       ...[...candidates].filter(([id, {doc}]) => byId.get(id)?.entry.saved !== undefined || detectConflicts(doc.content ?? '').length > 0).map(([id]) => id),
@@ -935,7 +939,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       const blocked = result.blocked.find((item) => item.id === id);
       const doc = blocked === undefined ? candidates.get(id)?.doc : documents.get(id);
       const entry = blocked === undefined ? byId.get(id)?.entry ?? {id} : ids.get(blocked.path);
-      return doc === undefined || entry === undefined || markWritesLinear(doc, entry, blocked?.findings);
+      return doc === undefined || entry === undefined || markWritesLinear(doc, entry, blocked?.findings, gitConflict(entry));
     };
     const rereading = new Set([...[...marking].filter((id) => linear.transport.reads?.mode === 'replay' || writes(id)), ...restores.map(({doc}) => doc.id)]);
     const current = rereading.size === 0 ? new Map<string, LinearDocument>() : new Map((await linear.getDocuments([...rereading])).map((doc) => [doc.id, doc]));
@@ -1172,7 +1176,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
           const blob = observedOids.get(path) ?? recordedOids.get(path);
           const digest = verifiedObservedDigest(context.pushedKey, path, blob, before);
           const canRefresh = digest !== undefined && digest === observedDigest(doc);
-          const outcome = await reconcileDocumentMark({document: doc, entry: before, linear, blocked,
+          const outcome = await reconcileDocumentMark({document: doc, entry: before, linear, blocked, gitConflict: gitConflict(before),
             includeUpdatedBody: before.saved !== undefined && blocked.length === 0 && canRefresh,
             onConflictNotice: (change) => result.conflictNotices[change].push(path),
             persistEntry: async (entry, cleared) => {
