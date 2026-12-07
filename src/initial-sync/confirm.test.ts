@@ -940,6 +940,34 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.deepEqual([ids['eng/A.md'], ids['eng/B.md']?.id], [undefined, first]);
   });
 
+  it('a resumed run gives a document renamed to a folder\'s title to that folder, and its file gets a document of its own', async () => {
+    const FILES = { 'eng/0/A.md': `# A\n\nWaiting. ${CANARY}`, 'eng/0/README.md': `# Zero\n\nThe folder. ${CANARY}`, 'eng/1/x.md': `# X\n\nIn one. ${CANARY}` };
+    await fixture.seed(FILES);
+    const world = fakeWorld();
+    const stopAfter = [...SYNCED_PATHS, ...Object.keys(FILES)].sort().indexOf('eng/0/A.md') + 1;
+    const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: String(stopAfter) };
+    Object.assign(process.env, hooks);
+    try {
+      assert.equal((await run(world)).report.code, 'stopped');
+    } finally {
+      for (const name of Object.keys(hooks)) delete process.env[name];
+    }
+    const first = (await readIds())['eng/0/A.md']?.id as string;
+    const renamed = world.linear.documents.find((d) => d.id === first);
+    assert.ok(renamed !== undefined);
+    // A person renames it to `1`, the title of the folder `eng/1/`, which has no text of its own.
+    renamed.title = '1';
+    touch(renamed);
+
+    const { result } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const ids = await readIds();
+    const x = world.linear.documents.find((d) => d.id === ids['eng/1/x.md']?.id);
+    assert.equal(x?.parentDocumentId, first);
+    assert.notEqual(ids['eng/0/A.md']?.id, first);
+    assert.equal(world.linear.documents.find((d) => d.id === ids['eng/0/A.md']?.id)?.content, FILES['eng/0/A.md']);
+  });
+
   // `eng/0/1/README.md` and `eng/0/1/x.md` come before `eng/0/README.md`: the page `1` waits at the top level, where the
   // folder `eng/1` has its page `1` with its own `x`.
   it('a file under a folder text that waits at the top level waits there too, and a killed run resumes with its document', async () => {
@@ -986,6 +1014,54 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.deepEqual([shallow?.content, page?.title, page?.parentDocumentId], [DEEP['eng/1/x.md'], '1', undefined]);
     const keys = live(world).map((d) => `${d.projectId ?? d.teamId}/${d.parentDocumentId ?? ''}/${d.title}`);
     assert.equal(new Set(keys).size, keys.length, 'duplicate documents');
+  });
+
+  it('a run killed after it pushes a new waiting child\'s id keeps the receipt of a child the run before wrote', async () => {
+    const FILES = { 'eng/0/B.md': `# B\n\nWritten first. ${CANARY}`, 'eng/0/README.md': `# Zero\n\nThe folder. ${CANARY}` };
+    await fixture.seed(FILES);
+    const world = fakeWorld();
+    // Stop right after `eng/0/B.md`, which waits at the top level for the page `0`.
+    const stopAfter = [...SYNCED_PATHS, ...Object.keys(FILES)].sort().indexOf('eng/0/B.md') + 1;
+    const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: String(stopAfter) };
+    Object.assign(process.env, hooks);
+    try {
+      assert.equal((await run(world)).report.code, 'stopped');
+    } finally {
+      for (const name of Object.keys(hooks)) delete process.env[name];
+    }
+    const b = (await readIds())['eng/0/B.md']?.id as string;
+    assert.equal(world.linear.documents.find((d) => d.id === b)?.content, FILES['eng/0/B.md'], '`eng/0/B.md` was not written');
+
+    // A new child before it: the resumed run pushes its id before it creates it, and is killed just after.
+    const added = `# A\n\nAdded. ${CANARY}`;
+    await fixture.seed({ 'eng/0/A.md': added });
+    const values = env();
+    const inputs = readInputs((name) => values[environmentName(name) as keyof typeof values] ?? '');
+    const stateRefs = async () => Object.fromEntries(Object.entries(await refs()).filter(([ref]) => ref.startsWith('refs/mdbisync/')));
+    let left: Record<string, string> | undefined;
+    const killed = new Error('killed');
+    const checkpoint = async (name: string) => {
+      if (name !== 'document-created-before-ids-push' || left !== undefined) return;
+      if (!world.linear.documents.some((d) => d.content === added)) return;
+      left = await stateRefs();
+      throw killed;
+    };
+    await assert.rejects(runPreflight('initial-sync', inputs, { git: new Git(cwd), warn: () => undefined, log: () => undefined, fetch: fakeFetch(world) }, async (context) => {
+      await confirmInitialSync(context, { config: inputs.state, stopAfterDocuments: undefined, checkpoint });
+    }), (error) => error === killed);
+    assert.ok(left !== undefined, 'the new child was not created');
+    const now = await stateRefs();
+    for (const ref of Object.keys(now)) if (left[ref] === undefined) await fixture.remote.run(['update-ref', '-d', ref]);
+    for (const [ref, oid] of Object.entries(left)) await fixture.remote.run(['update-ref', ref, oid]);
+
+    // Only the git text of `eng/0/B.md` changed since: its waiting document gets it.
+    const revised = `# B\n\nRevised. ${CANARY}`;
+    await fixture.seed({ 'eng/0/B.md': revised });
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.initialSync?.leftOutAtWrite, []);
+    const ids = await readIds();
+    assert.deepEqual([ids['eng/0/B.md']?.id, world.linear.documents.find((d) => d.id === b)?.content], [b, revised]);
   });
 
   it('a rate limit stops the run; what it wrote is recorded and the next run finishes', async () => {

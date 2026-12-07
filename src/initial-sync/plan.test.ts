@@ -387,6 +387,18 @@ describe('planInitialSync: nested title paths', () => {
     assert.equal(plan.create.some((entry) => entry.path === 'eng/B.md'), false);
   });
 
+  it('a resumed plan keeps the guard of a waiting document\'s new title when another waiting document had that title', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# A\n', 'eng/0/README.md': '# Zero\n', 'eng/1/B.md': '# B\n', 'eng/1/README.md': '# One\n', 'eng/B.md': '# Root\n' });
+    // Both children wait at the top level. During the read, `A` is renamed to `B` and the waiting `B` is edited.
+    const a = listed('a', 'A');
+    const b = listed('b', 'B');
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('older', 'B'), a, b] }],
+      resumedIds: new Map([['eng/0/A.md', 'a'], ['eng/1/B.md', 'b']]),
+      changed: new Map([['a', { ...a, title: 'B' }], ['b', { ...b, content: 'Edited.' }]]) });
+    assert.equal(plan.overwrite.some((entry) => entry.path === 'eng/B.md'), false);
+    assert.equal(plan.trash.some((entry) => entry.documentId === 'older'), false);
+  });
+
   it('a resumed plan checks the links of an adopted file as those of a file with a document', () => {
     const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n' });
     const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }], resumedIds: new Map([['eng/0/A.md', 'child']]) });

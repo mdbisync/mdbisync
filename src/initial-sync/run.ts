@@ -82,7 +82,8 @@ export async function planFromRepository(context: RunContext, options: { remote:
 
 /**
  * The ids an unfinished initial sync recorded, by path, while the `ids` ref is at its progress commit: a resumed run
- * keeps its documents by them, and matches none of them to another file by its title (`PlanInput.resumedIds`).
+ * keeps its documents by them, and matches none that waits at the top level for its file to another file by its title
+ * (`PlanInput.resumedIds`).
  */
 export async function resumedIds(context: RunContext): Promise<Pick<PlanInput, 'resumedIds'>> {
   const { git, fetched } = context;

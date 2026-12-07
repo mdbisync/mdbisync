@@ -20,8 +20,8 @@
 // A run that stops (rate limit, low budget, a rejected write) records no
 // `linear`. Run again with the same inputs: while the `ids` tip is a
 // progress commit, recorded documents are skipped. A file's recorded document
-// that has the title the run gives it is never another file's by its title,
-// so one left at the top level to wait for its folder's page stays its
+// left at the top level to wait for its folder's page, with the title the run
+// gives the file, is never another file's by its title there: it stays its
 // file's (its id is pushed before it is created). A document created
 // just before a crash, before its id was pushed, is matched by its title
 // like any other. One recorded and since renamed, moved out of the places or
@@ -318,6 +318,9 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     for (const [path, hash] of sentHashes) {
       const entry = ids.get(path);
       if (vouched.has(path) && entry?.observedDigest !== undefined) macs.set(path, context.pushedKey.writtenMac(path, entry.id, hash, entry.observedDigest));
+      // A receipt of the stopped run's, for a path not written yet this run, stays as it was signed.
+      else if (!vouched.has(path) && entry !== undefined && entry.id === previous.get(path)?.id && entry.observedDigest === previous.get(path)?.observedDigest
+        && hash === writtenBefore.get(path) && writtenMacs.has(path)) macs.set(path, writtenMacs.get(path) as string);
     }
     const idsCommit = await commitIds(git, expected.ids, ids, identity, {
       message: initialSyncProgressMessage(fetched.tracked, 'git-to-linear'),
@@ -432,6 +435,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const adoptedPaths = new Set((plan.adopted ?? []).map((entry) => entry.path));
   const claimed = new Set([
     ...plan.overwrite.map((entry) => entry.documentId),
+    ...(plan.pages ?? []).map((entry) => entry.documentId),
     ...plan.leftOut.flatMap((entry) => (entry.documentId === undefined ? [] : [entry.documentId])),
     ...plan.trash.filter((entry) => filePaths.has(entry.path)).map((entry) => entry.documentId),
   ]);
@@ -482,11 +486,12 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const chosen = saved.get(entry.path);
     const kept = createdElsewhere.get(entry.path)?.id;
     documentIds.set(entry.path, kept ?? (chosen !== undefined && !taken.has(chosen) ? chosen : newId()));
-    ids.set(entry.path, withPlainFiles(entry.path, { id: documentIds.get(entry.path) as string }));
+    // A path that keeps its recorded id keeps the stopped run's receipt in every progress commit until it is written.
+    if (ids.get(entry.path)?.id !== documentIds.get(entry.path)) ids.set(entry.path, withPlainFiles(entry.path, { id: documentIds.get(entry.path) as string }));
   }
-  // A document the stopped run recorded for one file that the plan gives another (a person renamed it to that file's
-  // title) is no longer the first file's: each id stays on one path in every progress commit.
-  const planned = new Map(plan.overwrite.map((entry) => [entry.documentId, entry.path]));
+  // A document the stopped run recorded for one file that the plan gives another file or a folder (a person renamed it
+  // to that title) is no longer the first file's: each id stays on one path in every progress commit.
+  const planned = new Map<string, string>([...(plan.pages ?? []).map((entry) => [entry.documentId, ''] as const), ...plan.overwrite.map((entry) => [entry.documentId, entry.path] as const)]);
   for (const [path, entry] of ids) {
     const owner = planned.get(entry.id);
     if (owner !== undefined && owner !== path) ids.delete(path);

@@ -108,9 +108,9 @@ export interface PlanInput {
   changed?: ReadonlyMap<string, LinearDocument | null>;
   /**
    * The document ids an unfinished initial sync recorded, by path, when this run resumes it. A file's recorded
-   * document that still has the title this run gives the file is never matched to another file by its title: the
-   * stopped run may have left it at the top level to wait for its folder's page, where its title can be another
-   * file's. The confirmed run takes it by its id. One a person gave another title since is matched by its title.
+   * document that waits at the top level of the file's place for its folder's page, with the title this run gives the
+   * file, is never matched to another file by its title, which can be that other file's there. The confirmed run takes
+   * it by its id. One a person gave another title or moved under a page since is matched by its title.
    */
   resumedIds?: ReadonlyMap<string, string>;
 }
@@ -249,12 +249,15 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   }));
   // Its title there is exempt; a title it holds now elsewhere (renamed or moved during the read) is touched as usual.
   const touchedByOthers = touchedTitles({ places: input.places, changed: new Map([...changed].filter(([id]) => !changedRecorded.has(id))) });
-  const touchedByAny = touchedTitles(input);
-  const waitingTitles = new Set(input.places.flatMap(({ place, documents }) => {
+  const waitingNow = new Set(input.places.flatMap(({ documents }) => {
     const titlePath = listedTitlePaths(documents, SEGMENT);
-    return documents.filter((document) => changedRecorded.has(document.id)).map((document) => titleIn(place, titlePath(document)));
+    return documents.flatMap((document) => {
+      const current = changedRecorded.has(document.id) ? changed.get(document.id) : undefined;
+      if (!current || (current.title === document.title && current.parentId === document.parentId && current.projectId === document.projectId && current.teamId === document.teamId)) return [];
+      return [titlePath({ ...current, id: document.id }).normalize('NFC')];
+    });
   }));
-  const touched = (place: Place, title: string) => touchedByOthers(place, title) || (touchedByAny(place, title) && !waitingTitles.has(titleIn(place, title)));
+  const touched = (place: Place, title: string) => touchedByOthers(place, title) || waitingNow.has(title.normalize('NFC'));
   // Titles of left-out files, by place: their documents stay untouched.
   const leftOutTitles = new Map<string, string>();
   const holdTitles = (place: Place, path: string) => {
