@@ -1125,6 +1125,118 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal((await folderPages())['eng/notes/guides']?.id, page.id);
   });
 
+  describe('a file git renames to its folder\'s README', () => {
+    /** `overview.md` and `install.md` in `guides`, synced: the folder's generated page and overview's document. */
+    async function seed() {
+      await commit({
+        'eng/notes/guides/overview.md': `# Overview\n\nWhat the guides cover. ${CANARY}\n`,
+        'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n`,
+      });
+      assert.equal((await sync()).result.exitCode, 0);
+      return { page: await pageOf('eng/notes/guides'), overview: await documentOf('eng/notes/guides/overview.md'), install: await documentOf('eng/notes/guides/install.md') };
+    }
+
+    /** Runs until one completes; at most three. */
+    async function settleRuns() {
+      const runs = [];
+      for (let run = 0; run < 3; run += 1) {
+        const ran = await sync();
+        assert.ok(ran.result.exitCode === 0 || ran.result.exitCode === INCOMPLETE_EXIT_CODE, ran.result.stderr);
+        assert.deepEqual(ran.report.sync?.failed ?? [], []);
+        runs.push(ran);
+        if (ran.report.complete) return runs;
+      }
+      assert.fail('the runs did not complete');
+    }
+
+    /** The folder has one live page, the README's document: the generated page is in the trash and out of the record. */
+    async function assertOnePage(page: FakeDocument, overview: FakeDocument) {
+      assert.equal((await ids())['eng/notes/guides/README.md']?.id, overview.id);
+      assert.equal((await folderPages())['eng/notes/guides'], undefined);
+      assert.equal(page.trashed, true);
+      assert.deepEqual(live().filter((document) => document.title === 'guides').map((document) => document.id), [overview.id]);
+      assert.deepEqual([overview.title, overview.parentDocumentId ?? null], ['guides', null]);
+    }
+
+    it('the README\'s document becomes the folder\'s page and the generated page goes to the trash', async () => {
+      const { page, overview, install } = await seed();
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      const [first] = await settleRuns();
+      assert.ok(first!.report.sync?.trashed.includes('eng/notes/guides/'), JSON.stringify(first!.report.sync?.trashed));
+      await assertOnePage(page, overview);
+      assert.equal(install.parentDocumentId, overview.id);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+
+    it('with other files added in the same change, those go under the README\'s document too', async () => {
+      const { page, overview, install } = await seed();
+      await commit({
+        'eng/notes/guides/upgrade.md': `# Upgrade\n\nRun the upgrade. ${CANARY}\n`,
+        'eng/notes/guides/advanced/tuning.md': `# Tuning\n\nTune it. ${CANARY}\n`,
+      }, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      await settleRuns();
+      await assertOnePage(page, overview);
+      const upgrade = await documentOf('eng/notes/guides/upgrade.md');
+      const advanced = await pageOf('eng/notes/guides/advanced');
+      assert.deepEqual([install.parentDocumentId, upgrade.parentDocumentId, advanced.parentDocumentId], [overview.id, overview.id, overview.id]);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+
+    it('a refused trash of the generated page is taken up by the next run, though git has nothing new', async () => {
+      const { page, overview } = await seed();
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      world.linear.writes.reject = (name) => name === 'TrashDocument';
+      const refused = await sync();
+      delete world.linear.writes.reject;
+      assert.notEqual(refused.report.complete, true);
+      assert.equal(page.trashed, undefined);
+      await settleRuns();
+      await assertOnePage(page, overview);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+
+    it('a generated page someone wrote in since it was made stays, reported edited in Linear', async () => {
+      const { page, overview, install } = await seed();
+      afterCapture(() => { page.content = `# guides\n\nNotes typed in Linear. ${CANARY}`; touch(page); });
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      const { result, report } = await sync();
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'edited-in-linear' }]);
+      assert.equal(page.trashed, undefined);
+      assert.match(page.content ?? '', /Notes typed in Linear\./);
+      // The folder's files still go under the README's document.
+      assert.equal((await ids())['eng/notes/guides/README.md']?.id, overview.id);
+      assert.equal(install.parentDocumentId, overview.id);
+      // The next capture takes the page's text into git, as a file of its own (two pages titled `guides` collide), and
+      // the folder's record goes: no text is lost, and nothing waits.
+      world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+      const trail: string[] = [];
+      for (let run = 0; ; run += 1) {
+        const ran = await sync();
+        assert.equal(ran.result.exitCode, 0, ran.result.stderr);
+        trail.push(JSON.stringify([ran.writes, ran.report.changed, ran.report.sync?.skipped]));
+        if (ran.writes.length === 0 && !ran.report.changed) break;
+        assert.ok(run < 5, trail.join(' | '));
+      }
+      assert.equal(page.trashed, undefined);
+      assert.equal((await folderPages())['eng/notes/guides'], undefined);
+      const recorded = Object.entries(await ids());
+      for (const document of [page, overview, install]) assert.ok(recorded.some(([, entry]) => entry.id === document.id), `${document.title}: no file`);
+      const tracked = await rev('refs/heads/main');
+      const [captured] = recorded.find(([, entry]) => entry.id === page.id) as [string, IdEntry];
+      assert.match(await show(`${tracked}:${captured}`), /Notes typed in Linear\./);
+      // The person's page keeps its title beside the folder's: two pages `guides` until a person renames one.
+      assert.deepEqual(live().filter((document) => document.title === 'guides').map((document) => document.id).sort(), [page.id, overview.id].sort());
+      await assertIdempotent();
+    });
+  });
+
   it('a folder git moves to another project with its README keeps its page: no second page is made', async () => {
     await commit({
       'eng/notes/guides/README.md': `# Guides\n\nHow to do things. ${CANARY}\n`,
@@ -3321,6 +3433,13 @@ describe('sync: the tracked branch to Linear', () => {
                   : kind === 'left-out' ? `# Folder\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n`
                   : `# Folder\n\n![Big](${posix.relative(folder, BIG)})\n\n${CANARY}\n`;
                 return { name: `add ${kind} README to ${folder}`, changes: { [readme(folder)]: content }, moves: [] };
+              },
+              () => {
+                // A file of a folder without a README renamed to it: its document becomes the folder's page.
+                const candidates = files.filter((file) => folders.includes(dirname(file)) && !files.includes(readme(dirname(file))) && file !== BIG);
+                if (candidates.length === 0) return undefined;
+                const file = random.pick(candidates);
+                return { name: `rename ${file} to its folder's README`, changes: {}, moves: [[file, readme(dirname(file))]] };
               },
               () => {
                 const candidates = folders.filter((folder) => files.includes(readme(folder)));

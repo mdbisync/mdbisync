@@ -160,14 +160,16 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
   const order = [...documents.values()].filter((doc) => pages.has(doc.id) || recordedFolderOf(doc) !== undefined)
     .map((doc) => {
       // A recorded folder that still names the title (its own suffixed spelling included) keeps it before any new one.
+      // A folder's recorded text keeps it before a page the folders store still names there: git renamed a file to the
+      // folder's text, and the writer has yet to trash the page it replaced.
       const recorded = recordedFolderOf(doc);
       const kept = recorded !== undefined && (namesTitle(posix.basename(recorded), doc.title, doc.id, inputs.folderInRecord(recorded)) || readsAsTitlePath(recorded, doc.title));
-      return {id: doc.id, rank: kept ? 0 : 1};
+      return {id: doc.id, rank: !kept ? 2 : inputs.recordedFolder(doc.id) === undefined ? 0 : 1};
     })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const {id, rank} of order) {
     const key = pathKey(recordedFolderOf(documents.get(id)!) ?? '');
-    if (rank === 0 && !reserved.has(key)) reserved.set(key, id);
+    if (rank < 2 && !reserved.has(key)) reserved.set(key, id);
   }
   for (const {id} of order) folderOf(id);
 

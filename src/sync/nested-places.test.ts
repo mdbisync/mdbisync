@@ -69,6 +69,21 @@ describe('nestedPlaces', () => {
     assert.deepEqual(place({docs, texts: {g: true}})('g'), {kind: 'text', folder: 'docs/guides', path: 'docs/guides/README.md'});
   });
 
+  it('gives a folder to its recorded text before a page the folders store still names there, whatever the ids', () => {
+    // Git renamed a file of `guides` to its README; the generated page it replaced is not trashed yet.
+    for (const [text, page] of [['a', 'z'], ['z', 'a']] as const) {
+      const at = place({
+        docs: [{id: text, title: 'guides', parentId: null}, {id: page, title: 'guides', parentId: null}, {id: 'p', title: 'Install', parentId: text}],
+        paths: {[text]: 'docs/guides/README.md', p: 'docs/guides/install.md'}, folders: {[page]: 'docs/guides'}, texts: {[page]: false},
+        record: ['docs/guides/README.md', 'docs/guides/install.md'],
+      });
+      assert.deepEqual(at(text), {kind: 'text', folder: 'docs/guides', path: 'docs/guides/README.md'});
+      assert.deepEqual(at('p'), {kind: 'file', folder: 'docs/guides'});
+      assert.equal(at(page)?.kind, 'folder');
+      assert.notEqual(at(page)?.folder, 'docs/guides');
+    }
+  });
+
   it('keeps a folder page\'s README before it has pages', () => {
     // A migration run renamed `dir/README` to `dir` and stopped before moving pages under it.
     const at = place({docs: [{id: 'd', title: 'dir', parentId: null}], paths: {d: 'docs/dir/README.md'}});
