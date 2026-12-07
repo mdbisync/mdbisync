@@ -74,6 +74,7 @@ import { CHECKS_MISSING_ADVICE, DEFAULT_CHECK_DEADLINE_MINUTES, checkExpectation
 import { LaneBasesUnknown, LaneEpisodesUnverified, LaneMoved, LaneConflict, commitLaneIds, maintainSuspended, suspendBatch, suspendedPaths, type SuspendedResult } from './suspended.ts';
 import { dropUnverifiedReleases } from './release-provenance.ts';
 import { cleanMergeAfterHookFixes, knownIdLookup, mergeBaseOf, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
+import { onlyHookFixes } from './fix-hooks.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
 import { checkPushScope, codePath, UnverifiedHead, oneLine, pullRequestPathLines, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { message } from '../messages.ts';
@@ -629,8 +630,9 @@ async function mergedTree(git: Git, into: Oid, from: Oid): Promise<string | null
 
 /**
  * The READMEs capture took a folder page's Linear text into over git's left-out one (`overLeftOut`) that `head`
- * proposes as captured (`linear`'s text) in place of the tracked branch's, each with its path on the tracked branch:
- * the one git renamed it to (its folder moved) where the tracked branch no longer has it.
+ * proposes as captured (`linear`'s text, also as the hooks formatted it since: no person's resolution) in place of
+ * the tracked branch's, each with its path on the tracked branch: the one git renamed it to (its folder moved) where
+ * the tracked branch no longer has it.
  */
 async function overLeftOutProposed(git: Git, ids: IdMap, head: Oid, linear: Oid, tracked: Oid): Promise<Map<string, string>> {
   const proposed = new Map<string, string>();
@@ -639,7 +641,7 @@ async function overLeftOutProposed(git: Git, ids: IdMap, head: Oid, linear: Oid,
   for (const [path, entry] of ids) {
     if (entry.overLeftOut !== true || entry.suspended !== undefined) continue;
     const [atHead, captured] = await Promise.all([head, linear].map(async (commit) => (await git.objectInfo(`${commit}:${path}`))?.oid));
-    if (atHead === undefined || atHead !== captured) continue;
+    if (atHead === undefined || captured === undefined || (atHead !== captured && !(await onlyHookFixes(git, linear, head, path)))) continue;
     const to = (await git.objectInfo(`${tracked}:${path}`)) === null ? await renamedTo(path) : path;
     const inGit = to === undefined ? undefined : (await git.objectInfo(`${tracked}:${to}`))?.oid;
     if (to !== undefined && inGit !== undefined && atHead !== inGit) proposed.set(path, to);

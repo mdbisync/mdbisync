@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { MARKS } from './marks.ts';
 import { HOLD_MARK_LIMIT, HOLD_TIMED_OUT } from './hold.ts';
+import { HOOK_FIX_IDENTITY, HOOK_FIX_SUBJECT } from './fix-hooks.ts';
 import { APP_PERMISSIONS } from '../setup/app.ts';
 import { type FakeCheck, type FakeDocument, touch } from '../setup/test-helpers.ts';
 import { describe, it } from 'node:test';
@@ -11,7 +12,7 @@ import { pullRequestHarness, MANY, SYNC_BRANCH } from './pull-request-test-helpe
 describe('sync: pull request deadlines', () => {
   const h = pullRequestHarness();
   const {
-    sync, rev, show, documentOf, editInLinear, checksOn, commentsOf, openPullRequests, gitEdit, SUSPENDED, FAILED, PASSED, suspendOne, backdate, assertNoRerun,
+    sync, rev, show, documentOf, editInLinear, editRef, checksOn, commentsOf, openPullRequests, gitEdit, SUSPENDED, FAILED, PASSED, suspendOne, backdate, assertNoRerun,
   } = h;
 
   it('L5-26: a flaky check suspends its batch at once with no rerun request, and a rerun by a person that passes releases it', async () => {
@@ -197,7 +198,12 @@ describe('sync: pull request deadlines', () => {
     assert.ok(merged.report.pullRequest?.merged);
   });
 
-  it('a Linear edit of a left-out README\'s page that joins a held branch still meets git\'s README as a conflict once the hold ends', async () => {
+  // Also when the hooks format that text on the held branch before the hold ends: their fix is no person's resolution.
+  for (const hookFix of [false, true]) it(`a Linear edit of a left-out README's page that joins a held branch${hookFix ? ' and that the hooks format' : ''} still meets git's README as a conflict once the hold ends`, async () => heldReadme(hookFix ? 'hooks' : 'none'));
+
+  it('a person\'s edit of that README on the held branch is their resolution: the hold ends without a conflict', async () => heldReadme('person'));
+
+  async function heldReadme(edit: 'none' | 'hooks' | 'person') {
     const readme = 'eng/notes/guides/README.md';
     await gitEdit('eng/media/big.png', `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n`);
     await gitEdit(readme, '# Guides\n\n![Big](../../media/big.png)\n\nThe text git keeps.\n');
@@ -220,16 +226,19 @@ describe('sync: pull request deadlines', () => {
     assert.equal(joined.result.exitCode, 0, joined.result.stderr);
     // The held branch takes Linear's text as captured; the tracked branch is not merged into it while it is held.
     assert.doesNotMatch(await show(`${await rev(SYNC_BRANCH)}:${readme}`), /The text git keeps/);
+    if (edit === 'hooks') await editRef(SYNC_BRANCH, readme, '# guides\n\nWritten in Linear.\n\n', HOOK_FIX_SUBJECT, undefined, HOOK_FIX_IDENTITY);
+    if (edit === 'person') await editRef(SYNC_BRANCH, readme, '# Guides\n\nThe text git keeps.\n\nWritten in Linear, merged by hand.\n', 'Merge the README by hand');
     await gitEdit('ci/settings.txt', 'fixed\n');
     checksOn(await rev('refs/heads/main'), PASSED);
     const released = await sync();
     assert.equal(released.result.exitCode, 0, released.result.stderr);
     const head = await rev(SYNC_BRANCH);
-    assert.match(await show(`${head}:${readme}`), /\*\*Sync conflict: git version\*\*[\s\S]*The text git keeps\.[\s\S]*\*\*Sync conflict: Linear version\*\*[\s\S]*Written in Linear\./);
+    if (edit === 'person') assert.equal(await show(`${head}:${readme}`), '# Guides\n\nThe text git keeps.\n\nWritten in Linear, merged by hand.\n');
+    else assert.match(await show(`${head}:${readme}`), /\*\*Sync conflict: git version\*\*[\s\S]*The text git keeps\.[\s\S]*\*\*Sync conflict: Linear version\*\*[\s\S]*Written in Linear\./);
     checksOn(head, PASSED);
     assert.ok((await sync()).report.pullRequest?.merged);
-    assert.match(await show(`refs/heads/main:${readme}`), /The text git keeps\.[\s\S]*Written in Linear\./);
-  });
+    assert.match(await show(`refs/heads/main:${readme}`), /The text git keeps\.[\s\S]*Written in Linear/);
+  }
 
   it('deferred notices of a batch that timed out still say the check did not finish in time', async () => {
     const projectId = (await documentOf('eng/notes/plan.md')).projectId as string;
