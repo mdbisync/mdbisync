@@ -400,7 +400,8 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
       const verdict = await readMainVerdict(github, tracked, hold.checks);
       // Only a tip that ran those checks and passed them: one whose CI has not registered them yet proves nothing.
       if (verdict.state === 'clear' && verdict.passed) {
-        const merged = await merger(head, tracked, [head, tracked], TRACKED_MERGE_MESSAGE);
+        // The same READMEs as above, which the hold kept from that merge.
+        const merged = await merger(head, tracked, [head, tracked], TRACKED_MERGE_MESSAGE, overLeftOut);
         if (merged === null) return { ...result, code: 'conflict' };
         head = merged.head;
         addResolution(resolved, merged);

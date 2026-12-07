@@ -197,6 +197,40 @@ describe('sync: pull request deadlines', () => {
     assert.ok(merged.report.pullRequest?.merged);
   });
 
+  it('a Linear edit of a left-out README\'s page that joins a held branch still meets git\'s README as a conflict once the hold ends', async () => {
+    const readme = 'eng/notes/guides/README.md';
+    await gitEdit('eng/media/big.png', `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n`);
+    await gitEdit(readme, '# Guides\n\n![Big](../../media/big.png)\n\nThe text git keeps.\n');
+    await gitEdit('eng/notes/guides/one.md', '# One\n\nA file in the folder.\n');
+    assert.equal((await sync()).result.exitCode, 0);
+    // The README is left out (its image is over the upload limit): the folder's page holds only its heading.
+    const pageId = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/notes/guides']?.id;
+    const page = h.world.linear.documents.find((document) => document.id === pageId) as FakeDocument;
+    assert.equal(page.content, '# guides\n');
+    // A sync pull request held by a check that fails on the tracked branch too.
+    await editInLinear('eng/notes/plan.md', '# Plan\n\nHeld first.\n');
+    await sync();
+    checksOn(await rev(SYNC_BRANCH), FAILED);
+    checksOn(await rev('refs/heads/main'), FAILED);
+    assert.ok((await sync()).report.pullRequest?.redMain);
+    // The folder's page is written in Linear while the branch is held.
+    page.content = '# guides\n\nWritten in Linear.\n';
+    touch(page);
+    const joined = await sync();
+    assert.equal(joined.result.exitCode, 0, joined.result.stderr);
+    // The held branch takes Linear's text as captured; the tracked branch is not merged into it while it is held.
+    assert.doesNotMatch(await show(`${await rev(SYNC_BRANCH)}:${readme}`), /The text git keeps/);
+    await gitEdit('ci/settings.txt', 'fixed\n');
+    checksOn(await rev('refs/heads/main'), PASSED);
+    const released = await sync();
+    assert.equal(released.result.exitCode, 0, released.result.stderr);
+    const head = await rev(SYNC_BRANCH);
+    assert.match(await show(`${head}:${readme}`), /\*\*Sync conflict: git version\*\*[\s\S]*The text git keeps\.[\s\S]*\*\*Sync conflict: Linear version\*\*[\s\S]*Written in Linear\./);
+    checksOn(head, PASSED);
+    assert.ok((await sync()).report.pullRequest?.merged);
+    assert.match(await show(`refs/heads/main:${readme}`), /The text git keeps\.[\s\S]*Written in Linear\./);
+  });
+
   it('deferred notices of a batch that timed out still say the check did not finish in time', async () => {
     const projectId = (await documentOf('eng/notes/plan.md')).projectId as string;
     for (let i = 0; i < MANY; i += 1) await editInLinear(`eng/notes/item-${i}.md`, `# Item ${i}\n\nLate.\n`);
