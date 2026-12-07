@@ -373,6 +373,12 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const entry = text === undefined || merge.result.has(text) ? undefined : ids.get(text) ?? ids.get(heldFrom.get(text) ?? '');
     if (entry !== undefined && !nextFolders.has(folder) && !keptFolders.has(folder)) leftOutTextPages.set(folder, { id: entry.id });
   }
+  // `reserved-ids.json` is not signed: an id that `ids.json` gives another file, or `folders.json` another folder's
+  // page, is not a reservation of this path, and a new id replaces it.
+  for (const [path, id] of [...reserved]) {
+    const folder = textFolders.get(path);
+    if ([...ids].some(([other, entry]) => other !== path && entry.id === id) || [...nextFolders, ...keptFolders].some(([other, entry]) => other !== folder && entry.id === id)) reserved.delete(path);
+  }
   // A new folder text whose page an earlier run made with it, and stopped before recording: that page is the folder's,
   // and the text's write takes it over (its id was reserved for the text before the create).
   const madeTextPages: FolderIds = new Map();

@@ -1612,6 +1612,26 @@ describe('sync: the tracked branch to Linear', () => {
       assert.ok(run.report.sync?.skipped.some((entry) => entry.path === 'combined/topics/README.md' && entry.reason === 'edited-in-linear'), JSON.stringify(run.report.sync?.skipped));
     });
 
+    // Inside the synchronized places too: a reserved id another folder's page holds is not the new folder's.
+    it('a reserved id another folder\'s page holds does not make that page the new folder\'s', async () => {
+      await commit({ 'eng/notes/other/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const other = await pageOf('eng/notes/other');
+      const entries = JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>;
+      const parent = await rev('refs/mdbisync/ids');
+      const forged = await commitTree(fixture.remote, { parents: [parent], base: parent, identity: IDENTITY,
+        changes: new Map([['reserved-ids.json', JSON.stringify({ ...entries, 'eng/notes/guide.md': other.id }, null, 2) + '\n']]), message: 'Reserve an id' });
+      await fixture.remote.run(['update-ref', 'refs/mdbisync/ids', forged]);
+      await commit({ 'eng/notes/guide.md': file('guide'), 'eng/notes/guide/one.md': file('one') });
+      const run = await sync();
+      assert.equal(run.result.exitCode, 0, run.result.stderr);
+      assert.deepEqual([other.title, other.content, other.trashed], ['other', '# other\n', undefined]);
+      assert.equal((await folderPages())['eng/notes/other']?.id, other.id);
+      const guide = await documentOf('eng/notes/guide.md');
+      assert.ok(guide.id !== other.id);
+      assert.equal((await documentOf('eng/notes/guide/one.md')).parentDocumentId, guide.id);
+    });
+
     it('a folder page moved to another project after the run listed it stays there: the pass holds its move', async () => {
       await commit({ 'eng/notes/topics/one.md': file('one'), 'eng/notes/archive/old.md': file('old') });
       assert.equal((await sync()).result.exitCode, 0);
