@@ -68,7 +68,8 @@ function textFolder(zone: string, path: string, sibling: boolean): string | unde
 /**
  * Whether a recorded folder name still reads as the title: its own spelling, or the one a title gets. A spelling the
  * title encoding would change is kept only for a folder git holds files in (a tracked `.github` stays where git has
- * it, as files there do), and never one no document may sit in (`.`, `..`, the Git directory, `assets`).
+ * it, as files there do), and never one no document may sit in (`.`, `..`, the Git directory, `assets`), nor one git
+ * reads as another title (`ops%2Frunbook` is the folder of `ops/runbook`, not of the title `ops%2Frunbook`).
  */
 function namesTitle(folder: string, title: string, id: string, held: boolean, encodeRecordedRootDash: boolean): boolean {
   const name = posix.basename(folder);
@@ -78,6 +79,8 @@ function namesTitle(folder: string, title: string, id: string, held: boolean, en
   if (name === encoded || name === suffixed(encoded, id)) return true;
   if (name.normalize('NFC') !== title.normalize('NFC')) return false;
   if (atRoot && folderTitle(name, true) !== folderTitle(name)) return false;
+  // A name git reads as another title is no spelling of this one.
+  if (folderTitle(name, atRoot) !== name) return false;
   return titleFolder(name, atRoot) === name || (held && !unsafeName(name));
 }
 const unsafeName = (name: string): boolean => name === '.' || name === '..' || isGitDirectoryName(name) || name.toLowerCase() === 'assets';
@@ -118,7 +121,11 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
     }
     const recorded = recordedFolderOf(doc);
     const keeps = recorded !== undefined && dirname(recorded) === parent && namesTitle(recorded, doc.title, id, inputs.folderInRecord(recorded), encodeRecordedRootDash);
-    let folder = keeps ? recorded! : join(doc.zone, childFolder(under, doc.title, doc.zone === ''));
+    // A recorded folder this document no longer keeps (its parent went to another folder) is free for the page its
+    // parent and title name there now.
+    if (recorded !== undefined && !keeps && reserved.get(pathKey(recorded)) === id) reserved.delete(pathKey(recorded));
+    const base = join(doc.zone, childFolder(under, doc.title, doc.zone === ''));
+    let folder = keeps ? recorded! : base;
     const owner = ownerOf(pathKey(folder));
     // A page the folders store names where git now has the folder's text, read as the folder's README: git renamed a
     // file to that text, and the writer has yet to move the folder's pages under it and trash this page. Its pages
@@ -127,8 +134,11 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       folders.set(id, recorded!);
       return recorded!;
     }
-    if (owner !== undefined && owner !== id) folder = suffixed(folder, id);
-    const allowed = segmentCount(relative(doc.zone, folder)) <= 4 && inputs.allowsFolder?.(id, folder) !== false && (ownerOf(pathKey(folder)) ?? id) === id;
+    const allows = (name: string): boolean => segmentCount(relative(doc.zone, name)) <= 4 && inputs.allowsFolder?.(id, name) !== false && (ownerOf(pathKey(name)) ?? id) === id;
+    // A name another parent took, or one the caller refuses (a file git holds there), gives way to the suffixed name:
+    // the pages keep their parent, never flattened into the parent's own folder.
+    if ((owner !== undefined && owner !== id) || (!allows(folder) && folder !== suffixed(base, id))) folder = suffixed(folder, id);
+    const allowed = allows(folder);
     folders.set(id, allowed ? folder : null);
     if (allowed) claimed.set(pathKey(folder), id);
     return allowed ? folder : null;

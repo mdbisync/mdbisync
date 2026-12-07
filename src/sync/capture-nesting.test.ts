@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { posix } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { type Fixture, createFixture, IDENTITY } from '../state/test-helpers.ts';
 import { fetchState, resolveStateConfig, commitIds, commitUploads, commitTree, pushAtomic, stateRef, readIds, listTree, PushedKey } from '../state/index.ts';
@@ -285,6 +286,48 @@ describe('capture of nested Linear documents', () => {
     assert.doesNotMatch(await context.git.text(['log', '-1', '--format=%B', context.fetched.state.ids!]), /Removal-held/);
     await run();
     assert.doesNotMatch(await context.git.text(['log', '-1', '--format=%B', context.fetched.state.ids!]), /Removal-held/);
+  });
+
+  it('gives a parent whose folder name a file takes a suffixed folder, never its pages at the zone root', async () => {
+    // Git holds a file (not a document) named like the parent's folder.
+    const state = context.fetched.state;
+    const linear = await commitTree(context.git, { parents: [state.linear!], base: state.linear!, changes: new Map([['docs/guide', 'Not a document.\n']]), message: 'A file', identity: IDENTITY });
+    assert.equal((await pushAtomic(context.git, config, [{ ref: stateRef(config, 'linear'), expected: state.linear, next: linear }])).ok, true);
+    context.fetched = await fetchState(context.git, config);
+    add({ id: 'g', title: 'guide', content: 'The guide.\n' });
+    add({ id: 'c', title: 'child', content: 'A child.\n', parentDocumentId: 'g' });
+    await run();
+    const ids = await idsOf();
+    const folder = posix.dirname(ids.get('c')!);
+    assert.match(folder, /^docs\/guide~[0-9a-f]{12}$/);
+    assert.equal(ids.get('g'), `${folder}/README.md`);
+    assert.ok((await files()).includes('docs/guide'));
+  });
+
+  it('moves a parent\'s folder when its new title is the literal encoding of its old one', async () => {
+    add({ id: 'p', title: 'ops/runbook', content: '# ops/runbook\n' });
+    add({ id: 'c', title: 'Steps', content: 'Do it.\n', parentDocumentId: 'p' });
+    await run();
+    assert.equal((await foldersOf()).get('p'), 'docs/ops%2Frunbook');
+    assert.equal((await idsOf()).get('c'), 'docs/ops%2Frunbook/Steps.md');
+    edit('p', { title: 'ops%2Frunbook', content: '# ops%2Frunbook\n' });
+    await run();
+    // The old folder reads as `ops/runbook`: the renamed parent's folder spells its new title.
+    assert.equal((await foldersOf()).get('p'), 'docs/ops%252Frunbook');
+    assert.equal((await idsOf()).get('c'), 'docs/ops%252Frunbook/Steps.md');
+  });
+
+  it('keeps a fifth-level tail document\'s path when its title is cleared', async () => {
+    add({ id: 'l1', title: 'a', content: '# a\n' });
+    add({ id: 'l2', title: 'b', content: '# b\n', parentDocumentId: 'l1' });
+    add({ id: 'l3', title: 'c', content: '# c\n', parentDocumentId: 'l2' });
+    add({ id: 'l4', title: 'd', content: '# d\n', parentDocumentId: 'l3' });
+    add({ id: 't', title: 'e › f', content: 'Deep.\n', parentDocumentId: 'l4' });
+    await run();
+    assert.equal((await idsOf()).get('t'), 'docs/a/b/c/d/e/f.md');
+    edit('t', { title: '' });
+    await run();
+    assert.equal((await idsOf()).get('t'), 'docs/a/b/c/d/e/f.md');
   });
 
   it('removes a trashed parent\'s subtree', async () => {
