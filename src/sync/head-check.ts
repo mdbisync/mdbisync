@@ -184,8 +184,9 @@ function shortened(body: string, room: number): string {
     lines.splice(at, count === null ? 1 : 2, counted);
     length += counted.length - before;
   }
-  // Only whole one-line comments: an open one would hide the note after it.
-  return length <= room ? lines.join('\n') : lines.filter((line) => /^<!--.*-->\r?$/.test(line)).join('\n');
+  // Only lines that open and close a comment: an open one would hide the note after it.
+  const closed = (line: string) => line.startsWith('<!--') && (line.endsWith('\r') ? line.slice(0, -1) : line).endsWith('-->');
+  return length <= room ? lines.join('\n') : lines.filter(closed).join('\n');
 }
 
 /** A proposed branch tree must be in scope before it can start workflows on a push. */

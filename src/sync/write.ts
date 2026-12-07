@@ -375,8 +375,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   }
   // `reserved-ids.json` is not signed: an id that `ids.json` gives another file, `folders.json` another folder's page,
   // or the record reserves for more than one path, is not a reservation of this path, and a new id replaces it. Links
-  // to it still go to this path's new document, as before (see `superseded`): it may name the document an earlier run
-  // made for this path (its answer lost, then renamed in Linear) or the page that held its left-out text.
+  // to one no other file or page holds still go to this path's new document, as before (see `superseded`): it may name
+  // the document an earlier run made for this path. An id another file or page holds stays theirs, links to it too.
   const heldReservations = new Map<string, string>();
   {
     const filed = new Map<string, string>();
@@ -390,7 +390,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const page = pages.get(id);
       if ((file !== undefined && file !== path) || (page !== undefined && page !== textFolders.get(path)) || (reservedFor.get(id) ?? 0) > 1) {
         reserved.delete(path);
-        heldReservations.set(path, id);
+        if ((file === undefined || file === path) && (page === undefined || page === textFolders.get(path))) heldReservations.set(path, id);
       }
     }
   }

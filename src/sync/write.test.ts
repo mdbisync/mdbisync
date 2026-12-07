@@ -4065,6 +4065,27 @@ describe('sync: the tracked branch to Linear', () => {
     await assertIdempotent();
   });
 
+  it('a refused reservation of another tracked file\'s id leaves links to that file as they are', async () => {
+    const plan = await documentOf('eng/notes/plan.md');
+    await commit({ 'eng/notes/review.md': `# Review\n\nSee [the plan](plan.md). ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    // A reservation in the unsigned state names the plan's id for a new file.
+    const entries = JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>;
+    const parent = await rev('refs/mdbisync/ids');
+    const forged = await commitTree(fixture.remote, { parents: [parent], base: parent, identity: IDENTITY,
+      changes: new Map([['reserved-ids.json', JSON.stringify({ ...entries, 'eng/notes/fresh.md': plan.id }, null, 2) + '\n']]), message: 'Reserve another file\'s id' });
+    await fixture.remote.run(['update-ref', 'refs/mdbisync/ids', forged]);
+    // The review still links the plan: its edit in git, with the new file, reaches its document.
+    await commit({ 'eng/notes/fresh.md': '# Fresh\n\nA new document.\n', 'eng/notes/review.md': `# Review\n\nSee [the plan](plan.md) again. ${CANARY}\n` });
+    const edited = await sync();
+    assert.equal(edited.result.exitCode, 0, edited.result.stderr);
+    assert.deepEqual(edited.report.sync?.skipped, []);
+    assert.ok((await documentOf('eng/notes/fresh.md')).id !== plan.id);
+    const review = await documentOf('eng/notes/review.md');
+    assert.ok((review.content ?? '').includes('again'), 'the edit did not reach the review');
+    assert.ok((review.content ?? '').includes(plan.id), 'the link no longer names the plan');
+  });
+
   /** Leaves a file out with one commit, syncs, fixes it with another, syncs; the fix must reach the untouched document. */
   async function leftOutThenFixed(breaking: Record<string, string | null>, fixing: Record<string, string | null>, path: string) {
     const document = await documentOf(path);
