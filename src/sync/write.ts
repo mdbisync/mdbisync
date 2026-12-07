@@ -1688,8 +1688,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   async function clearKeptMark(change: TrashChange, document: LinearDocument, heading: string): Promise<void> {
     const entry = nextIds.get(change.path);
     if (entry?.saved === undefined) return;
+    let outcome: Awaited<ReturnType<typeof reconcileDocumentMark>>;
     try {
-      await reconcileDocumentMark({
+      outcome = await reconcileDocumentMark({
         // The mark is planned for the text the page is about to hold.
         document: { ...document, content: heading },
         entry,
@@ -1704,6 +1705,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       if (error instanceof LinearError && !(error instanceof LinearStoppedError)) await followObservation(change.path, document, change.path);
       throw error;
     }
+    // Before the heading's write, which can still fail and leave the page as it is, with the update time the clear left.
+    if (outcome.updated || outcome.commented) await followObservation(change.path, document, change.path);
   }
 
   /**

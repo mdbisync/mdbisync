@@ -1538,7 +1538,7 @@ describe('sync: the tracked branch to Linear', () => {
       await settled();
     });
 
-    for (const refused of [false, true]) it(`the conflict mark of such a page goes when git removes its README and the folder keeps its page${refused ? ', after a refused clear' : ''}`, async () => {
+    for (const refused of [undefined, 'clear', 'heading'] as const) it(`the conflict mark of such a page goes when git removes its README and the folder keeps its page${refused === undefined ? '' : `, after a refused ${refused}`}`, async () => {
       await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
       await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
       assert.equal((await sync()).result.exitCode, 0);
@@ -1551,11 +1551,13 @@ describe('sync: the tracked branch to Linear', () => {
       assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
       // git resolves the conflict by removing the README: the page stays as the folder's, with its heading and own icon.
       await commit({ 'eng/notes/guides/README.md': null });
-      if (refused) {
-        // Linear refuses the icon's restore once: the page keeps its text and its entry, and the next run clears it.
+      if (refused !== undefined) {
+        // Linear refuses the icon's restore, or the heading after it, once: the page keeps its text and its entry, and
+        // the next run finishes. The observation follows what the clear did, so no run takes it for an edit.
         let once = false;
         world.linear.writes.reject = (operation, variables) => {
-          if (once || operation !== 'UpdateDocument' || variables.id !== page.id || (variables.input as { icon?: unknown } | undefined)?.icon === undefined) return false;
+          const input = variables.input as { icon?: unknown; content?: unknown } | undefined;
+          if (once || operation !== 'UpdateDocument' || variables.id !== page.id || (refused === 'clear' ? input?.icon : input?.content) === undefined) return false;
           once = true;
           return true;
         };
@@ -1564,7 +1566,13 @@ describe('sync: the tracked branch to Linear', () => {
         assert.equal(once, true);
         assert.equal(partial.report.complete, false);
         assert.match(page.content ?? '', /Written in Linear\./);
-        assert.notEqual((await ids())['eng/notes/guides/README.md']?.saved, undefined);
+        const entry = (await ids())['eng/notes/guides/README.md'];
+        if (refused === 'clear') assert.notEqual(entry?.saved, undefined);
+        else assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });
+        assert.equal(entry?.observedDigest, observedDigest({ content: page.content, updatedAt: page.updatedAt as string }));
+        const pulls = world.github.pullRequests.length;
+        await settle();
+        assert.equal(world.github.pullRequests.length, pulls);
       }
       await settle();
       assert.equal(page.content, '# guides\n');
