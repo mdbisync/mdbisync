@@ -1263,7 +1263,7 @@ describe('confirmed initial sync from git to Linear', () => {
         if (change === 'left out in git') await fixture.seed({ 'eng/0/README.md': `# Zero\n\nThe folder.[^1] ${CANARY}\n\n[^1]: A source.\n` });
         else {
           const document = world.linear.documents.find((d) => d.id === page)!;
-          if (renamed) document.title = 'Zero, renamed';
+          document.title = 'Zero, renamed';
           document.content = `Edited. ${CANARY}`;
           touch(document);
         }
@@ -1291,7 +1291,8 @@ describe('confirmed initial sync from git to Linear', () => {
     // A folder `eng/0/A/` added beside `eng/0/A.md` gives its page the child's title: the child is left out, and its
     // waiting document cannot go under the folder's page.
     // Only one that holds nothing but the stopped run's write goes: an edit, a comment or a page under it keeps it.
-    for (const side of ['unchanged', 'edited in Linear', 'commented on in Linear', 'given a page under it in Linear'] as const) {
+    // A person's own document (one the unfinished run overwrote) is never this app's to trash.
+    for (const side of ['unchanged', 'edited in Linear', 'commented on in Linear', 'given a page under it in Linear', 'created by a person'] as const) {
       it(`${side === 'unchanged' ? 'trashes' : 'keeps'} a colliding child's waiting document when it is ${side} since the stop`, async () => {
         await fixture.seed(NESTED);
         const world = fakeWorld();
@@ -1309,6 +1310,7 @@ describe('confirmed initial sync from git to Linear', () => {
           document.content = `Edited. ${CANARY}`;
           touch(document);
         }
+        if (side === 'created by a person') world.linear.documents.find((d) => d.id === child)!.creatorId = 'a-person';
         if (side === 'commented on in Linear') world.linear.comments.set('a-reader', { documentContentId: `content-${child}`, body: 'A question.', userId: 'a-person' });
         // A person adds a page under it after the run's listing, as the run reads it once more before the trash.
         let added = false;

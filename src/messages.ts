@@ -189,6 +189,7 @@ export const MESSAGES = {
   'linear.comment-mismatch': 'Comment identity does not match its document',
   'linear.missing-child-check': 'Linear did not return the child page check',
   'linear.missing-comment-check': 'Linear did not return the comment check',
+  'linear.missing-creator-check': 'Linear did not return who the app is',
   'linear.updated-comment-mismatch': 'Updated comment identity does not match',
   'linear.created-comment-mismatch': 'Created comment identity does not match',
   'linear.no-upload-target': '{operation}: Linear returned no upload target',

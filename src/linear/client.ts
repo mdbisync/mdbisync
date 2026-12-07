@@ -55,6 +55,8 @@ export interface LinearDocument {
   hasLiveChildren?: boolean;
   /** Present when the query checked for comments: any comment on it, the sync's own and archived ones too. */
   hasComments?: boolean;
+  /** Present when the query checked who created it: whether this app's user did. */
+  createdByViewer?: boolean;
   /** Needed to comment on the document. */
   documentContentId: string | null;
   projectId: string | null;
@@ -290,12 +292,17 @@ export class LinearClient {
    * by the write step just before it writes that document.
    * Trash callers can check for a live child in the same request.
    */
-  async getDocument(id: string, { withContent = false, withLiveChildren = false, withComments = false }: { withContent?: boolean; withLiveChildren?: boolean; withComments?: boolean } = {}): Promise<LinearDocument | null> {
+  async getDocument(id: string, { withContent = false, withLiveChildren = false, withComments = false, withCreator = false }: { withContent?: boolean; withLiveChildren?: boolean; withComments?: boolean; withCreator?: boolean } = {}): Promise<LinearDocument | null> {
     try {
-      const data = await this.transport.query<{ document: (RawDocument & { comments?: { nodes: { id: string }[] } }) | null; children?: { nodes: { id: string }[] } }>(
+      const data = await this.transport.query<{
+        document: (RawDocument & { comments?: { nodes: { id: string }[] }; creator?: { id: string } | null }) | null;
+        children?: { nodes: { id: string }[] };
+        viewer?: { id: string } | null;
+      }>(
         'GetDocument',
         `query GetDocument($id: String!, $withContent: Boolean!${withLiveChildren ? ', $childParents: [ID!]!' : ''}) {
-          document(id: $id) { ${DOCUMENT_FIELDS}${withComments ? ' comments(first: 1, includeArchived: true) { nodes { id } }' : ''} }
+          ${withCreator ? 'viewer { id }' : ''}
+          document(id: $id) { ${DOCUMENT_FIELDS}${withComments ? ' comments(first: 1, includeArchived: true) { nodes { id } }' : ''}${withCreator ? ' creator { id }' : ''} }
           ${withLiveChildren ? 'children: documents(first: 1, includeArchived: false, filter: { parentDocument: { id: { in: $childParents } } }) { nodes { id } }' : ''}
         }`,
         { id, withContent, ...(withLiveChildren ? { childParents: [id] } : {}) },
@@ -309,6 +316,10 @@ export class LinearClient {
       if (withComments) {
         if (!Array.isArray(data.document.comments?.nodes)) throw new LinearError('GetDocument', message('linear.missing-comment-check'));
         document.hasComments = data.document.comments.nodes.length > 0;
+      }
+      if (withCreator) {
+        if (!data.viewer?.id) throw new LinearError('GetDocument', message('linear.missing-creator-check'));
+        document.createdByViewer = data.document.creator?.id === data.viewer.id;
       }
       return document;
     } catch (error) {

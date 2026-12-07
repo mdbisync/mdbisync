@@ -100,7 +100,7 @@ export function renderDryRun(plan: InitialSyncPlan): string {
     `- create ${count(newDocuments(plan).length, 'document')}${folderPages(plan.newPages?.length ?? 0)};`,
     ...(stillAdopted(plan).length === 0 ? [] : [`- keep ${count(stillAdopted(plan).length, 'document')} an unfinished run created for its file, by its id;`]),
     ...(keptForLeftOut(plan).length === 0 ? [] : [`- keep ${count(keptForLeftOut(plan).length, 'document')} an unfinished run created for a file left out now, for that file;`]),
-    ...trashedForLeftOut(plan).map(({ path }) => `- move the document an unfinished run created for ${nameCell(path)} to Linear's trash if it still holds only that run's write: the file is left out, its title taken under its folder's page;`),
+    ...trashedForLeftOut(plan).map(({ path }) => `- move the document an unfinished run created for ${nameCell(path)} to Linear's trash if it still holds only that run's write: the file is left out, its title colliding with another file's there;`),
     `- overwrite ${count(plan.overwrite.length, 'document')} with the file's text (same document, comments kept);`,
     `- move ${count(plan.trash.length, 'document')} without a file to Linear's trash, from which they can be restored;`,
     `- leave out ${count(plan.leftOut.length, 'file')}, which stay in git only until they are fixed.`,

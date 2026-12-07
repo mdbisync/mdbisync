@@ -138,6 +138,8 @@ export interface PlanInput {
   resumedCreated?: ReadonlyMap<string, { title: string; place: Place }>;
   /** Recorded paths whose file git holds as at every tracked commit of the unfinished sync's runs. */
   resumedUnchanged?: ReadonlySet<string>;
+  /** Ids of the folders' pages the unfinished sync recorded (`folders.json`): never trashed as unmatched. */
+  resumedPages?: ReadonlySet<string>;
 }
 
 /** Every place an annotation makes: each project, and each team zone (a team folder without a project). */
@@ -228,6 +230,18 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       return path;
     };
     const inZone = (relative: string) => (folder === '' ? relative : `${folder}/${relative}`);
+    // A displaced file that is a folder's text too: the folder's `README.md`, or `dir.md` beside a `dir/` without one
+    // (a folder shadowed by another of its Linear title is displaced with its text).
+    const zonePaths = [...nesting.documents.keys(), ...nesting.displaced.map((file) => file.path),
+      ...nesting.folders.flatMap((parent) => (parent.text === undefined ? [] : [parent.text]))];
+    const holdsFiles = (folderPath: string) => zonePaths.some((path) => path.startsWith(`${folderPath}/`));
+    for (const { path } of nesting.displaced) {
+      const name = path.split('/').at(-1) as string;
+      const sibling = path.slice(0, -'.md'.length);
+      const text = name === 'README.md' ? holdsFiles(path.slice(0, -'/README.md'.length))
+        : holdsFiles(sibling) && !zonePaths.includes(`${sibling}/README.md`);
+      if (text) folderTexts.add(inZone(path));
+    }
     for (const parent of nesting.folders) {
       if (parent.text !== undefined) folderTexts.add(inZone(parent.text));
       if (parent.text !== undefined) titlePaths.set(inZone(parent.text), folderPath(parent.folder));
@@ -439,6 +453,9 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
           continue;
         }
       }
+      // A folder's page an unfinished run recorded stays: the confirmed run takes it from `folders.json`, also when a
+      // person renamed it since, or it still waits at the top level for its parent's page.
+      if (input.resumedPages?.has(document.id) === true) continue;
       // A page with live pages under it is kept: trashing it would take them along, matched or not.
       if (documents.some((child) => child.parentId === document.id && live(child))) {
         (plan.parents ??= []).push({ path: wouldBeAt(key, document), title: shown(document), place, documentId: document.id });

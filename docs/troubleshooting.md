@@ -395,8 +395,8 @@ or, when the file's title collides there (`duplicate-title`), moves it to
 Linear's trash and names it in the job summary: a fresh run would have
 given that file no document, and the trash keeps it restorable. The dry run
 names each such document as one to move to the trash. The run reads the
-document again right before the trash and keeps it when it has a comment or
-a page under it. When either side changed, the first sync takes the
+document again right before the trash and keeps it when a person created it,
+renamed or moved it, or put a comment or a page under it. When either side changed, the first sync takes the
 document in at a path of its own beside the file, so neither text is lost.
 
 A folder's `README.md` the stopped run wrote and a resumed run leaves out

@@ -359,6 +359,13 @@ describe('planInitialSync: nested title paths', () => {
       ...(why === 'collides with another file' ? { trashIfUnchanged: true } : {}) }]);
   });
 
+  it('a resumed plan never trashes a folder page the unfinished run recorded, renamed by a person since', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n' });
+    const input = { mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('zero', 'Zero, renamed')] }], resumedIds: new Map<string, string>() };
+    assert.ok(planInitialSync(input).trash.some((entry) => entry.documentId === 'zero'));
+    assert.equal(planInitialSync({ ...input, resumedPages: new Set(['zero']) }).trash.some((entry) => entry.documentId === 'zero'), false);
+  });
+
   it('a resumed plan counts a file whose recorded document it adopts as no new document', () => {
     const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n' });
     const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }], resumedIds: new Map([['eng/0/A.md', 'child']]) });
