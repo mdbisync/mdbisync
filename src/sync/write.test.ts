@@ -996,6 +996,8 @@ describe('sync: the tracked branch to Linear', () => {
       assert.equal(restored.result.exitCode, 0, restored.result.stderr);
       assert.deepEqual(restored.report.sync?.failed ?? [], []);
       assert.ok(restored.writes.includes('RestoreDocument'));
+      assert.deepEqual(restored.report.sync?.restored, [destination]);
+      assert.ok(restored.report.sync?.decided.some(({ path, summary }) => path === destination && summary.code === 'edit-wins-delete'));
       const next = await sync();
       assert.equal(next.result.exitCode, 0, next.result.stderr);
       assert.deepEqual(next.report.sync?.failed ?? [], []);

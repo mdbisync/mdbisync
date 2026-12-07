@@ -1991,9 +1991,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       }
     }
     for (const path of nextIds.keys()) nextReserved.delete(path);
-    // Keep the digest for each written document the record holds as Linear returned it. Only a full record adds
-    // update-time trailers that let capture skip reading those documents. A partial record can retain dependencies
-    // from the tip, such as an image's old bytes, so capture still reads them.
+    // Keep the digest for each written document the record holds as Linear returned it. A partial record can retain
+    // dependencies from the tip, such as an image's old bytes, so capture still reads those writes. A text restored
+    // in place already has its file and identity recorded at the source, with the time of the restored document.
     const asWritten = new Map<string, string>();
     // A write that Linear accepted provides evidence for the file that was sent even if its returned
     // text exceeds the parser limits. Its exact returned body is still authenticated for that file.
