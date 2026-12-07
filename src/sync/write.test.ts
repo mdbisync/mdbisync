@@ -894,6 +894,32 @@ describe('sync: the tracked branch to Linear', () => {
     await assertIdempotent();
   });
 
+  it('a folder page renamed in Linear to a name the hooks refuse stays when its folder empties: capture did not take it in', async () => {
+    const refused = ['refused', 'name', '5c2e'].join('-');
+    await commit({
+      '.pre-commit-config.yaml': `${PRE_COMMIT}  - repo: local\n    hooks:\n      - id: name-check\n        alias: security\n        name: Name check\n        entry: node check.mjs\n        language: system\n`,
+      'check.mjs': `import {readFileSync} from 'node:fs'; for (const file of process.argv.slice(2)) { const lines = readFileSync(file, 'utf8').split('\\n'); const line = lines.findIndex((text) => text.includes(['refused', 'name', '5c2e'].join('-'))); if (line >= 0) { console.log(file + ':' + (line + 1) + ': ' + lines[line]); process.exitCode = 1; } }\n`,
+      'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n`,
+    });
+    const first = await sync();
+    assert.equal(first.result.exitCode, 0, first.result.stderr);
+    const pageId = (await pageOf('eng/notes/guides')).id;
+    const page = world.linear.documents.find((document) => document.id === pageId)!;
+    // Renamed in Linear, its heading with it: still a folder's page, under a name the hooks refuse.
+    Object.assign(page, { title: refused, content: `# ${refused}\n`, updatedAt: new Date(Date.now() + 60_000).toISOString() });
+
+    // Its only page goes to the trash in Linear: capture takes the removal in, and git's folder is gone.
+    const install = world.linear.documents.find((document) => document.title === 'install' && document.parentDocumentId === pageId)!;
+    Object.assign(install, { trashed: true, updatedAt: new Date(Date.now() + 60_000).toISOString() });
+    // An unrelated change in git runs the writer.
+    await commit({ 'eng/notes/other.md': `# Other\n\nAnother note. ${CANARY}\n` });
+    const removed = await sync();
+    assert.equal(removed.result.exitCode, 0, removed.result.stderr);
+    assert.deepEqual(removed.report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'edited-in-linear' }]);
+    const kept = world.linear.documents.find((document) => document.id === page.id)!;
+    assert.deepEqual([kept.trashed ?? false, kept.title], [false, refused]);
+  });
+
   it('a README added to a folder becomes the text of its page; removed while files remain, the page stays with its heading', async () => {
     await commit({ 'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n` });
     assert.equal((await sync()).result.exitCode, 0);
