@@ -293,8 +293,8 @@ by one rule, the same in the initial sync and in the sync:
 - directly at the repository root, a leading `-` is written as `%2D` in
   document file names and page folder names (`%2Ddraft.md` and `%2Dnotes/`
   read as `-draft` and `-notes` in Linear). Below the repository root, a
-  leading `%2D` in a file or folder name stays literal. A root file with an
-  unencoded leading `-` moves to its encoded name. The security check
+  leading `%2D` in a file or folder name stays literal. A root file or page
+  folder with an unencoded leading `-` moves to its encoded name. The security check
   refuses paths that still start with `-`, such as one in a mapped folder
   whose own name starts with `-`;
 - a name longer than 180 bytes is cut to 40 characters plus `~` and 16

@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { LINEAR_FACTS, type LinearDocument } from '../linear/index.ts';
 import { type Place, type RepositoryMapping, candidateFiles, collectAnnotations, mapFiles, resolveZones } from '../mapping/index.ts';
 import { type TreeEntry } from '../state/objects.ts';
-import { type PlaceDocuments, annotatedPlaces, planInitialSync } from './plan.ts';
+import { type PlaceDocuments, annotatedPlaces, leaveOutAtWrite, newFolderPages, planInitialSync } from './plan.ts';
 import { renderDryRun, toPlanReport } from './summary.ts';
 import { planLinearToGit } from './reverse.ts';
 import { rebuildIds } from '../sync/rebuild.ts';
@@ -290,6 +290,17 @@ describe('planInitialSync: nested title paths', () => {
     const tree = mapTree({ ...ENG_ZONE, 'eng/guides/README.md': '# Guides\n\nA claim.[^1]\n\n[^1]: A source.\n', 'eng/guides/setup.md': '# Setup\n' });
     const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [] }] });
     assert.deepEqual(plan.newPages?.map((page) => page.folder), ['eng/guides']);
+  });
+
+  it('a folder whose only file the dry run leaves out at the write plans no new page; one whose README it leaves out does', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/scans/big.md': '# Big\n', 'eng/guides/README.md': '# Guides\n', 'eng/guides/setup.md': '# Setup\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [] }] });
+    assert.deepEqual(plan.newPages?.map((page) => page.folder), ['eng/scans']);
+    const predicted = leaveOutAtWrite(plan, [
+      { path: 'eng/scans/big.md', rule: 'upload-too-large', files: ['eng/scans/scan.bin'] },
+      { path: 'eng/guides/README.md', rule: 'upload-too-large', files: ['eng/guides/logo.bin'] },
+    ]);
+    assert.deepEqual(newFolderPages(tree.mapping, predicted).map((page) => page.folder), ['eng/guides']);
   });
 
   it('a page whose pages git does not have goes to the trash with them', () => {

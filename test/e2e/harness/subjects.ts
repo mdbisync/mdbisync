@@ -707,16 +707,18 @@ const hex = (char: string) => `%${char.charCodeAt(0).toString(16).toUpperCase().
  * `.github` (any case) and Windows device names; encode trailing periods and
  * spaces. Leading spaces stay as they are. A name whose encoded form is longer
  * than 180 bytes is cut to its first 40 characters, `~` and the first 16 hex
- * digits of SHA-256 of the name as titled. An empty title is `Untitled`.
+ * digits of SHA-256 of the name as titled. A leading dash is escaped at the
+ * repository root. An empty title is `Untitled`.
  * Collision names are `pathFitsTitle`'s, in `checks.ts`.
  */
-export function encodeTitlePath(title: string): string {
+export function encodeTitlePath(title: string, folder?: string): string {
   const name = title.normalize('NFC');
   if (name.trim() === '') return 'Untitled';
   let encoded = name.replace(/[%\\/\u0000-\u001f\u007f:*?"<>|]/g, hex);
   if (/^(\.|\.\.|\.git|\.github)$/i.test(encoded) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(encoded)) encoded = `${hex(encoded)}${encoded.slice(1)}`;
   encoded = encoded.replace(/[. ]+$/, (tail) => [...tail].map(hex).join(''));
-  return shortSegment(encoded, name);
+  const short = shortSegment(encoded, name);
+  return folder === '' && short.startsWith('-') ? `%2D${short.slice(1)}` : short;
 }
 
 /**
@@ -839,6 +841,13 @@ function linearTree(ctx: RunContext, view: View): Map<string, string> {
   const live = view.allDocuments.filter((document) => !document.trashed && document.archivedAt === null);
   const byId = new Map(live.map((document) => [document.id, document]));
   const parents = new Set(live.flatMap((document) => (document.parentId === null ? [] : [document.parentId])));
+  const rootFolders = new Set([...view.files.keys()].filter((path) => path.includes('/') && path.endsWith('.md')).map((path) => path.split('/')[0]));
+  const rootName = (title: string, parent: boolean): string => {
+    const encoded = encodeTitlePath(title, '');
+    const existing = encodeTitlePath(title);
+    const exists = (name: string) => parent ? rootFolders.has(name) : view.files.has(`${name}.md`);
+    return existing !== encoded && exists(existing) && !exists(encoded) ? existing : encoded;
+  };
   for (const document of live) {
     const place = placeOf(ctx, document);
     const folder = view.folders.find((candidate) => (candidate.project !== null ? `project:${candidate.project}` : `team:${candidate.team}`) === place && (candidate.project !== null || place?.startsWith('team:')));
@@ -846,9 +855,11 @@ function linearTree(ctx: RunContext, view: View): Map<string, string> {
     const prefix = folder.folder === '' ? '' : `${folder.folder}/`;
     const names: string[] = [];
     for (let parent = byId.get(document.parentId ?? ''); parent !== undefined && !names.includes(parent.id); parent = byId.get(parent.parentId ?? '')) names.unshift(parent.id);
-    const chain = names.map((id) => encodeTitlePath(byId.get(id)!.title));
+    const chain = names.map((id, index) => index === 0 && prefix === '' ? rootName(byId.get(id)!.title, true) : encodeTitlePath(byId.get(id)!.title));
     // Linear nests five levels: a fifth-level page's title holds the names of the folders below the fourth.
-    const own = chain.length === 4 ? tailNamesOf(document.title).map(encodeTitlePath).join('/') : encodeTitlePath(document.title);
+    let own = encodeTitlePath(document.title);
+    if (chain.length === 0 && prefix === '') own = rootName(document.title, parents.has(document.id));
+    if (chain.length === 4) own = tailNamesOf(document.title).map((name) => encodeTitlePath(name)).join('/');
     if (!parents.has(document.id)) result.set(`${prefix}${[...chain, own].join('/')}.md`, document.content ?? '');
     else if (!isFolderHeading(document.content ?? '', document.title)) result.set(`${prefix}${[...chain, own, 'README'].join('/')}.md`, document.content ?? '');
   }

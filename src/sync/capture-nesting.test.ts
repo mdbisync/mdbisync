@@ -341,3 +341,45 @@ describe('capture of nested Linear documents', () => {
     assert.deepEqual(await files(), ['docs/README.md', 'docs/plan.md']);
   });
 });
+
+it('captures edits below a leading-dash root folder at the encoded path', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.cleanup());
+  await fixture.seed({
+    'README.md': '---\nlinear-team: ENG\n---\n\n# Engineering\n',
+    '-notes/agenda.md': 'Original.\n',
+  });
+  const git = await fixture.clone('capture-root-folder');
+  const config = resolveStateConfig({});
+  const fetched = await fetchState(git, config);
+  const mapping = await loadMapping(git, fetched.tracked);
+  const world = fakeWorld();
+  world.linear.documents.push(
+    { id: 'notes', title: '-notes', teamId: 'team-eng', content: '# -notes\n', createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'agenda', title: 'agenda', teamId: 'team-eng', parentDocumentId: 'notes', content: 'Revised.\n', createdAt: '2026-01-01T00:00:00Z' },
+  );
+  const linear = new LinearClient({ token: 'test', baseUrl: LINEAR_API, fetch: fakeFetch(world) });
+  const { targets } = await resolveTargets(linear, mapping.zones.values());
+  assert.ok(targets);
+  const pushedKey = new PushedKey('client-secret', 'owner/repo');
+  const state = {
+    linear: fetched.tracked,
+    ids: await commitIds(git, null, new Map([['-notes/agenda.md', { id: 'agenda' }]]), IDENTITY, { folders: new Map([['-notes', { id: 'notes' }]]) }),
+    uploads: await commitUploads(git, null, new Map(), IDENTITY, pushedKey),
+  };
+  assert.equal((await pushAtomic(git, config, Object.entries(state).map(([store, next]) => ({ ref: stateRef(config, store as 'ids' | 'linear' | 'uploads'), expected: null, next })))).ok, true);
+  const context = { git, fetched: await fetchState(git, config), mapping, targets, linear, identity: IDENTITY, pushedKey };
+  const checked: string[] = [];
+  const result = await capture(context, {
+    config, state: context.fetched.state, identity: IDENTITY,
+    security: { configured: true, async check(files) { checked.push(...files.keys()); return []; } },
+  });
+  assert.equal(result.ok, true, result.summary);
+  assert.deepEqual(result.blocked, []);
+  assert.ok(checked.includes('%2Dnotes/agenda.md'));
+  assert.ok(checked.every((path) => !path.startsWith('-')));
+  assert.equal(await git.text(['show', `${result.state.linear}:%2Dnotes/agenda.md`]), 'Revised.');
+  assert.equal((await readIds(git, result.state.ids)).get('%2Dnotes/agenda.md')?.id, 'agenda');
+  assert.equal((await readFolders(git, result.state.ids)).get('%2Dnotes')?.id, 'notes');
+  assert.ok(!(await listTree(git, result.state.linear!)).some(({ path }) => path.startsWith('-notes/')));
+});

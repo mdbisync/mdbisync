@@ -35,6 +35,8 @@ export interface NestingInputs {
   hasText: (id: string) => boolean | undefined;
   /** Whether the record holds a file below this repository folder. */
   folderInRecord: (folder: string) => boolean;
+  /** Whether to move recorded root folders to their leading-dash escape during capture. */
+  encodeRecordedRootDash?: boolean;
   /** Whether a document's pages may go in this repository folder: not one another annotation maps. */
   allowsFolder?: (id: string, folder: string) => boolean;
 }
@@ -69,9 +71,10 @@ function textFolder(zone: string, path: string, sibling: boolean): string | unde
  * it, as files there do), and never one no document may sit in (`.`, `..`, the Git directory, `assets`), nor one git
  * reads as another title (`ops%2Frunbook` is the folder of `ops/runbook`, not of the title `ops%2Frunbook`).
  */
-function namesTitle(folder: string, title: string, id: string, held: boolean): boolean {
+function namesTitle(folder: string, title: string, id: string, held: boolean, encodeRecordedRootDash: boolean): boolean {
   const name = posix.basename(folder);
   const atRoot = dirname(folder) === '';
+  if (encodeRecordedRootDash && atRoot && name.startsWith('-')) return false;
   const encoded = titleFolder(title, atRoot);
   if (name === encoded || name === suffixed(encoded, id)) return true;
   if (name.normalize('NFC') !== title.normalize('NFC')) return false;
@@ -87,7 +90,7 @@ const segmentCount = (folder: string): number => folder === '' ? 0 : folder.spli
 
 /** Places the documents of a run's places by their parent chains. */
 export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace | undefined {
-  const {documents} = inputs;
+  const {documents, encodeRecordedRootDash = false} = inputs;
   const pages = new Set<string>();
   for (const doc of documents.values()) {
     const parent = doc.parentId === null ? undefined : documents.get(doc.parentId);
@@ -117,7 +120,7 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       return null;
     }
     const recorded = recordedFolderOf(doc);
-    const keeps = recorded !== undefined && dirname(recorded) === parent && namesTitle(recorded, doc.title, id, inputs.folderInRecord(recorded));
+    const keeps = recorded !== undefined && dirname(recorded) === parent && namesTitle(recorded, doc.title, id, inputs.folderInRecord(recorded), encodeRecordedRootDash);
     // A recorded folder this document no longer keeps (its parent went to another folder) is free for the page its
     // parent and title name there now.
     if (recorded !== undefined && !keeps && reserved.get(pathKey(recorded)) === id) reserved.delete(pathKey(recorded));
@@ -179,7 +182,7 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       // A folder's recorded README keeps it before a page the folders store still names there: git renamed a file to
       // the README, and the writer has yet to trash the page it replaced.
       const recorded = recordedFolderOf(doc);
-      const kept = recorded !== undefined && namesTitle(recorded, doc.title, doc.id, inputs.folderInRecord(recorded));
+      const kept = recorded !== undefined && namesTitle(recorded, doc.title, doc.id, inputs.folderInRecord(recorded), encodeRecordedRootDash);
       return {id: doc.id, rank: !kept ? 2 : readmeFolderOf(doc) !== undefined ? 0 : 1};
     })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

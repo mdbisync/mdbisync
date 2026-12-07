@@ -1702,6 +1702,12 @@ describe('team-zone cleanup', () => {
 
 describe('titles that are not paths', () => {
   // Expected paths are written by hand from the documented path rule, not taken from the engine.
+  it('encodes a leading dash only for a path at the repository root', () => {
+    assert.equal(encodeTitlePath('-draft', ''), '%2Ddraft');
+    assert.equal(encodeTitlePath('-draft', 'docs'), '-draft');
+    assert.equal(encodeTitlePath('%2Ddraft', ''), '%252Ddraft');
+  });
+
   it('percent-encode unsafe characters, `/` included, within the one name', () => {
     assert.equal(encodeTitlePath('Notes: draft?*'), 'Notes%3A draft%3F%2A');
     assert.equal(encodeTitlePath('notes/pipe | table'), 'notes%2Fpipe %7C table');
@@ -4633,6 +4639,30 @@ describe('initial sync from Linear: kept annotation READMEs (L1R-01, L1R-02, L1R
       ctx.engine.results.push(dryRun(paths));
       assert.deepEqual(await failing(ctx, 'L1R-01'), ['summary.plan.paths'], paths.join(', '));
     }
+  });
+
+  it('keeps matched leading-dash root paths and escapes names for new documents', async () => {
+    const { ctx, linear } = await fakeRun({
+      teamZone: true,
+      files: { 'zone/README.md': '# Zone\n', 'README.md': '---\nlinear-team: ENG\n---\n', '-draft.md': '# Draft\n', '-notes/agenda.md': '# Agenda\n' },
+    });
+    const team = { teamId: 'team-eng' };
+    const add = (title: string, text: string) => {
+      const document = linear.add(team, title, text);
+      ctx.owned.record({ kind: 'document', id: document.id, confirmed: true });
+      return document;
+    };
+    add('-draft', '# Revised draft\n');
+    add('-new', '# New\n');
+    const notes = add('-notes', '# -notes\n');
+    add('agenda', '# Revised agenda\n').parentId = notes.id;
+    add('summary', '# Summary\n').parentId = notes.id;
+    refreshView(ctx);
+    const tree = (await resolveSubject(ctx, 'expected.linearTree')).value as Map<string, string>;
+    assert.equal(tree.get('-draft.md'), '# Revised draft\n');
+    assert.equal(tree.get('%2Dnew.md'), '# New\n');
+    assert.equal(tree.get('-notes/agenda.md'), '# Revised agenda\n');
+    assert.equal(tree.get('-notes/summary.md'), '# Summary\n');
   });
 
   it('expect the pull request to hold Linear\'s documents and the kept READMEs with their annotations and bodies (L1R-02, L1R-06)', async () => {

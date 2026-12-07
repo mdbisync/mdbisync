@@ -657,7 +657,7 @@ export const FIXTURE_PREPARATION: Record<string, (ctx: RunContext, live: LiveWor
     // The bytes the pull request must hold, hashed here from what was uploaded.
     const folder = projectFolders(ctx).find((candidate) => candidate.project === project.name)?.folder;
     if (folder === undefined) throw new EnvBlockedError('the image fixture project has no mapped folder');
-    const documentPath = `${folder === '' ? '' : `${folder}/`}${encodeTitlePath(document.title)}.md`;
+    const documentPath = `${folder === '' ? '' : `${folder}/`}${encodeTitlePath(document.title, folder)}.md`;
     const sha256 = createHash('sha256').update(TINY_PNG).digest('hex');
     ctx.observations.set('linear.assets', [{ documentPath, path: `${documentPath.slice(0, documentPath.lastIndexOf('/') + 1)}${sha256}.png`, sha256, bytes: TINY_PNG }]);
   },
