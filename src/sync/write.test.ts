@@ -1635,7 +1635,7 @@ describe('sync: the tracked branch to Linear', () => {
     it('one reserved id for two new folders\' texts makes neither the other\'s page', async () => {
       await commit({ 'eng/notes/other/two.md': file('two') });
       assert.equal((await sync()).result.exitCode, 0);
-      const projectId = (await pageOf('eng/notes/other')).projectId;
+      const projectId = (await pageOf('eng/notes/other')).projectId as string;
       // A page the record does not name yet: an earlier run made it for one of the texts and stopped.
       const made = { id: 'doc-made', title: 'alpha', projectId, createdAt: '2026-01-03T00:00:00.000Z', content: '# alpha\n' };
       const entries = JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>;
