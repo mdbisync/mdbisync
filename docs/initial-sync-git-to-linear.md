@@ -272,7 +272,9 @@ after 120 s`) and how many items it did not write yet.
 With `report-file` set, the run writes its report as JSON (names, paths and
 states, never content) and the job summary beside it as `summary.md`. Its
 `summary.plan` lists the paths to create, overwrite and move to trash
-(`folderPages` the folders that get a page),
+(`folderPages` the folders that get a page; `adopt`, when a run resumes, the
+files whose document the unfinished run created and this run keeps instead
+of creating one),
 `summary.leftOutFiles` the left-out files with their rules (for a title
 collision, `collidesWith` names up to three of the other files and
 `collidesWithMore` counts the rest), and `initialSync` the confirmed run's
