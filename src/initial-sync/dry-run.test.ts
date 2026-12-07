@@ -194,7 +194,7 @@ describe('initial sync dry run', () => {
     const report = await readReport();
     assert.deepEqual(report.summary?.plan.folderPages, ['eng/backend']);
     const summary = await readFile(summaryFile(), 'utf8');
-    assert.match(summary, /^- create 5 documents, and 1 folder page for a folder without a `README\.md`;$/m);
+    assert.match(summary, /^- create 5 documents, and 1 folder page holding only its folder's name;$/m);
     assert.match(summary, /^### Create folder pages \(1\)$/m);
     assert.ok(tableRows(summary).some((row) => row[0] === 'eng/backend' && row[1] === 'team "ENG"'));
   });

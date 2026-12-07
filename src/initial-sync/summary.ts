@@ -226,9 +226,9 @@ function pushTable(lines: string[], title: string, head: string[], rows: string[
 
 export { placeLabel };
 
-/** The folder pages next to the documents a run to Linear creates; nothing when there are none. */
+/** The folder pages, holding only their folder's name, next to the documents a run to Linear creates; nothing when there are none. */
 function folderPages(n: number): string {
-  return n === 0 ? '' : `, and ${count(n, 'folder page')} for ${n === 1 ? 'a folder' : 'folders'} without a \`README.md\``;
+  return n === 0 ? '' : `, and ${count(n, 'folder page')} holding only ${n === 1 ? "its folder's" : "their folders'"} name`;
 }
 
 function count(n: number, noun: string, plural = `${noun}s`): string {

@@ -98,7 +98,7 @@ describe('initial-sync summaries count the folder pages a run to Linear creates'
 
   it('dry run: counts and lists the folder pages next to the documents', () => {
     const summary = renderDryRun(plan);
-    assert.match(summary, /^- create 1 document, and 1 folder page for a folder without a `README\.md`;$/m);
+    assert.match(summary, /^- create 1 document, and 1 folder page holding only its folder's name;$/m);
     assert.deepEqual(tableRows(summary).filter((row) => row[0] === 'eng/guides'), [['eng/guides', 'team "ENG"']]);
   });
 
@@ -109,7 +109,7 @@ describe('initial-sync summaries count the folder pages a run to Linear creates'
 
   it('confirmed run: counts the folder pages it created', () => {
     const result = { ...confirmedResult([], []), created: ['eng/guides/setup.md'], createdPages: ['eng/guides'] };
-    assert.match(renderConfirmed(plan, result), /^- created 1 document, and 1 folder page for a folder without a `README\.md`;$/m);
+    assert.match(renderConfirmed(plan, result), /^- created 1 document, and 1 folder page holding only its folder's name;$/m);
   });
 });
 
