@@ -1481,6 +1481,23 @@ describe('sync: the tracked branch to Linear', () => {
     });
   });
 
+  it('a 1.0 document git renames in its folder goes under its folder\'s page with its new title', async () => {
+    await commit({ 'eng/notes/guides/old.md': `# Old\n\nA guide. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const guides = await pageOf('eng/notes/guides');
+    const document = await documentOf('eng/notes/guides/old.md');
+    // As version 1.0 wrote it: its title path at the top of the project.
+    document.title = 'guides/old';
+    delete document.parentDocumentId;
+    await commit({}, [['eng/notes/guides/old.md', 'eng/notes/guides/new.md']]);
+    const renamed = await sync();
+    assert.equal(renamed.result.exitCode, 0, renamed.result.stderr);
+    assert.equal(document.title, 'new');
+    assert.equal(document.parentDocumentId, guides.id);
+    await assertTree();
+    await assertConverged();
+  });
+
   it('a placement pass cut by its limit keeps the record partial; the next run goes on though git has nothing new', async () => {
     await commit({
       'eng/notes/alpha/one.md': `# One\n\nThe first. ${CANARY}\n`,

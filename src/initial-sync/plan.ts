@@ -75,6 +75,11 @@ export interface InitialSyncPlan {
   pages?: PageEntry[];
   /** Folders without a text that no listed page matches: the run creates a page for each, in its place. */
   newPages?: Array<{ folder: string; place: Place }>;
+  /**
+   * Documents without a file that have live pages under them: kept in Linear, since trashing one would take its
+   * pages along; an import from Linear takes them like any document without a file. Absent: none.
+   */
+  parents?: TrashEntry[];
 }
 
 /** One place's documents; the planner ignores archived and trashed ones. */
@@ -296,7 +301,10 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
         }
       }
       // A page with live pages under it is kept: trashing it would take them along, matched or not.
-      if (documents.some((child) => child.parentId === document.id && live(child))) continue;
+      if (documents.some((child) => child.parentId === document.id && live(child))) {
+        (plan.parents ??= []).push({ path: wouldBeAt(key, document), title: titlePath(document), place, documentId: document.id });
+        continue;
+      }
       plan.trash.push({ path: wouldBeAt(key, document), title: titlePath(document), place, documentId: document.id });
     }
   }
@@ -308,6 +316,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   plan.create = byPath(plan.create);
   plan.overwrite = byPath(plan.overwrite);
   plan.trash = byPath(plan.trash);
+  if (plan.parents !== undefined) plan.parents = byPath(plan.parents);
   plan.leftOut = byPath([...leftOut.values()]);
   pages.sort((a, b) => compare(a.folder, b.folder));
   const kept = new Set(pages.map((page) => page.folder));

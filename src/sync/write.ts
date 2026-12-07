@@ -1231,8 +1231,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const parentId = parentIdOf(file.nesting.parent, documentIds);
       if (parentId === undefined) return skip(change.to, 'parent-waiting');
       patch.title = file.nesting.title.normalize('NFC');
+      // A rename in its folder sends the parent too: a document version 1.0 wrote at the top level goes under it.
       if (change.place) Object.assign(patch, parentId === null ? { ...placePatch(file.place), parentDocumentId: null } : { parentDocumentId: parentId });
-      else if (change.parent) patch.parentDocumentId = parentId;
+      else patch.parentDocumentId = parentId;
     }
     const document = await linear.getDocument(change.id, { withContent: true });
     const rereadAt = performance.now();

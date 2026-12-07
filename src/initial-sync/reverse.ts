@@ -171,9 +171,11 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
     named.set(documentId, path);
   };
 
-  const trash = [...plan.trash];
+  // Documents without a file, parents of other pages included: the other direction keeps those in Linear, this one
+  // imports them.
+  const trash = [...plan.trash, ...(plan.parents ?? [])];
   const overwriteByPath = new Map(result.overwrite.map((entry) => [entry.path, entry]));
-  for (const entry of oldestFirst([...plan.trash, ...changed])) {
+  for (const entry of oldestFirst([...trash, ...changed])) {
     const plain = plainPath(entry.title, entry.place);
     const other = overwriteByPath.get(plain);
     if (other === undefined || placeKey(other.place) !== placeKey(entry.place) || plainPath(other.title, other.place) === plain) continue;

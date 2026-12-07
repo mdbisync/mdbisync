@@ -316,7 +316,7 @@ this time:
 
 | Code | Meaning |
 | --- | --- |
-| `edited-in-linear` | Changed in Linear since it was read; the next run takes that change in and writes again. For a folder (`<folder>` or `<folder>/`), its page was renamed, put under another page, or moved to another project or team since the run read it: the run does not move, rename or trash it, and the folder's files wait until the next capture takes that change in. |
+| `edited-in-linear` | Changed in Linear since it was read; the next run takes that change in and writes again. |
 | `capture-blocked` | Capture reported a finding; its document stays live in Linear. |
 | `missing-in-linear` | Not found in Linear, or in its trash; the next run takes that in. |
 | `conflict` | Changed on both sides in a way git cannot merge; it is written when the conflict is resolved. |
@@ -325,6 +325,11 @@ this time:
 | `renamed-to-unwritable` | Its file was renamed to one that is in conflict or left out; the document stays as it is until that is fixed. |
 | `parent-waiting` | Its folder's page in Linear is not in place yet; a later run writes it once the page is. |
 | `pages-remain` | Pages are still under it in Linear; a later run sends it to the trash once they are gone. |
+
+A skipped folder (`<folder>` or `<folder>/`) marked `edited-in-linear` is one
+whose page was renamed, put under another page, or moved to another project
+or team since the run read it. The run does not move, rename or trash that
+page, and the folder's files wait until the next capture takes the change in.
 
 None needs action unless the same document stays skipped.
 

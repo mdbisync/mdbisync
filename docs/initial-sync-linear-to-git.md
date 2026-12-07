@@ -132,7 +132,10 @@ says so.
 
 A document's title is its path below the mapped folder: the document
 `guides/install` in a project mapped to `notes/` becomes
-`notes/guides/install.md`. Characters a file name cannot hold are
+`notes/guides/install.md`. A document under another page goes in that
+page's folder: `install` under the page `guides` becomes
+`notes/guides/install.md` too, and the page `guides` becomes
+`notes/guides.md`. Characters a file name cannot hold are
 percent-encoded (`Q3: plans?` becomes `Q3%3A plans%3F.md`), and a name that
 would land on another file gets a short suffix made from the document's id.
 The title in Linear stays as it is. The full rule, the same one the sync uses

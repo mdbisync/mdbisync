@@ -1417,7 +1417,7 @@ describe('planning an initial sync from Linear', () => {
     content: '',
     documentContentId: null,
     projectId: 'project-api',
-    teamId: null, parentId: null,
+    teamId: null, parentId: null as string | null,
     trashed: false,
     archivedAt: null,
     createdAt,
@@ -1437,6 +1437,12 @@ describe('planning an initial sync from Linear', () => {
     texts: new Map(Object.entries(files)),
     places: [{ place, documents }],
     treePaths: new Set(['notes/README.md', ...Object.keys(files)]),
+  });
+
+  it('imports a page with pages under it, as well as its pages', () => {
+    const child = { ...listed('setup', 'Setup', '2026-01-02T00:00:00Z'), parentId: 'guides' };
+    const plan = planLinearToGit(input([listed('guides', 'guides', '2026-01-01T00:00:00Z'), child]));
+    assert.deepEqual(plan.create.map((entry) => [entry.documentId, entry.path]).sort(), [['guides', 'notes/guides.md'], ['setup', 'notes/guides/Setup.md']]);
   });
 
   it('gives a title shared by two documents to the older one, and the newer a name with its id suffix', () => {
