@@ -1870,6 +1870,20 @@ describe('planning an initial sync from Linear', () => {
     assert.deepEqual(plan.remove, []);
   });
 
+  it('moves a matched folder page\'s README with its folder when its parent takes a suffixed folder', () => {
+    const first = listed('first', 'guide', '2026-01-01T00:00:00Z');
+    const second = listed('second', 'guide', '2026-01-02T00:00:00Z');
+    const secondChild = { ...listed('second-child', 'child', '2026-01-03T00:00:00Z'), parentId: 'second' };
+    const secondGrand = { ...listed('second-grand', 'grand', '2026-01-05T00:00:00Z'), parentId: 'second-child' };
+    const documents = [first, second, secondChild, secondGrand];
+    const read = new Map(documents.map((document) => [document.id, { ...document, content: document.id === 'second-child' ? 'Child text.\n' : `# ${document.title}\n` }]));
+    const plan = planLinearToGit({ ...nested(documents, { 'notes/guide/child/grand.md': '# grand\n' }), read: read as never });
+    const folder = `notes/guide~${suffix('second')}/child`;
+    const readme = plan.create.find((entry) => entry.documentId === 'second-child');
+    // The screen orders and holds back pages by this folder: it is the one the README is written in.
+    assert.deepEqual([readme?.path, readme?.folder], [`${folder}/README.md`, folder]);
+  });
+
   it('gives a parent whose folder name a file takes a suffixed folder, with its pages in it', () => {
     const parent = listed('guide', 'guide', '2026-01-01T00:00:00Z');
     const child = { ...listed('child', 'child', '2026-01-02T00:00:00Z'), parentId: 'guide' };

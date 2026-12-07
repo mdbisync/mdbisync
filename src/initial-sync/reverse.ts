@@ -310,7 +310,8 @@ export function planLinearToGit(input: ReversePlanInput, chains = titleChains(in
     const at = placement(entry.documentId);
     if (!pageIds.has(entry.documentId) || at?.kind !== 'text' || at.path === entry.path) continue;
     const zone = folderOfPlace(entry.place);
-    Object.assign(entry, { path: at.path, title: posix.relative(zone, at.folder), fileTitle: posix.relative(zone, at.path).slice(0, -'.md'.length) });
+    // Its folder moves too: the screen orders and holds back pages by it.
+    Object.assign(entry, { path: at.path, folder: at.folder, title: posix.relative(zone, at.folder), fileTitle: posix.relative(zone, at.path).slice(0, -'.md'.length) });
   }
   const textNames = new Map<string, string>();
   for (const [id, folder] of parentFolders) for (const name of [`${folder}.md`, `${folder}/${ANNOTATION_FILE}`]) textNames.set(pathKey(name), id);
