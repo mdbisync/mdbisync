@@ -1980,8 +1980,12 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     }
     // Keep the text, front matter and id at the source until the folder moves. Capture then recognizes the restored
     // page as the same file, including when a sibling file supplies the folder's text.
+    // A replacement already written at the source owns that record. Keep the restore's destination reservation so
+    // the next run can still recognize the original page.
+    const canRecordAtSource = (path: string, id: string) => (nextIds.get(path)?.id ?? id) === id;
+    const restoresAtSource = [...restoredBeforeMove].filter(([source, { document }]) => canRecordAtSource(source, document.id));
     const restoredChildren = new Map<string, string>();
-    for (const [source, { path, sent, document }] of restoredBeforeMove) {
+    for (const [source, { path, sent, document }] of restoresAtSource) {
       const file = merge.result.get(path) as SideFile;
       const body = restoreWrittenBody(transforms, path, document.content ?? '', sent, context.mapping.files);
       changes.set(source, body === undefined ? textOf(file) : joinFile(splitFile(textOf(file)).head, body));
@@ -1990,6 +1994,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const sourceFolder = source.endsWith('/README.md') ? posix.dirname(source) : source.slice(0, -'.md'.length);
       for (const change of notDone) {
         if (change.kind !== 'create' || change.restore === undefined || !change.restore.from.startsWith(`${sourceFolder}/`)) continue;
+        if (!canRecordAtSource(change.restore.from, change.restore.id)) continue;
         const page = inPlaces.get(change.restore.id);
         // An independently trashed child stays in the trash. The next capture reads every other child as the same
         // file it was before Linear archived the subtree, with its Git front matter and path intact.
@@ -2054,8 +2059,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const asWritten = new Map<string, string>();
     // A write that Linear accepted provides evidence for the file that was sent even if its returned
     // text exceeds the parser limits. Its exact returned body is still authenticated for that file.
-    const blobs = await observedBlobs(git, commit, [...stored.keys(), ...restoredBeforeMove.keys(), ...(merged ? leftOutOver : [])]);
-    for (const [source, { document }] of restoredBeforeMove) {
+    const blobs = await observedBlobs(git, commit, [...stored.keys(), ...restoresAtSource.map(([source]) => source), ...(merged ? leftOutOver : [])]);
+    for (const [source, { document }] of restoresAtSource) {
       nextIds.set(source, { id: document.id, ...observedFields(context.pushedKey, source, blobs.get(source), document) });
       asWritten.set(document.id, document.updatedAt);
     }
