@@ -130,7 +130,7 @@ export function chainOf(tree: ReadonlyMap<string, Page>, page: Page): Page[] {
  */
 function segmentFits(chain: readonly string[], index: number, title: string, rootZone: boolean): boolean {
   const name = chain[index] as string;
-  if (chain[index] === title) return !rootZone || index !== 0 || folderTitle(name, true) === folderTitle(name);
+  if (name === title) return folderTitle(name, rootZone && index === 0) === name;
   try {
     return childFolder(index === 0 ? null : chain.slice(0, index).join('/'), title, rootZone) === chain.slice(0, index + 1).join('/');
   } catch {
@@ -195,7 +195,10 @@ export function nestingProblems(
     if (!titled) problems.push(`${path}: titled "${page.title}", not "${expected.title}"`);
     const chain = chainOf(tree, page);
     const fits = chain.length === expected.chain.length && chain.every((node, index) => segmentFits(expected.chain, index, node.title, rootZone));
-    if (!fits) problems.push(`${path}: under ${chain.map((node) => node.title).join(' › ') || 'the top level'}, not ${expected.chain.join(' › ') || 'the top level'}`);
+    if (!fits) {
+      const titles = expected.chain.map((name, index) => folderTitle(name, rootZone && index === 0));
+      problems.push(`${path}: under ${chain.map((node) => node.title).join(' › ') || 'the top level'}, not ${titles.join(' › ') || 'the top level'}`);
+    }
     if (chain.some((node) => placeKey(node) !== placeKey(page))) problems.push(`${path}: a parent is in another container`);
     // Each folder on the way, by its zone and its folders: one page for all files below it. Only a page in its
     // place speaks for its folders: a misplaced one is reported above, not taken for a second page of a folder.

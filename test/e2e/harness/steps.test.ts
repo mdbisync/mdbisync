@@ -1702,6 +1702,12 @@ describe('team-zone cleanup', () => {
 
 describe('titles that are not paths', () => {
   // Expected paths are written by hand from the documented path rule, not taken from the engine.
+  it('encodes a leading dash only for a path at the repository root', () => {
+    assert.equal(encodeTitlePath('-draft', ''), '%2Ddraft');
+    assert.equal(encodeTitlePath('-draft', 'docs'), '-draft');
+    assert.equal(encodeTitlePath('%2Ddraft', ''), '%252Ddraft');
+  });
+
   it('percent-encode unsafe characters, `/` included, within the one name', () => {
     assert.equal(encodeTitlePath('Notes: draft?*'), 'Notes%3A draft%3F%2A');
     assert.equal(encodeTitlePath('notes/pipe | table'), 'notes%2Fpipe %7C table');

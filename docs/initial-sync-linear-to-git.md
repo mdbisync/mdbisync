@@ -59,13 +59,14 @@ With [`create-projects`](configuration.md#action-inputs) enabled, the dry run al
 projects. Each starts empty, so review which files the pull request would remove from those folders.
 
 When the repository has security hooks (marked `alias: security`), the dry
-run shows them the title of each document without a file, as a confirmed
-run does. A document whose title they reject is listed under **Left out**
-with `security-hook` at a name made from its id (`<folder>/<document id>.md`),
-never under its title. With `security-step`, the stage step stages these
+run screens titles for new paths. It sends the document's title and its
+ancestors' titles one per line. A folder already in git needs no folder-name
+check. If the hooks reject a title for a new folder, the new files and folders
+below it are held too. Affected documents are listed under **Left out** with
+`security-hook` at names made from their IDs (`<folder>/<document id>.md`). With `security-step`, the stage step stages these
 titles and the apply step lists the plan; a title the hooks step did not
 answer is listed the same way, with `security-unchecked`. Like a confirmed
-run, a dry run with security hooks and new documents needs pre-commit on
+run, a dry run that screens new paths needs pre-commit on
 `PATH`; the workflow template installs it.
 
 Read the **Remove** table carefully. If a file there should stay, create its
@@ -120,11 +121,12 @@ What it writes to git:
 
 When the repository has security hooks (marked `alias: security`), they
 check each document's text with the files it embeds before anything is
-pushed. They check the title of each document without a file first: one
-they reject is left out under a name made from its id
-(`<folder>/<document id>.md`), never under its title. A link to another new document becomes a relative link to its
-file; when that document is left out, the link stays its Linear URL, and
-the documents that link to it are checked again with that text. Without
+pushed. They screen titles for new paths before checking document text,
+using the same title chain as the dry run. Documents whose paths are held
+appear under names made from their IDs (`<folder>/<document id>.md`).
+A link to another new document becomes a relative link to its file. When
+that document is left out, the link stays its Linear URL, and documents
+that link to it are checked again with that text. Without
 the hooks, Linear's content reaches git unchecked, and the run's summary
 says so.
 

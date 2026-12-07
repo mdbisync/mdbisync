@@ -71,6 +71,7 @@ function textFolder(zone: string, path: string, sibling: boolean): string | unde
 function namesTitle(folder: string, title: string, id: string, held: boolean): boolean {
   const name = posix.basename(folder);
   const atRoot = dirname(folder) === '';
+  if (atRoot && name.startsWith('-')) return false;
   const encoded = titleFolder(title, atRoot);
   if (name === encoded || name === suffixed(encoded, id)) return true;
   if (name.normalize('NFC') !== title.normalize('NFC')) return false;

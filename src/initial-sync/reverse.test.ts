@@ -1918,50 +1918,106 @@ describe('planning an initial sync from Linear', () => {
 });
 
 describe('the security gate of an initial sync from Linear', () => {
-  it('screens a matching root page by its leading-dash title in the dry run and before writing its README', async () => {
+  for (const { refusal, expected } of [
+    { refusal: 'the root title', expected: ['doc-agenda', 'doc-notes', 'doc-weekly'] },
+    { refusal: 'the child title', expected: ['doc-agenda', 'doc-weekly'] },
+    { refusal: 'the parent README path', expected: ['doc-agenda', 'doc-notes', 'doc-weekly'] },
+  ]) {
+    it(`keeps descendants out when a title check refuses ${refusal}`, async () => {
+      const fixture = await createFixture();
+      try {
+        await fixture.seed({
+          'README.md': '---\nlinear-team: ENG\n---\n\n# Engineering\n',
+        });
+        const config = resolveStateConfig({});
+        const git = await fixture.clone('gate');
+        const fetched = await fetchState(git, config);
+        const mapping = await loadMapping(git, fetched.tracked);
+        const world = fakeWorld();
+        const place = { teamId: 'team-eng' };
+        world.linear.documents = [
+          doc('doc-readme', 'README', place, '# Engineering\n'),
+          doc('doc-notes', '-notes', place, '# Notes\n\nMeeting notes.\n'),
+          { ...doc('doc-weekly', '0', place, '# Weekly\n\nTeam notes.\n'), parentDocumentId: 'doc-notes' },
+          { ...doc('doc-agenda', 'agenda', place, '# Agenda\n'), parentDocumentId: 'doc-weekly' },
+        ];
+        const linear = new LinearClient({ token: 'test', baseUrl: LINEAR_API, fetch: fakeFetch(world) });
+        const { targets } = await resolveTargets(linear, mapping.zones.values());
+        assert.ok(targets);
+        const context = { git, fetched, mapping, targets, linear, identity: NEUTRAL_IDENTITY, pushedKey: new PushedKey('client-secret', 'owner/repo') };
+        const security: SecurityGate = {
+          configured: true,
+          async check(files) {
+            const refused = refusal === 'the parent README path' ? files.has('%2Dnotes/README.md')
+              : [...files.values()].some((value) => contentBytes(value).toString().split('\n').includes(refusal === 'the root title' ? '-notes' : '0'));
+            return refused ? [{ hook: 'title-check', line: 1 }] : [];
+          },
+        };
+
+        const plan = await planLinearToGitFromRepository(context, security);
+        assert.deepEqual(plan.leftOut.filter(({ rules }) => rules.includes('security-hook')).map(({ documentId }) => documentId).sort(), expected);
+        const { result } = await confirmLinearToGit(context, {
+          config, github: { repository: 'owner/repo', token: 'gh-token', apiUrl: GITHUB_API, fetch: fakeFetch(world) },
+          security, stopAfterDocuments: undefined,
+        });
+        assert.equal(result.complete, true, result.code);
+        assert.deepEqual(result.leftOutAtRecord.filter(({ rule }) => rule === 'security-hook').map(({ path }) => path).sort(), expected.map((id) => `${id}.md`));
+        assert.deepEqual(result.created, refusal === 'the child title' ? ['%2Dnotes/README.md'] : []);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+  }
+
+  it('plans tracked heading-only folders without checking their titles in a dry run', async () => {
     const fixture = await createFixture();
     try {
       await fixture.seed({
+        '.pre-commit-config.yaml': PRE_COMMIT + `  - repo: local
+    hooks:
+      - id: title-check
+        alias: security
+        name: Title check
+        entry: 'true'
+        language: system
+`,
         'README.md': '---\nlinear-team: ENG\n---\n\n# Engineering\n',
-        '%2Dnotes/weekly/agenda.md': '# Agenda\n',
+        '%2Dnotes/agenda.md': '# Agenda\n',
       });
       const config = resolveStateConfig({});
-      const git = await fixture.clone('gate');
+      const clone = await fixture.clone('gate');
+      const git = new Git(clone.dir, { PATH: process.env.PATH });
       const fetched = await fetchState(git, config);
       const mapping = await loadMapping(git, fetched.tracked);
       const world = fakeWorld();
       const place = { teamId: 'team-eng' };
       world.linear.documents = [
         doc('doc-readme', 'README', place, '# Engineering\n'),
-        doc('doc-notes', '-notes', place, '# Notes\n\nMeeting notes.\n'),
-        { ...doc('doc-weekly', 'weekly', place, '# Weekly\n\nTeam notes.\n'), parentDocumentId: 'doc-notes' },
-        { ...doc('doc-agenda', 'agenda', place, '# Agenda\n'), parentDocumentId: 'doc-weekly' },
+        doc('doc-notes', '-notes', place, '# -notes\n'),
+        { ...doc('doc-agenda', 'agenda', place, '# Agenda\n'), parentDocumentId: 'doc-notes' },
       ];
       const linear = new LinearClient({ token: 'test', baseUrl: LINEAR_API, fetch: fakeFetch(world) });
       const { targets } = await resolveTargets(linear, mapping.zones.values());
       assert.ok(targets);
       const context = { git, fetched, mapping, targets, linear, identity: NEUTRAL_IDENTITY, pushedKey: new PushedKey('client-secret', 'owner/repo') };
+      let closed = false;
       const security: SecurityGate = {
         configured: true,
-        async check(files) {
-          const refused = [...files.values()].some((value) => /^-notes(?:\/|\n|$)/.test(contentBytes(value).toString()));
-          return refused ? [{ hook: 'title-check', line: 1 }] : [];
-        },
+        async check() { assert.fail('checked a folder already in Git'); },
+        async close() { closed = true; },
       };
-
       const plan = await planLinearToGitFromRepository(context, security);
       assert.deepEqual(plan.create, []);
-      assert.deepEqual(plan.pages, []);
-      assert.ok(plan.leftOut.some(({ path, rules }) => path === 'doc-notes.md' && rules.includes('security-hook')));
-      const { result } = await confirmLinearToGit(context, {
-        config, github: { repository: 'owner/repo', token: 'gh-token', apiUrl: GITHUB_API, fetch: fakeFetch(world) },
-        security, stopAfterDocuments: undefined,
-      });
-      assert.equal(result.complete, true, result.code);
-      assert.ok(result.leftOutAtRecord.some(({ path, rule }) => path === 'doc-notes.md' && rule === 'security-hook'));
-      assert.ok(result.leftOutAtRecord.some(({ path, rule }) => path === 'doc-weekly.md' && rule === 'security-hook'));
-      assert.ok(!result.created.includes('%2Dnotes/README.md'));
-      assert.ok(!result.created.includes('%2Dnotes/weekly/README.md'));
+      assert.deepEqual(plan.pages, [{ folder: '%2Dnotes', documentId: 'doc-notes' }]);
+      assert.equal(closed, true);
+      const path = process.env.PATH;
+      process.env.PATH = join(fixture.root, 'no-pre-commit');
+      try {
+        assert.deepEqual(await planLinearToGitFromRepository(context), plan);
+      } finally {
+        if (path === undefined) delete process.env.PATH;
+        else process.env.PATH = path;
+      }
     } finally {
       await fixture.cleanup();
     }
