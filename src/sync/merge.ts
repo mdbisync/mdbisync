@@ -61,6 +61,8 @@ export interface CreateChange {
    */
   restore?: {
     id: string;
+    /** The file's path before Linear removed it. */
+    from: string;
     /** The summary entry when Linear no longer has the document. */
     gone: StructuralSummary;
     /** Set when Linear no longer has it: the id the new document gets. */
@@ -215,7 +217,7 @@ export async function mergeLocally(git: Git, linear: Oid, tracked: Oid, ids: IdM
       const input = { base: { path: from, text: '' }, git: version, linear: null };
       const restored = await resolveStructural(input);
       const gone = (await resolveStructural({ ...input, linearGone: true })).summary as StructuralSummary;
-      changes.push({ kind: 'create', path: to, restore: { id: entry.id, gone } });
+      changes.push({ kind: 'create', path: to, restore: { id: entry.id, from, gone } });
       if (restored.summary !== null) resolved.decided.push({ path: to, summary: restored.summary });
       continue;
     }
@@ -596,7 +598,7 @@ export interface Resolved {
   /** A document's path on the `linear` tip → the comment it gets once written. */
   comments: Map<string, string>;
   /** A result path → the document Linear removed, to restore there. */
-  restores: Map<string, { id: string; gone: StructuralSummary }>;
+  restores: Map<string, NonNullable<CreateChange['restore']>>;
   marked: string[];
   decided: Decided[];
 }
@@ -718,7 +720,7 @@ async function resolveConflicts(git: Git, input: ConflictInput): Promise<Resolve
     let summary = result.summary;
     if (result.kind === 'linear-deleted-git-changed' && result.path !== null) {
       const id = basePath === null ? undefined : await knownId(basePath);
-      if (id !== undefined) out.restores.set(result.path, { id, gone: gone! });
+      if (id !== undefined && basePath !== null) out.restores.set(result.path, { id, from: basePath, gone: gone! });
       else summary = gone!;
     }
     if (result.path !== null && result.conflicts.length > 0) out.marked.push(result.path);

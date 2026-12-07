@@ -28,7 +28,7 @@ import { documentPath, isUntitled, keptPath } from './paths.ts';
 import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
 import { type DocumentPatch, type LinearClient, type LinearDocument, DocumentTooLongError, LinearCreateEditedError, LinearError, LinearStoppedError, describeLinearError, lengthRefusal } from '../linear/index.ts';
-import { type Place, childFolder, generatedHeading, isGeneratedHeading, nearestZone, placeOf } from '../mapping/index.ts';
+import { MAX_LEVELS, type Place, childFolder, generatedHeading, isGeneratedHeading, nearestZone, placeOf } from '../mapping/index.ts';
 import { PageTree } from './depth.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { projectKey } from '../setup/index.ts';
@@ -342,6 +342,15 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   /** Folders whose `folders.json` entry followed git's rename, by new folder, with the old one. */
   const followed = new Map<string, string>();
   followMovedFolders();
+  /** After capture of a restore, a restored page with only its heading may already be the folder's generated page. */
+  const restoringTexts = new Set(merge.changes.flatMap((change) => {
+    if (change.kind !== 'create' || change.restore === undefined) return [];
+    const folder = textFolders.get(change.path);
+    if (folder === undefined) return [];
+    const id = nextFolders.get(folder)?.id;
+    const page = id === change.restore.id ? inPlaces.get(id) : undefined;
+    return page !== undefined && !page.trashed && page.archivedAt === null ? [] : [change.path];
+  }));
   /**
    * Folder text files git removed while their folders still hold files: the page stays, with the generated heading,
    * and its id moves to `folders.json`, so its pages stay under it. It moves once the page holds the heading
@@ -408,6 +417,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     ...(options.unacceptedIds === undefined ? {} : { unaccepted: options.unacceptedIds }),
     reservedIds: new Set(reserved.values()),
     reserved,
+    restoringTexts,
     newId,
     limit: placementLimit,
   });
@@ -534,6 +544,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
 
   /** What Linear stores now for each path whose document this run wrote, with the body sent for it. */
   const stored = new Map<string, { content: string; sent: string; document: LinearDocument }>();
+  /** Folder texts restored in their original locations, awaiting placement after the next capture. */
+  const restoredBeforeMove = new Map<string, { path: string; sent: string; document: LinearDocument }>();
   for (const change of [...merge.changes, ...merge.unchanged]) if (change.kind === 'keep' && change.from !== change.to) {
     const plain = plainFiles.get(change.from);
     if (plain !== undefined) {
@@ -875,7 +887,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     ...result.failed.map((entry) => entry.path), ...result.leftOutAtWrite.map((entry) => entry.path),
   ]);
   result.conflicts = merge.marked.filter((path) => !undone.has(path));
-  result.decided = merge.decided.filter((entry) => !undone.has(entry.path));
+  result.decided = merge.decided.filter((entry) => !undone.has(entry.path) || (entry.summary.code === 'edit-wins-delete' && result.restored.includes(entry.path)));
 
   // Whatever stopped the run: a folder's entry names the folder its page has in Linear.
   holdUnplaced();
@@ -1428,8 +1440,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   }
 
   async function create(change: CreateChange): Promise<boolean> {
-    const pageId = change.restore === undefined ? intoParent.get(change.path) : undefined;
-    if (pageId !== undefined) return fillPage(change, pageId);
+    const pageId = intoParent.get(change.path);
+    if (pageId !== undefined && (change.restore === undefined || pageId === change.restore.id)) return fillPage(change, pageId);
     const file = merge.result.get(change.path) as SideFile;
     const parentId = parentIdOf(file.nesting.parent, documentIds);
     if (parentId === undefined) return skip(change.path, 'parent-waiting');
@@ -1512,20 +1524,37 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const before = seen ?? inPlaces.get(removed.id);
     if (before === undefined) return skip(change.path, 'missing-in-linear');
     if ((seen === undefined && !removed.trashed && removed.archivedAt === null) || !unchangedSince(removed, before)) return skip(change.path, 'edited-in-linear');
+    const parentId = parentIdOf(file.nesting.parent, documentIds);
+    if (parentId === undefined) return skip(change.path, 'parent-waiting');
     if (removed.trashed || removed.archivedAt !== null) {
       // Linear would refuse the body only after the restore: refuse it before anything changes there.
       const refusal = lengthRefusal({ content: body }, linear.facts);
       if (refusal !== undefined) throw new DocumentTooLongError('UpdateDocument', refusal);
       await linear.restoreDocument(removed.id);
+      result.changed = true;
       // Unarchiving changes status and may change the timestamp. The text and location should still be the same.
       const restored = await linear.getDocument(removed.id, { withContent: true });
       rereadAt = performance.now();
       if (restored === null || restored.trashed || restored.archivedAt !== null) return skip(change.path, 'missing-in-linear');
       if (restored.title !== removed.title || restored.projectId !== removed.projectId || restored.teamId !== removed.teamId
         || restored.parentId !== removed.parentId || restored.content !== removed.content) return skip(change.path, 'edited-in-linear');
+      const source = change.restore?.from;
+      const inTargetPlace = inPlace(restored, file.place);
+      const contentMatches = storedAs(restored.content ?? '', body);
+      if (source !== undefined && inPlaces.has(removed.id) && textFolders.has(change.path) && (inTargetPlace || contentMatches)
+        && (restored.parentId !== parentId || restored.title.normalize('NFC') !== file.nesting.title.normalize('NFC') || !inTargetPlace)) {
+        // The next capture sees the restored pages in their original tree. Placement can then move the whole tree
+        // by id, including any generated folder pages that need to be moved out of the way of the depth limit.
+        let document = restored;
+        if (!contentMatches) {
+          await checkpoint('after-reread-before-write');
+          document = await timed(() => linear.updateDocument(restored.id, { content: body }), rereadAt);
+        }
+        restoredBeforeMove.set(source, { path: change.path, sent: body, document });
+        result.restored.push(change.path);
+        return skip(change.path, 'parent-waiting');
+      }
     }
-    const parentId = parentIdOf(file.nesting.parent, documentIds);
-    if (parentId === undefined) return skip(change.path, 'parent-waiting');
     // Setting only the project or team would take a page out from under its parent: the parent decides the place.
     const where = parentId === null ? { ...placePatch(file.place), parentDocumentId: null } : { parentDocumentId: parentId };
     await checkpoint('after-reread-before-write');
@@ -2133,6 +2162,46 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const oid = linearFiles.get(path);
       changes.set(path, oid === undefined ? null : (tipBlobs.get(oid) as Buffer));
     }
+    // Keep the text, front matter and id at the source until the folder moves. Capture then recognizes the restored
+    // page as the same file, including when a sibling file supplies the folder's text.
+    // A replacement already written at the source owns that record. Keep the restore's destination reservation so
+    // the next run can still recognize the original page.
+    const canRecordAtSource = (path: string, id: string) => (nextIds.get(path)?.id ?? id) === id;
+    const restoresAtSource = [...restoredBeforeMove].filter(([source, { document }]) => canRecordAtSource(source, document.id));
+    const restoredChildren = new Map<string, string>();
+    for (const [source, { path, sent, document }] of restoresAtSource) {
+      const file = merge.result.get(path) as SideFile;
+      const body = restoreWrittenBody(transforms, path, document.content ?? '', sent, context.mapping.files);
+      changes.set(source, body === undefined ? textOf(file) : joinFile(splitFile(textOf(file)).head, body));
+      nextIds.set(source, { id: document.id });
+      nextReserved.delete(path);
+      const sourceFolder = source.endsWith('/README.md') ? posix.dirname(source) : source.slice(0, -'.md'.length);
+      for (const change of notDone) {
+        if (change.kind !== 'create' || change.restore === undefined || !change.restore.from.startsWith(`${sourceFolder}/`)) continue;
+        if (!canRecordAtSource(change.restore.from, change.restore.id)) continue;
+        const page = inPlaces.get(change.restore.id);
+        // An independently trashed child stays in the trash. The next capture reads every other child as the same
+        // file it was before Linear archived the subtree, with its Git front matter and path intact.
+        if (page === undefined || page.trashed || page.archivedAt === null) continue;
+        let parent = page.parentId;
+        for (let level = 1; parent !== null && parent !== document.id && level < MAX_LEVELS; level += 1) {
+          parent = inPlaces.get(parent)?.parentId ?? null;
+        }
+        if (parent !== document.id) continue;
+        restoredChildren.set(change.restore.from, change.restore.id);
+        nextReserved.delete(change.path);
+      }
+    }
+    if (restoredChildren.size > 0) {
+      const base = await filesOf(git, merge.base);
+      const bodies = await readBlobs(git, [...restoredChildren.keys()].flatMap((path) => base.has(path) ? [base.get(path) as Oid] : []));
+      for (const [path, id] of restoredChildren) {
+        const oid = base.get(path);
+        if (oid === undefined) continue;
+        changes.set(path, bodies.get(oid) as Buffer);
+        nextIds.set(path, { id });
+      }
+    }
 
     // A held document is written only when no plain link of it names a regular repository file now: each one it keeps
     // names a path that is absent or not a regular file, and keeps its provenance unknown, so the file stays plain
@@ -2168,14 +2237,18 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       }
     }
     for (const path of nextIds.keys()) nextReserved.delete(path);
-    // Keep the digest for each written document the record holds as Linear returned it. Only a full record adds
-    // update-time trailers that let capture skip reading those documents. A partial record can retain dependencies
-    // from the tip, such as an image's old bytes, so capture still reads them.
+    // Keep the digest for each written document the record holds as Linear returned it. A partial record can retain
+    // dependencies from the tip, such as an image's old bytes, so capture still reads those writes. A text restored
+    // in place already has its file and identity recorded at the source, with the time of the restored document.
     const asWritten = new Map<string, string>();
     // A write that Linear accepted provides evidence for the file that was sent even if its returned
     // text exceeds the parser limits. Its exact returned body is still authenticated for that file.
     const remarkedPaths = [...nextIds].filter(([, entry]) => remarked.has(entry.id)).map(([path]) => path);
-    const blobs = await observedBlobs(git, commit, [...stored.keys(), ...(merged ? leftOutOver : []), ...remarkedPaths]);
+    const blobs = await observedBlobs(git, commit, [...stored.keys(), ...restoresAtSource.map(([source]) => source), ...(merged ? leftOutOver : []), ...remarkedPaths]);
+    for (const [source, { document }] of restoresAtSource) {
+      nextIds.set(source, { id: document.id, ...observedFields(context.pushedKey, source, blobs.get(source), document) });
+      asWritten.set(document.id, document.updatedAt);
+    }
     // A README update left out over git's left-out text: the record holds git's text, and the observation of Linear's
     // stays the one capture made, now for that file, so the next capture finds no Linear change.
     if (merged) for (const path of leftOutOver) {

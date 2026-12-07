@@ -352,7 +352,7 @@ describe('sync: the tracked branch to Linear', () => {
     const folders = await folderPages();
     const map = await ids();
     const zoneOf = (path: string) => zones.find((zone) => path.startsWith(`${zone}/`)) as string;
-    const pageIdOf = (folder: string) => folders[folder]?.id ?? map[`${folder}/README.md`]?.id;
+    const pageIdOf = (folder: string) => folders[folder]?.id ?? map[`${folder}/README.md`]?.id ?? map[`${folder}.md`]?.id;
     const parentOf = (folder: string) => (zones.includes(folder) ? null : pageIdOf(folder));
     const at = (id: string | undefined) => world.linear.documents.find((d) => d.id === id);
     const check = (what: string, document: FakeDocument | undefined, parent: string | null | undefined, zone: string) => {
@@ -955,60 +955,102 @@ describe('sync: the tracked branch to Linear', () => {
     await assertIdempotent();
   });
 
-  it('a five-level folder trashed in Linear while git moves it a level deeper comes back with its pages, which fit', async () => {
+  /** Trashing a parent archives all its pages; restoring it brings those pages back. */
+  function trashFolder(page: FakeDocument) {
+    const trashedAt = new Date(Date.now() + 60_000).toISOString();
+    const below = new Set([page.id]);
+    for (const id of below) {
+      for (const document of world.linear.documents) {
+        if (document.parentDocumentId === id && document.trashed !== true && document.archivedAt === undefined) below.add(document.id);
+      }
+    }
+    Object.assign(page, { trashed: true, archivedAt: trashedAt, updatedAt: trashedAt });
+    for (const document of world.linear.documents) {
+      if (document.id !== page.id && below.has(document.id)) Object.assign(document, { archivedAt: trashedAt, archivedWith: page.id });
+    }
+  }
+
+  for (const [folders, textKind] of [['b', 'README'], ['b/c/d', 'README'], ['b/c/d', 'heading'], ['b/c/d', 'sibling']] as const) {
+    it(`keeps one folder page after git moves a trashed folder with ${folders} and ${textKind} text`, async () => {
+      const from = 'eng/notes/a';
+      const to = 'eng/notes/x/a';
+      const path = `${from}/${folders}/page.md`;
+      const suffix = textKind === 'sibling' ? '.md' : '/README.md';
+      const source = from + suffix;
+      const destination = to + suffix;
+      const original = textKind === 'heading' ? '# a\n' : `---\nowner: example\n---\n\n# A\n\nThe folder's text. ${CANARY}\n\nCheck the inventory before sending the weekly order.\n\nAsk the site team about any items that have arrived since Monday.\n`;
+      const leafText = `# Page\n\nA note in the folder. ${CANARY}\n`;
+      await commit({ [source]: original, [path]: leafText });
+      assert.equal((await sync()).result.exitCode, 0);
+      const a = await documentOf(source);
+      const page = await documentOf(path);
+      const before = await folderPages();
+      const beforeIds = await ids();
+
+      trashFolder(a);
+      const moves: Array<[string, string]> = [[from, to]];
+      if (textKind === 'sibling') moves.push([source, destination]);
+      const edited = textKind === 'sibling' ? original + '\nAn additional paragraph written in git.\n' : original;
+      await commit(edited === original ? {} : { [destination]: edited }, moves);
+
+      const restored = await sync();
+      assert.equal(restored.result.exitCode, 0, restored.result.stderr);
+      assert.deepEqual(restored.report.sync?.failed ?? [], []);
+      assert.ok(restored.writes.includes('RestoreDocument'));
+      assert.deepEqual(restored.report.sync?.restored, [destination]);
+      assert.ok(restored.report.sync?.decided.some(({ path, summary }) => path === destination && summary.code === 'edit-wins-delete'));
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual(next.report.sync?.failed ?? [], []);
+      assert.deepEqual(next.report.sync?.conflicts ?? [], []);
+
+      const x = await pageOf('eng/notes/x');
+      assert.deepEqual(live().filter((document) => document.parentDocumentId === x.id && document.title === 'a').map((document) => document.id), [a.id], JSON.stringify([restored.report.sync, next.report.sync]));
+      assert.equal(next.report.sync?.complete, true);
+      const state = await ids();
+      assert.equal(state[`${to}/${folders}/page.md`]?.id, page.id);
+      assert.deepEqual(
+        Object.fromEntries(Object.entries(state).map(([path, { id }]) => [path, id])),
+        Object.fromEntries(Object.entries(beforeIds).map(([path, { id }]) => [path === source ? destination : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path, id])),
+      );
+      const expected = Object.fromEntries(Object.entries(before).flatMap(([folder, entry]) => {
+        if (!folder.startsWith(`${from}/`)) return [[folder, entry]];
+        const moved = to + folder.slice(from.length);
+        return moved === `${to}/b/c/d` ? [] : [[moved, entry]];
+      }));
+      assert.deepEqual(await folderPages(), { ...expected, 'eng/notes/x': { id: x.id } });
+      const leaf = await documentOf(`${to}/${folders}/page.md`);
+      const leafParent = await pageOf(folders === 'b' ? `${to}/b` : `${to}/b/c`);
+      assert.equal(leaf.parentDocumentId, leafParent.id);
+      assert.equal(leaf.archivedAt, undefined);
+      await assertTree();
+      await assertConverged();
+      world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+      assert.equal((await sync()).result.exitCode, 0);
+      assert.equal((await sync()).result.exitCode, 0);
+      assert.ok(world.github.pullRequests.every((pr) => pr.merged));
+      assert.equal(await show(`refs/heads/main:${destination}`), edited);
+      await assertIdempotent();
+    });
+  }
+
+  it('a page renamed in Linear after capture of a restored folder keeps its new title', async () => {
     const path = 'eng/notes/a/b/c/d/page.md';
     await commit({ 'eng/notes/a/README.md': `# a\n\nThe folder's text. ${CANARY}\n`, [path]: `# Page\n\nFour folders down. ${CANARY}\n` });
     assert.equal((await sync()).result.exitCode, 0);
     const a = await documentOf('eng/notes/a/README.md');
     const page = await documentOf(path);
-    // Trashed in Linear: its pages are archived with it, and restoring it brings them back.
-    const trashedAt = new Date(Date.now() + 60_000).toISOString();
-    const below = new Set([a.id]);
-    for (const at of below) for (const document of world.linear.documents) if (document.parentDocumentId === at) below.add(document.id);
-    for (const document of world.linear.documents) {
-      if (document.id === a.id) Object.assign(document, { trashed: true, archivedAt: trashedAt, updatedAt: trashedAt });
-      else if (below.has(document.id)) Object.assign(document, { archivedAt: trashedAt, archivedWith: a.id });
-    }
-    // Meanwhile git moves the folder under a new one.
+    trashFolder(a);
     await commit({}, [['eng/notes/a', 'eng/notes/x/a']]);
-
-    // It comes back with its pages, under `x`: the deepest goes to the top level first, and back where git has it.
-    const restored = await sync();
-    assert.equal(restored.result.exitCode, 0, restored.result.stderr);
-    assert.deepEqual([restored.report.sync?.failed ?? [], restored.report.sync?.restored], [[], ['eng/notes/x/a/README.md']]);
-    const folder = world.linear.documents.find((document) => document.id === a.id)!;
-    assert.deepEqual([folder.trashed ?? false, folder.parentDocumentId], [false, (await pageOf('eng/notes/x')).id]);
-    assert.equal(world.linear.documents.find((document) => document.id === page.id)?.archivedAt, undefined);
-    // The deepest page came back with its parent, so its own restore waits: the next run takes it in.
-    const next = await sync();
-    assert.equal(next.result.exitCode, 0, next.result.stderr);
-    assert.deepEqual(next.report.sync?.failed ?? [], []);
-  });
-
-  it('a page renamed in Linear while the run takes it out of the way of a restore keeps its new title', async () => {
-    const path = 'eng/notes/a/b/c/d/page.md';
-    await commit({ 'eng/notes/a/README.md': `# a\n\nThe folder's text. ${CANARY}\n`, [path]: `# Page\n\nFour folders down. ${CANARY}\n` });
-    assert.equal((await sync()).result.exitCode, 0);
-    const a = await documentOf('eng/notes/a/README.md');
-    const page = await documentOf(path);
-    const trashedAt = new Date(Date.now() + 60_000).toISOString();
-    const below = new Set([a.id]);
-    for (const at of below) for (const document of world.linear.documents) if (document.parentDocumentId === at) below.add(document.id);
-    for (const document of world.linear.documents) {
-      if (document.id === a.id) Object.assign(document, { trashed: true, archivedAt: trashedAt, updatedAt: trashedAt });
-      else if (below.has(document.id)) Object.assign(document, { archivedAt: trashedAt, archivedWith: a.id });
-    }
-    await commit({}, [['eng/notes/a', 'eng/notes/x/a']]);
-    // Someone renames the deepest page once it is back, before the run moves it out of the way.
-    world.linear.beforeQuery = (operation) => {
-      if (operation !== 'ListDocuments' || world.linear.documents.find((document) => document.id === a.id)?.trashed === true) return;
-      delete world.linear.beforeQuery;
-      Object.assign(page, { title: 'Renamed' });
-      touch(page);
-    };
     const restored = await sync();
     assert.equal(restored.result.exitCode, 0, restored.result.stderr);
     assert.deepEqual(restored.report.sync?.failed ?? [], []);
+    afterCapture(() => {
+      page.title = 'Renamed';
+      touch(page);
+    });
+    const moved = await sync();
+    assert.deepEqual(moved.report.sync?.failed ?? [], []);
     assert.equal(page.title, 'Renamed');
   });
 
@@ -3684,8 +3726,8 @@ describe('sync: the tracked branch to Linear', () => {
    * Folder pages through random lives: a seeded sequence of git changes to folders across two projects and a team
    * (add, rename, move under another folder, to the top of a zone or to another zone, remove; a README added, edited,
    * removed, left out or linking a file over the upload limit), each synced in one of several ways (plainly, cut by
-   * the placement limit, with one write refused, with a folder page changed in Linear before the run or between its
-   * capture and its writes). After each change the runs settle, and the page tree, `folders.json` and `ids.json`
+   * the placement limit, with one write refused, or with a Linear edit or trash alongside the git change).
+   * After each change the runs settle, and the page tree, `folders.json` and `ids.json`
    * agree and one more run writes nothing. CI runs fixed seeds; `MDBISYNC_FOLDER_SEEDS=first-last` runs others.
    */
   describe('random folder lives', () => {
@@ -3839,7 +3881,16 @@ describe('sync: the tracked branch to Linear', () => {
             let op: Op | undefined;
             for (let tries = 0; op === undefined && tries < 20; tries += 1) op = random.pick(ops)();
             if (op === undefined) continue;
-            const mode = random.pick(['plain', 'plain', 'limit', 'refuse', 'linear-before', 'linear-between'] as const);
+            let mode = random.pick(['plain', 'plain', 'limit', 'refuse', 'linear-before', 'linear-between', 'trash'] as const);
+            // Some moves of folders with a text and a subfolder race a trash of the text page in Linear.
+            const [move] = op.moves;
+            if (mode === 'trash') {
+              const from = move?.[0];
+              const id = from === undefined || !folders.some((folder) => folder.startsWith(`${from}/`)) ? undefined : (await ids())[readme(from)]?.id;
+              const page = live().find((document) => document.id === id);
+              if (page === undefined) mode = 'plain';
+              else trashFolder(page);
+            }
             log.push(`step ${step}: ${op.name} (${mode})`);
             await commit(op.changes, op.moves);
             // Folders this step's git change touches: a text written in one of their pages meanwhile is an edit on both
