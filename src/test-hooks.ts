@@ -30,7 +30,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
  * - after-local-merge-before-record: the tracked branch is merged locally, from the commit fetched at the start.
  * - before-write: before sync starts applying document changes. A later update or trash re-reads its document.
  * - after-reread-before-write: between a document's final re-read and its update or trash, the window Linear has no lock for.
- * - document-created-before-ids-push: a new document exists in Linear; its id is not recorded yet.
+ * - document-created-before-ids-push: a new document exists in Linear; its id is not recorded yet (an initial sync
+ *   records the id of one that waits at the top level for its folder's page before it creates it).
  * - after-write-before-record: the writes are done; the record commit and its push are next.
  */
 export const CHECKPOINTS = [

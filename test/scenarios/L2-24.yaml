@@ -63,9 +63,9 @@
     },
     "assertions": [
       {
-        "subject": "tracked.movedPath",
+        "subject": "tracked.renamedPath",
         "operator": "equal",
-        "expected": "project/other-folder%2Fnotes.md"
+        "expected": "./other-folder%2Fnotes.md"
       }
     ]
   }
