@@ -378,7 +378,7 @@ export function leaveOutAtWrite(plan: InitialSyncPlan, entries: ReadonlyArray<{ 
  * A listed document's title path: its parents' titles and its own, joined by `/`. A parent that is not a live listed
  * document of the place ends the path there, as at the top level.
  */
-function listedTitlePaths(documents: readonly LinearDocument[]): (document: LinearDocument) => string {
+export function listedTitlePaths(documents: readonly LinearDocument[]): (document: LinearDocument) => string {
   const byId = new Map(documents.filter((document) => !document.trashed && document.archivedAt === null).map((document) => [document.id, document]));
   return (document) => {
     const titles = [document.title];

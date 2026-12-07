@@ -352,6 +352,33 @@ describe('initial sync from Linear to the tracked branch', () => {
     });
   }
 
+  it('imports new pages with pages where the sync keeps them: after the merge, the sync moves nothing and writes nothing', async () => {
+    const world = fakeWorld();
+    const parent = doc('doc-q', 'Q1/Q2', { teamId: 'team-eng' }, `# Q1/Q2\n\nThe quarter. ${CANARY}`);
+    const page = { ...doc('doc-q-setup', 'Setup', { teamId: 'team-eng' }, `# Setup\n\n${CANARY}`), parentDocumentId: 'doc-q' };
+    const readme = { ...doc('doc-q-readme', 'README', { teamId: 'team-eng' }, `# README\n\n${CANARY}`), parentDocumentId: 'doc-q' };
+    const heading = doc('doc-h', 'plans', { teamId: 'team-eng' }, '# plans\n');
+    const under = { ...doc('doc-h-next', 'next', { teamId: 'team-eng' }, `# Next\n\n${CANARY}`), parentDocumentId: 'doc-h' };
+    world.linear.documents = [...linearDocuments(), parent, page, readme, heading, under];
+    const { result } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const ids = await readIds();
+    const readmePath = Object.entries(ids).find(([, id]) => id === 'doc-q-readme')?.[0];
+    assert.deepEqual([ids['eng/Q1%2FQ2/README.md'], ids['eng/Q1%2FQ2/Setup.md'], ids['eng/plans/next.md']], ['doc-q', 'doc-q-setup', 'doc-h-next']);
+    assert.match(readmePath ?? '', /^eng\/Q1%2FQ2\/README~[0-9a-f]{12}\.md$/);
+    const folders = JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>;
+    assert.equal(folders['eng/plans']?.id, 'doc-h');
+    await merge(world);
+
+    const mutationsBefore = linearMutations(world).length;
+    const after = await run(world, {}, 'sync');
+    assert.equal(after.result.exitCode, 0, after.result.stderr);
+    assert.equal(after.report.writtenCount, 0);
+    assert.equal(linearMutations(world).length, mutationsBefore, 'the sync wrote to Linear after the merge');
+    assert.equal(await fixture.remote.text(['diff', '--name-status', 'refs/heads/main', 'refs/mdbisync/linear']), '');
+    assert.deepEqual(await readIds(), ids);
+  });
+
   it('L1R-02: the sync refuses to run, writing nothing, until a person merges the pull request', async () => {
     const world = fakeWorld();
     world.linear.documents = linearDocuments();
@@ -1468,7 +1495,7 @@ describe('planning an initial sync from Linear', () => {
     const child = { ...listed('setup', 'Setup', '2026-01-03T00:00:00Z'), parentId: 'guides' };
     const plan = planLinearToGit(input([leaf, parent, child]));
     const paths = new Map(plan.create.map((entry) => [entry.documentId, entry.path]));
-    assert.equal(paths.get('guides'), 'notes/guides.md');
+    assert.equal(paths.get('guides'), 'notes/guides/README.md');
     assert.equal(paths.get('setup'), 'notes/guides/Setup.md');
     assert.equal(paths.get('leaf'), `notes/guides~${suffix('leaf')}.md`);
   });
@@ -1481,9 +1508,9 @@ describe('planning an initial sync from Linear', () => {
     const plan = planLinearToGit(input([first, second, setup, other]));
     const paths = new Map(plan.create.map((entry) => [entry.documentId, entry.path]));
     const folder = `notes/guides~${suffix('second')}`;
-    assert.equal(paths.get('first'), 'notes/guides.md');
+    assert.equal(paths.get('first'), 'notes/guides/README.md');
     assert.equal(paths.get('setup'), 'notes/guides/Setup.md');
-    assert.equal(paths.get('second'), `${folder}.md`);
+    assert.equal(paths.get('second'), `${folder}/README.md`);
     assert.equal(paths.get('other'), `${folder}/Other.md`);
   });
 
@@ -1493,15 +1520,36 @@ describe('planning an initial sync from Linear', () => {
     const setup = { ...listed('setup', 'Setup', '2026-01-03T00:00:00Z'), parentId: 'guides' };
     const plan = planLinearToGit(input([parent, readme, setup]));
     const paths = new Map(plan.create.map((entry) => [entry.documentId, entry.path]));
-    assert.equal(paths.get('guides'), 'notes/guides.md');
+    assert.equal(paths.get('guides'), 'notes/guides/README.md');
     assert.equal(paths.get('setup'), 'notes/guides/Setup.md');
     assert.equal(paths.get('readme'), `notes/guides/README~${suffix('readme')}.md`);
+  });
+
+  it('names the pages of a parent that takes a file git holds inside that parent\'s folder, keeping its README name', () => {
+    const parent = listed('guides', 'guides', '2026-01-01T00:00:00Z');
+    const readme = { ...listed('readme', 'README', '2026-01-02T00:00:00Z'), parentId: 'guides' };
+    const setup = { ...listed('setup', 'Setup', '2026-01-03T00:00:00Z'), parentId: 'guides' };
+    const plan = planLinearToGit(input([parent, readme, setup], { 'notes/guides.md': '# guides\n\nOur guides.\n' }));
+    assert.deepEqual(plan.overwrite.map((entry) => [entry.documentId, entry.path]), [['guides', 'notes/guides.md']]);
+    const paths = new Map(plan.create.map((entry) => [entry.documentId, entry.path]));
+    assert.equal(paths.get('setup'), 'notes/guides/Setup.md');
+    assert.equal(paths.get('readme'), `notes/guides/README~${suffix('readme')}.md`);
+  });
+
+  it('names a page\'s folder as capture does: a slash and `assets` in its title are encoded into one folder name', () => {
+    const slash = listed('q', 'Q1/Q2', '2026-01-01T00:00:00Z');
+    const assets = listed('a', 'assets', '2026-01-02T00:00:00Z');
+    const pages = [{ ...listed('p', 'p', '2026-01-03T00:00:00Z'), parentId: 'q' }, { ...listed('r', 'r', '2026-01-04T00:00:00Z'), parentId: 'a' }];
+    const plan = planLinearToGit(input([slash, assets, ...pages]));
+    assert.deepEqual(plan.create.map((entry) => [entry.documentId, entry.path]).sort(), [
+      ['a', 'notes/%61ssets/README.md'], ['p', 'notes/Q1%2FQ2/p.md'], ['q', 'notes/Q1%2FQ2/README.md'], ['r', 'notes/%61ssets/r.md'],
+    ]);
   });
 
   it('imports a page with pages under it, as well as its pages', () => {
     const child = { ...listed('setup', 'Setup', '2026-01-02T00:00:00Z'), parentId: 'guides' };
     const plan = planLinearToGit(input([listed('guides', 'guides', '2026-01-01T00:00:00Z'), child]));
-    assert.deepEqual(plan.create.map((entry) => [entry.documentId, entry.path]).sort(), [['guides', 'notes/guides.md'], ['setup', 'notes/guides/Setup.md']]);
+    assert.deepEqual(plan.create.map((entry) => [entry.documentId, entry.path]).sort(), [['guides', 'notes/guides/README.md'], ['setup', 'notes/guides/Setup.md']]);
   });
 
   it('gives a title shared by two documents to the older one, and the newer a name with its id suffix', () => {
@@ -1559,6 +1607,15 @@ describe('planning an initial sync from Linear', () => {
       assert.deepEqual(plan.overwrite.map((entry) => [entry.documentId, entry.path]), [['literal', 'notes/Q3%253A goals.md']]);
       assert.deepEqual(changedOut(plan), [['colon', 'notes/Q3%3A goals.md']]);
       assert.deepEqual([plan.create, plan.remove], [[], []]);
+    });
+
+    it('holds back the new pages under a page that changed, also one below the top level: their folder is not settled', () => {
+      const top = listed('docs', 'docs', '2026-01-01T00:00:00Z');
+      const page = { ...listed('guides', 'guides', '2026-01-02T00:00:00Z'), parentId: 'docs' };
+      const child = { ...listed('setup', 'Setup', '2026-01-03T00:00:00Z'), parentId: 'guides' };
+      const plan = planLinearToGit({ ...input([top, page, child]), changed: gone('guides') });
+      assert.deepEqual(plan.create.map((entry) => [entry.documentId, entry.path]), [['docs', 'notes/docs/README.md']]);
+      assert.deepEqual(changedOut(plan).map(([id]) => id), ['guides', 'setup']);
     });
 
     it('is reported without a file under a name made from its id, since no hook has seen its title', () => {
