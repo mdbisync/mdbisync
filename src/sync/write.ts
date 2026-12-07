@@ -1283,10 +1283,12 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
 
   /**
    * Whether a page still has pages under it in Linear, as the listing showed them and this run moved or trashed them:
-   * trashing it would take them along.
+   * trashing it would take them along. A page parked at the top level still holds its recorded parent, as in
+   * `removeGoneFolders`: the next run puts it back there.
    */
   function pagesRemain(id: string): boolean {
     if (pagesArrivedUnder.has(id)) return true;
+    if ([...nextParked.values()].includes(id) && [...parkedNow().values()].includes(id)) return true;
     const parentOf = (document: LinearDocument) => givenParent(document.id, document.parentId);
     return [...inPlaces.values()].some((document) => !document.trashed && document.archivedAt === null && !trashedIds.has(document.id) && parentOf(document) === id)
       || [...parentsGiven].some(([child, parent]) => parent === id && !trashedIds.has(child));

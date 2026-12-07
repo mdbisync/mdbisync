@@ -97,9 +97,25 @@ export function fittedDescription(prefix: string, paths: readonly string[], repa
   // Room for the notes' heading and their count, so the file list never takes all of it.
   const reserved = repairs.length === 0 ? 0 : REPAIRS_HEADING.length + `- and ${repairs.length} more\n`.length;
   const listed = `${pullRequestPathLines(paths, BODY_LIMIT - prefix.length - 1 - reserved - tail.length).join('\n')}\n`;
-  if (repairs.length === 0) return `${prefix}${listed}${tail}`;
+  if (repairs.length === 0) return withinLimit(`${prefix}${listed}${tail}`);
   const noted = fittedLines(repairs, repairs.length, BODY_LIMIT - prefix.length - listed.length - REPAIRS_HEADING.length - 1 - tail.length);
-  return `${prefix}${listed}${REPAIRS_HEADING}${noted.join('\n')}\n${tail}`;
+  return withinLimit(`${prefix}${listed}${REPAIRS_HEADING}${noted.join('\n')}\n${tail}`);
+}
+
+/**
+ * A description longer than GitHub takes even with its lists cut to their counts: the hidden notes the sync reads back
+ * (the checks a head must pass) do not fit. They guard the merge, so they are never cut; a person shortens or reduces
+ * the check names.
+ */
+export class DescriptionTooLong extends Error {
+  /** The description's length with its lists cut to their counts. */
+  readonly length: number;
+  constructor(length: number) { super(); this.length = length; }
+}
+
+function withinLimit(body: string): string {
+  if (body.length > BODY_LIMIT) throw new DescriptionTooLong(body.length);
+  return body;
 }
 
 /**
@@ -162,7 +178,7 @@ export async function unverifiedPaths(git: Git, before: Oid | string, after: Oid
 export function withUnverifiedNote(body: string, paths: readonly string[]): string {
   const note = `\n\n${unverifiedNote(paths)}\n`;
   const kept = body.split('\n').filter(line => !line.startsWith('The sync does not merge this pull request:')).join('\n').trimEnd();
-  return `${shortened(kept, BODY_LIMIT - note.length)}${note}`;
+  return withinLimit(`${shortened(kept, BODY_LIMIT - note.length)}${note}`);
 }
 
 /**

@@ -76,7 +76,7 @@ import { dropUnverifiedReleases } from './release-provenance.ts';
 import { cleanMergeAfterHookFixes, knownIdLookup, mergeBaseOf, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import { onlyHookFixes } from './fix-hooks.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
-import { checkPushScope, codePath, UnverifiedHead, fittedDescription, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
+import { checkPushScope, codePath, DescriptionTooLong, UnverifiedHead, fittedDescription, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { message } from '../messages.ts';
 import { recordsUnmergedMove } from './tracked-places.ts';
 import { type PullRequestCode } from '../codes.ts';
@@ -165,6 +165,7 @@ export interface PullRequestResult {
    * - `suspended-asset-discovery`: the sync could not safely collect a suspended batch's assets and leaves the batch in place.
    * - `suspended-bases-unknown`: the suspended branch's head is not one the sync recorded its bases for; a setup error, a person rebuilds the lane.
    * - `suspended-episode-unverified`: a suspended document's state is not one the sync signed while the suspended branch exists; a setup error, a person rebuilds the lane.
+   * - `description-too-long`: the hidden notes of a pull request's description, which name the checks its head must pass, do not fit in GitHub's limit even with the file lists cut to their counts. The sync never cuts them; a setup error, a person shortens or reduces the check names.
    * - `merge-misplaced`: GitHub merged the pull request somewhere other than on the tracked branch commit the sync checked (`misplaced`): its base or the tracked branch changed between the sync's last read and the merge. A setup error: a person checks the branch that took the merge.
    */
   code?: PullRequestCode;
@@ -201,6 +202,7 @@ export interface PullRequestFailure {
 }
 
 const EPISODE_UNVERIFIED_ADVICE = "The sync did not sign the suspended state of these documents: it was written by a version before the sync signed it, by someone else, or under another `linear-client-secret`. They stay suspended, with every path that state lists, and nothing else of it is used. Delete the suspended branch; the next run builds it again from the tracked branch and Linear, and signs it.";
+const DESCRIPTION_TOO_LONG_ADVICE = "GitHub takes 65,536 characters, and the sync keeps the name and publisher of each check in a hidden note there, as the merge depends on them. Use fewer or shorter check names (a matrix job's name holds each of its values); a later run updates the pull request.";
 const BASES_UNKNOWN_ADVICE = "The suspended branch's head is not one the sync recorded its merge bases for: someone reset or replaced the branch, the state was written by a version before the sync signed its pushes, or `linear-client-secret` changed. Its documents stay suspended. Delete the suspended branch; the next run builds it again from the tracked branch and Linear.";
 
 export function pullRequestFailure(result: PullRequestResult | undefined): PullRequestFailure | null {
@@ -217,6 +219,7 @@ export function pullRequestFailure(result: PullRequestResult | undefined): PullR
   if (unverified !== undefined) return {kind:'setup', code:'head-unverified', message:message('pull-request.head-unverified', {code:'head-unverified', files:unverifiedList(unverified)})};
   if (result?.code === 'suspended-episode-unverified' || result?.suspended?.code === 'suspended-episode-unverified') return { kind: 'setup', code: 'suspended-episode-unverified', message: message('pull-request.suspended-episode-unverified', { code: 'suspended-episode-unverified', documents: unverifiedList(result.suspended?.episodes ?? []) }) };
   if (result?.code === 'suspended-bases-unknown' || result?.suspended?.code === 'suspended-bases-unknown') return { kind: 'setup', code: 'suspended-bases-unknown', message: message('pull-request.suspended-bases-unknown', { code: 'suspended-bases-unknown' }) };
+  if (result?.code === 'description-too-long' || result?.suspended?.code === 'description-too-long') return { kind: 'setup', code: 'description-too-long', message: message('pull-request.description-too-long', { code: 'description-too-long' }) };
   if (result?.code === 'push-rejected') return { kind: 'setup', code: result.code, message: message('pull-request.push-rejected', { code: result.code, reason: result.reason ?? '' }) };
   if (result?.code === 'github-failed' && !transientGitHubFailure(result)) {
     return { kind: 'setup', code: result.code, message: message('pull-request.github-refused', { code: result.code, status: String(result.status) }) };
@@ -266,6 +269,7 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
     else if (error instanceof LaneEpisodesUnverified) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: 'suspended-episode-unverified', episodes: error.paths };
     else if (error instanceof LaneBasesUnknown) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: 'suspended-bases-unknown' };
     else if (error instanceof LaneConflict) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], conflicts: error.paths };
+    else if (error instanceof DescriptionTooLong) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: 'description-too-long' };
     else if (code === undefined && !(error instanceof UnverifiedHead)) throw error;
     else if (code !== undefined) return { needed: false, pullRequest: null, branchMoved: false, checks: null, merged: null, paths: [], marked: [], decided: [], code };
   }
@@ -568,6 +572,7 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
     if (error instanceof LaneBasesUnknown) return { ...result, code: 'suspended-bases-unknown' };
     if (error instanceof LaneEpisodesUnverified) return { ...result, code: 'suspended-episode-unverified', suspended: { ...(result.suspended ?? { paths: [], checks: [] }), code: 'suspended-episode-unverified', episodes: error.paths } };
     if (error instanceof LaneConflict) return { ...result, code: 'conflict' };
+    if (error instanceof DescriptionTooLong) return { ...result, code: 'description-too-long' };
     if (error instanceof PullRequestError) return { ...result, code: 'github-failed', ...(error.status === undefined ? {} : { status: error.status }), ...(error.rateLimited ? { rateLimited: true as const } : {}) };
     throw error;
   }
@@ -928,6 +933,7 @@ export function renderPullRequest(result: PullRequestResult): string[] {
     if (hold.code === 'checks-missing') lines.push(`Setup error: the suspended pull request has waited past the check deadline for checks that never started on its head (${missingText(hold.missing ?? [])}).`, CHECKS_MISSING_ADVICE, '');
     if (hold.code === 'suspended-asset-discovery') lines.push(`The batch stays suspended (${hold.code}). ${hold.reason ?? ''}`, '');
     if (hold.code === 'suspended-bases-unknown') lines.push(`Setup error: ${BASES_UNKNOWN_ADVICE}`, '');
+    if (hold.code === 'description-too-long') lines.push(`Setup error: the suspended pull request's description cannot name every check its head must pass. ${DESCRIPTION_TOO_LONG_ADVICE}`, '');
     if (hold.code === 'suspended-episode-unverified') lines.push(`Setup error: ${unverifiedList(hold.episodes ?? [])}. ${EPISODE_UNVERIFIED_ADVICE}`, '');
     if (hold.normalClosePending === true) lines.push('The normal pull request is waiting for GitHub to show its empty head before closing; a later run retries. New normal batches and suspended release wait for that close.', '');
     if (hold.code === 'github-failed' && hold.normalClosePending !== true) lines.push('A GitHub request for the suspended lane failed; the normal lane still runs.', '');
@@ -990,6 +996,9 @@ export function renderPullRequest(result: PullRequestResult): string[] {
         `Setup error: the sync pull request ${link} has waited past the check deadline for checks that never started on its head (${missingText(result.checks?.missing ?? [])}).`,
         CHECKS_MISSING_ADVICE,
       );
+      break;
+    case 'description-too-long':
+      if (result.suspended?.code !== 'description-too-long') lines.push(`Setup error: the sync pull request's description cannot name every check its head must pass. ${DESCRIPTION_TOO_LONG_ADVICE}`);
       break;
     case 'initial-pull-request-pending':
       lines.push('The sync branch holds an initial sync from Linear that a person has not merged yet. The sync adds nothing to it and writes nothing to Linear until it is merged.');

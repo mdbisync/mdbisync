@@ -59,7 +59,7 @@ export interface SuspendedResult {
   normalClosePending?: boolean;
   changed?: boolean;
   conflicts?: string[];
-  code?: 'github-failed' | 'merge-refused' | 'merge-blocked' | 'checks-missing' | 'head-unverified' | 'merge-misplaced' | 'suspended-asset-discovery' | 'suspended-bases-unknown' | 'suspended-episode-unverified';
+  code?: 'github-failed' | 'merge-refused' | 'merge-blocked' | 'checks-missing' | 'head-unverified' | 'merge-misplaced' | 'suspended-asset-discovery' | 'suspended-bases-unknown' | 'suspended-episode-unverified' | 'description-too-long';
   /** For `checks-missing`: the expected checks never registered on the head; empty when it has no checks at all. */
   missing?: string[];
   /** For `suspended-episode-unverified`: the documents whose suspended state the sync did not sign. */

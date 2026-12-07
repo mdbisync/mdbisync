@@ -7,7 +7,8 @@ import { CHECK_NAME } from '../../test/corpus/check-workflow.ts';
 import { pullRequestBody as initialSyncBody, type ReversePlan, type ReverseResult } from '../initial-sync/reverse.ts';
 import { type FakeCheck } from '../setup/test-helpers.ts';
 import { type CaptureResult, renderCapture } from './capture.ts';
-import { codePath, unverifiedNote, withUnverifiedNote } from './head-check.ts';
+import { headNote } from './deadline.ts';
+import { codePath, DescriptionTooLong, unverifiedNote, withUnverifiedNote } from './head-check.ts';
 import { type PullRequestResult, pullRequestBody, renderPullRequest } from './pull-request.ts';
 import { pullRequestHarness, CANARY, SYNC_BRANCH } from './pull-request-test-helpers.ts';
 import { suspendedPullRequestBody } from './suspended.ts';
@@ -175,6 +176,21 @@ describe('sync: names in pull request descriptions and the summary', () => {
     const kept = withUnverifiedNote(written, workflow);
     assert.ok(kept.length <= 65_536, `Sync body is ${kept.length} characters`);
     assert.equal(kept, `<!-- head: sha=${head} since=2026-02-01T00:00:00.000Z -->\n\n${unverifiedNote(workflow)}\n`);
+  });
+
+  it('refuses a description whose hidden notes alone exceed GitHub\'s limit, rather than cutting the checks they name', () => {
+    // A 256-job matrix with names near GitHub's 255-character limit: the head note names every check it waits for.
+    const checks = Array.from({ length: 256 }, (_, index) => ({ name: `${'build and test on every platform '.repeat(7)}${index}`, publisher: { kind: 'run' as const, id: 15368 } }));
+    const head = 'a'.repeat(40);
+    const notes = { head, since: new Date('2026-02-01T00:00:00Z'), held: null, checks };
+    assert.throws(() => pullRequestBody(['notes/one.md'], null, notes), DescriptionTooLong);
+    assert.throws(() => suspendedPullRequestBody('Changes on hold.', ['notes/one.md'], [], `\n${headNote(head, notes.since, checks)}\n`), DescriptionTooLong);
+    assert.throws(() => withUnverifiedNote(headNote(head, notes.since, checks), ['.github/workflows/build.yml']), DescriptionTooLong);
+    // At the limit's edge, the same checks fit with the file list cut to its count.
+    const fewer = checks.slice(0, 150);
+    const body = pullRequestBody(Array.from({ length: 50 }, (_, index) => `notes/${'long name '.repeat(20)}${index}.md`), null, { ...notes, checks: fewer });
+    assert.ok(body.length <= 65_536, `Sync body is ${body.length} characters`);
+    assert.ok(body.endsWith(`${headNote(head, notes.since, fewer)}\n`));
   });
 
   it('writes every name in the summary as one code span on its line', () => {
