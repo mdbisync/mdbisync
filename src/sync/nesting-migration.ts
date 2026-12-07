@@ -1,13 +1,10 @@
 // Brings the documents of a zone to the nesting the folder tree gives them.
 //
-// Up to 1.0.x every document of a zone was top level, with its folders as a
-// `/` prefix of its title. From 1.1.0 each folder is a parent document. This
-// pass runs on every sync, before the ordinary writes: it compares each
-// document's parent and title in Linear with where the folder tree places it
-// and plans the updates that close the difference. On a repository synced by
-// 1.0.x the first runs move every document; afterwards the pass places new
-// folders and renamed files, and repairs a top-level document whose title
-// someone gave a `/` in Linear.
+// Each folder is a parent document. This pass runs on every sync, before the
+// ordinary writes: it compares each document's parent and title in Linear with
+// where the folder tree places it and plans the updates that close the
+// difference: it places new folders and renamed or moved files. A `/` in a
+// title is a character, never a folder: the pass reads no title as a path.
 //
 // The plan only re-parents and retitles documents, and creates the parents of
 // folders without a text. It never removes a document, changes a text or
@@ -19,8 +16,8 @@
 // The plan is pure; the writer runs it.
 
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
-import { type Nesting, type ZoneNesting, childFolder, generatedHeading } from '../mapping/nesting.ts';
-import { documentPath, isUntitled, keptPath, titlePath } from './paths.ts';
+import { MAX_LEVELS, type Nesting, type ZoneNesting, childFolder, generatedHeading, levelUnder } from '../mapping/nesting.ts';
+import { documentPath, isUntitled, keptPath } from './paths.ts';
 
 /** The most updates and creates one run's pass makes; the rest waits for the next run. */
 export const MIGRATION_STEPS_PER_RUN = 500;
@@ -173,10 +170,9 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
   /**
    * Plans a document that exists: whether it is (or will be this run) in place, or why not, and the step its pages
    * wait for. The parent is compared by id. The title is kept while it names the file or folder (`file`), as names encode
-   * titles (`q: why?` names `q%3A why%3F.md`); a 1.0.x title path whose folders are now the parents keeps the rest of
-   * its spelling; any other title becomes the file's name, as a renamed file's does.
+   * titles (`q: why?` names `q%3A why%3F.md`); any other title becomes the file's name, as a renamed file's does.
    */
-  const place = (path: string, id: string, nesting: Nesting, folderText: boolean, file: string, stem: string, isFolder: boolean, heading = false): { state: 'placed' | 'pending' | 'waiting' | 'blocked'; waitFor?: string } => {
+  const place = (path: string, id: string, nesting: Nesting, folderText: boolean, file: string, isFolder: boolean, heading = false): { state: 'placed' | 'pending' | 'waiting' | 'blocked'; waitFor?: string } => {
     const document = input.listed.get(id);
     if (document === undefined && isFolder && input.elsewhere?.has(id) === true) return relocate(path, id, nesting);
     if (document === undefined || document.removed) {
@@ -190,16 +186,13 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     }
     // A file's title names it as file names encode titles; a folder's names it as one folder name, `/` included.
     const names = !isFolder
-      ? (title: string) => documentPath(nesting.parent ?? '', title, id, new Set(), file) === file
+      ? (title: string) => documentPath(nesting.parent ?? '', title, id, new Set(), file, undefined, atTail(nesting)) === file
       : (title: string) => childFolder(nesting.parent, title) === file || (!title.includes('/') && (nesting.parent === null ? title : `${nesting.parent}/${title}`) === file);
     let title = document.title;
     // A file whose title was cleared in Linear keeps its file where it still can (as capture does), so its empty
     // title stays too, wherever the document moves.
     const keptUntitled = !isFolder && isUntitled(title) && keptPath(nesting.parent ?? '', new Set(), file) === file;
-    if (!keptUntitled && !names(title)) {
-      const legacy = document.parentId === null ? legacyTitle(title, stem, nesting.parent, folderText) : undefined;
-      title = legacy !== undefined && names(legacy) ? legacy : nesting.title;
-    }
+    if (!keptUntitled && !names(title)) title = nesting.title;
     // A parent that exists takes its pages by id even while its own correction waits; only a parent still to be
     // created (cut by the limit, or below one that is) holds them back.
     const parentId = parent === null ? null : parent === 'waiting' ? undefined : parent.id;
@@ -245,9 +238,8 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
   for (const folder of input.nesting.folders) {
     const textId = folder.text === undefined ? undefined : input.ids.get(folder.text);
     if (folder.text !== undefined && textId !== undefined && !unmade(textId)) {
-      // A README's 1.0.x title path is `dir/README`; the title it gets names the folder, as a sibling `dir.md` does.
       const readme = folder.text.endsWith(`/${ANNOTATION_FILE}`);
-      settle(folder.folder, textId, place(folder.folder, textId, folder, readme, folder.folder, folder.text.slice(0, -'.md'.length), true));
+      settle(folder.folder, textId, place(folder.folder, textId, folder, readme, folder.folder, true));
       continue;
     }
     // A folder text Linear has no document for yet keeps the parent the folder has, or gets one created here; the
@@ -256,7 +248,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     if (existing !== undefined && input.listed.has(existing)) {
       if (folder.text !== undefined && textId !== existing) plan.reserveTexts.set(folder.text, existing);
       // The page holds only its heading (a text going into it is written after the pass): the heading follows its title.
-      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, folder.folder, true, true));
+      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, true, true));
       continue;
     }
     // An id reserved for the text (an earlier run wrote links to it before the page was made) is the page's.
@@ -297,7 +289,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     const id = input.ids.get(path);
     // A new file, or one whose create a stopped run reserved: the ordinary writer creates its document in place.
     if (id === undefined || unmade(id)) continue;
-    place(path, id, nesting, false, path, path.slice(0, -'.md'.length), false);
+    place(path, id, nesting, false, path, false);
   }
   // Plain files git moved: their own writes move them, but a deeper move above them may need them in place first.
   for (const [path, id] of input.movedFiles ?? []) {
@@ -307,7 +299,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     if (nesting === undefined || document?.removed === true || document?.asRecorded === false) continue;
     const parent = nesting.parent === null ? null : parents.get(nesting.parent);
     if (parent === undefined) continue;
-    const title = document !== undefined && documentPath(nesting.parent ?? '', document.title, id, new Set(), path) === path ? document.title : nesting.title;
+    const title = document !== undefined && documentPath(nesting.parent ?? '', document.title, id, new Set(), path, undefined, atTail(nesting)) === path ? document.title : nesting.title;
     plan.finals.set(id, { parentId: parent?.id ?? null, title, path, ...(parent?.waitFor === undefined ? {} : { waitFor: parent.waitFor }) });
   }
   return plan;
@@ -361,26 +353,9 @@ function plural(count: number, noun: string): string {
   return `${count} ${count === 1 ? noun : `${noun}s`}`;
 }
 
-/**
- * The title a 1.0.x document keeps below its new parent, or none when its title is not the title path 1.0.x gave
- * the file `stem` (the zone-relative path without `.md`). Its folder segments must name the file's folders, as is
- * or as file names encode them; the rest of the title stays as the user spelled it. A folder text `dir/README`
- * keeps `dir`.
- */
-function legacyTitle(title: string, stem: string, parent: string | null, folderText: boolean): string | undefined {
-  let words = title.split('/');
-  let names = stem.split('/');
-  if (folderText && names.at(-1) === ANNOTATION_FILE.slice(0, -'.md'.length)) {
-    if (!same(words.at(-1) ?? '', names.at(-1)!)) return undefined;
-    words = words.slice(0, -1);
-    names = names.slice(0, -1);
-  }
-  const depth = parent === null ? 0 : parent.split('/').length;
-  if (words.length !== names.length || words.length <= depth) return undefined;
-  for (let index = 0; index < depth; index += 1) {
-    if (!same(words[index]!, names[index]!) && titlePath(words[index]!) !== names[index]!.normalize('NFC')) return undefined;
-  }
-  return words.slice(depth).join('/');
+/** Whether a document sits at the fifth level, where its title is a tail of names. */
+function atTail(nesting: Nesting): boolean {
+  return levelUnder(nesting.parent) === MAX_LEVELS;
 }
 
 function same(a: string, b: string): boolean {

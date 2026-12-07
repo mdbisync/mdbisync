@@ -739,4 +739,16 @@ describe('the sync without state', () => {
     assert.equal(both?.code, 'initial-sync-required');
     assert.match(both?.message ?? '', /did not sign/);
   });
+
+  it('with the ids ref lost, reports an untrusted linear tip before a 1.0 start-over', () => {
+    const refusal = checkSyncState({ linear: 'a'.repeat(40), ids: null, uploads: null }, DEFAULT_STATE_CONFIG, { writtenBy10: true, linearUntrusted: true });
+    assert.equal(refusal?.code, 'initial-sync-required');
+    assert.match(refusal?.message ?? '', /did not sign/);
+  });
+
+  it('refuses a state that version 1.0 wrote, before any other finding', () => {
+    const refusal = checkSyncState({ linear: 'a'.repeat(40), ids: 'b'.repeat(40), uploads: null }, DEFAULT_STATE_CONFIG, { writtenBy10: true, linearUntrusted: true });
+    assert.equal(refusal?.code, 'state-from-1-0');
+    assert.match(refusal?.message ?? '', /^refs\/mdbisync\/ids was written by mdbisync 1\.0,.* Start over: .* The sync wrote nothing\.$/);
+  });
 });

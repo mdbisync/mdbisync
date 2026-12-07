@@ -38,6 +38,7 @@ export const FAILURE_CODES = [
   'annotation-target-shared',
   'initial-sync-required',
   'initial-pull-request-pending',
+  'state-from-1-0',
 ] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 

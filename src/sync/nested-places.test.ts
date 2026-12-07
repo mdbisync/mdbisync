@@ -70,18 +70,23 @@ describe('nestedPlaces', () => {
   });
 
   it('keeps a folder page\'s README before it has pages', () => {
-    // A migration run renamed `dir/README` to `dir` and stopped before moving pages under it.
+    // Its pages were moved away in Linear; it is still the folder's page.
     const at = place({docs: [{id: 'd', title: 'dir', parentId: null}], paths: {d: 'docs/dir/README.md'}});
     assert.deepEqual(at('d'), {kind: 'text', folder: 'docs/dir', path: 'docs/dir/README.md'});
   });
 
-  it('reads v1.0.x title paths as folders', () => {
+  it('reads a slash in a title as a character, never as folders', () => {
     const at = place({
-      docs: [{id: 'r', title: 'dir/README', parentId: null}, {id: 't', title: 'a/b/c', parentId: null}],
-      paths: {r: 'docs/dir/README.md', t: 'docs/a/b/c.md'},
+      docs: [
+        {id: 't', title: 'a/b/c', parentId: null}, {id: 'r', title: '/rooted', parentId: null},
+        {id: 'o', title: 'ops/runbook', parentId: null}, {id: 'p', title: 'page', parentId: 'o'},
+      ],
+      paths: {t: 'docs/a%2Fb%2Fc.md'},
     });
-    assert.deepEqual(at('r'), {kind: 'file', folder: 'docs'});
     assert.deepEqual(at('t'), {kind: 'file', folder: 'docs'});
+    assert.deepEqual(at('r'), {kind: 'file', folder: 'docs'});
+    assert.deepEqual(at('o'), {kind: 'text', folder: 'docs/ops%2Frunbook', path: 'docs/ops%2Frunbook/README.md'});
+    assert.deepEqual(at('p'), {kind: 'file', folder: 'docs/ops%2Frunbook'});
   });
 
   it('keeps a git-authored folder spelling and renames a folder whose parent was renamed', () => {
@@ -94,7 +99,7 @@ describe('nestedPlaces', () => {
     const at = place({docs: [
       {id: 'a', title: 'a', parentId: null}, {id: 'b', title: 'b', parentId: 'a'},
       {id: 'c', title: 'c', parentId: 'b'}, {id: 'd', title: 'd', parentId: 'c'},
-      {id: 'e', title: 'e/f/g', parentId: 'd'},
+      {id: 'e', title: 'e \u203a f \u203a g', parentId: 'd'},
     ]});
     assert.deepEqual(at('e'), {kind: 'file', folder: 'docs/a/b/c/d'});
   });
@@ -154,22 +159,22 @@ describe('nestedPlaces', () => {
     assert.deepEqual(at('n'), {kind: 'file', folder: 'docs/.github'});
   });
 
-  it('keeps a title path of an earlier version as folders in the repository root zone too', () => {
+  it('makes a slash title that gets a page one folder, in the repository root zone too', () => {
     const at = place({
       docs: [{id: 'p', title: 'briefs/equipment', parentId: null, zone: ''}, {id: 'c', title: 'Checklist', parentId: 'p', zone: ''}],
-      paths: {p: 'briefs/equipment.md', c: 'Checklist.md'}, record: ['briefs/equipment.md', 'Checklist.md'],
+      paths: {p: 'briefs%2Fequipment.md', c: 'Checklist.md'}, record: ['briefs%2Fequipment.md', 'Checklist.md'],
     });
-    assert.deepEqual(at('p'), {kind: 'text', folder: 'briefs/equipment', path: 'briefs/equipment/README.md'});
-    assert.deepEqual(at('c'), {kind: 'file', folder: 'briefs/equipment'});
+    assert.deepEqual(at('p'), {kind: 'text', folder: 'briefs%2Fequipment', path: 'briefs%2Fequipment/README.md'});
+    assert.deepEqual(at('c'), {kind: 'file', folder: 'briefs%2Fequipment'});
   });
 
-  it('keeps a title path of an earlier version as folders when the document gets a page', () => {
+  it('makes a slash title that gets a page one folder, never the folders its slashes would name', () => {
     const at = place({
       docs: [{id: 'p', title: 'briefs/equipment', parentId: null}, {id: 'c', title: 'Checklist', parentId: 'p'}],
-      paths: {p: 'docs/briefs/equipment.md', c: 'docs/Checklist.md'}, record: ['docs/briefs/equipment.md', 'docs/Checklist.md'],
+      paths: {p: 'docs/briefs%2Fequipment.md', c: 'docs/Checklist.md'}, record: ['docs/briefs%2Fequipment.md', 'docs/Checklist.md'],
     });
-    assert.deepEqual(at('p'), {kind: 'text', folder: 'docs/briefs/equipment', path: 'docs/briefs/equipment/README.md'});
-    assert.deepEqual(at('c'), {kind: 'file', folder: 'docs/briefs/equipment'});
+    assert.deepEqual(at('p'), {kind: 'text', folder: 'docs/briefs%2Fequipment', path: 'docs/briefs%2Fequipment/README.md'});
+    assert.deepEqual(at('c'), {kind: 'file', folder: 'docs/briefs%2Fequipment'});
   });
 
   it('gives two parents with one title under one parent their own folders', () => {

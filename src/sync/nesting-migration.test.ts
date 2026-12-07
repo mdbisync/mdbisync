@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { nestZone } from '../mapping/nesting.ts';
 import { type ListedDocument, type MigrationStep, type ZoneMigrationInput, MIGRATION_STEPS_PER_RUN, migrationCounts, migrationSummaryLine, planZoneMigration } from './nesting-migration.ts';
 
-/** The files of a zone a 1.0.x run synchronized, each with its document id. */
+/** The files of a zone, each with its document id. */
 const FILES = [
   'README.md',
   'notes.md',
@@ -20,8 +20,8 @@ const FILES = [
 
 const idOf = (path: string) => `id:${path}`;
 
-/** Linear as 1.0.x left it: every document top level, its path as its title. */
-function legacyWorld(files: readonly string[] = FILES): ZoneMigrationInput {
+/** A zone whose documents are all at the top level of its place, each titled with its path below the zone. */
+function flatWorld(files: readonly string[] = FILES): ZoneMigrationInput {
   const ids = new Map(files.map((path) => [path, idOf(path)]));
   const listed = new Map<string, ListedDocument>(files.map((path) => [idOf(path), { id: idOf(path), title: path.slice(0, -'.md'.length), parentId: null, removed: false, asRecorded: true }]));
   return { nesting: nestZone(files), ids, folders: new Map(), listed };
@@ -70,13 +70,13 @@ function migrate(world: ZoneMigrationInput, limit = MIGRATION_STEPS_PER_RUN, new
 }
 
 describe('planZoneMigration', () => {
-  it('nests a 1.0.x zone under its folders, keeping every id', () => {
-    const { world, runs, last } = migrate(legacyWorld());
+  it('nests a flat zone under its folders, keeping every id', () => {
+    const { world, runs, last } = migrate(flatWorld());
     assert.equal(runs.length, 1);
     assert.equal(last.remaining, 0);
     assert.deepEqual(last.blocked, []);
     const placed = tree(world);
-    // Every 1.0.x document is still there under its own id.
+    // Every document is still there under its own id.
     for (const path of FILES) assert.ok(placed.has(idOf(path)), path);
     assert.equal(placed.get(idOf('README.md')), 'README');
     assert.equal(placed.get(idOf('notes.md')), 'notes');
@@ -87,11 +87,11 @@ describe('planZoneMigration', () => {
     assert.equal(placed.get(idOf('x/y.md')), 'x › y');
     assert.equal(placed.get(idOf('q/README.md')), 'q');
     assert.equal(placed.get(idOf('q/z.md')), 'q › z');
-    assert.equal(placed.get(idOf('a/b/c/d/e/f/g.md')), 'a › b › c › d › e/f/g');
+    assert.equal(placed.get(idOf('a/b/c/d/e/f/g.md')), 'a › b › c › d › e › f › g');
   });
 
   it('creates one parent for each folder without a text, and nothing else', () => {
-    const { runs } = migrate(legacyWorld());
+    const { runs } = migrate(flatWorld());
     const creates = runs.flatMap((plan) => plan.steps).filter((step) => step.kind === 'create');
     assert.deepEqual(creates.map((step) => step.kind === 'create' && [step.folder, step.title, step.text]), [
       ['a', 'a', '# a\n'],
@@ -104,7 +104,7 @@ describe('planZoneMigration', () => {
   });
 
   it('leaves a shadowed sibling text and a document already in place alone', () => {
-    const { runs } = migrate(legacyWorld());
+    const { runs } = migrate(flatWorld());
     const moved = new Set(runs.flatMap((plan) => plan.steps).map((step) => step.id));
     assert.ok(!moved.has(idOf('q.md')));
     assert.ok(!moved.has(idOf('README.md')));
@@ -113,7 +113,7 @@ describe('planZoneMigration', () => {
   });
 
   it('sends each document its parent and title in one step, after its parent', () => {
-    const plan = planZoneMigration(legacyWorld(), MIGRATION_STEPS_PER_RUN, counter());
+    const plan = planZoneMigration(flatWorld(), MIGRATION_STEPS_PER_RUN, counter());
     const position = new Map(plan.steps.map((step, index) => [step.id, index]));
     for (const [index, step] of plan.steps.entries()) {
       for (const parent of step.after) assert.ok(position.get(parent)! < index, `${step.id} after ${parent}`);
@@ -124,15 +124,15 @@ describe('planZoneMigration', () => {
   });
 
   it('finds nothing to do once the zone is nested', () => {
-    const { world } = migrate(legacyWorld());
+    const { world } = migrate(flatWorld());
     const plan = planZoneMigration(world, MIGRATION_STEPS_PER_RUN, counter());
     assert.deepEqual(plan.steps, []);
     assert.equal(plan.remaining, 0);
   });
 
   it('spreads over runs at the limit and ends in the same tree', () => {
-    const whole = migrate(legacyWorld());
-    const spread = migrate(legacyWorld(), 3);
+    const whole = migrate(flatWorld());
+    const spread = migrate(flatWorld(), 3);
     assert.ok(spread.runs.length > 2);
     for (const plan of spread.runs) assert.ok(plan.steps.length <= 3);
     assert.equal(spread.runs[0]!.remaining > 0, true);
@@ -141,7 +141,7 @@ describe('planZoneMigration', () => {
   });
 
   it('adopts a parent reserved by a run that stopped instead of creating a second one', () => {
-    const world = legacyWorld(['guides/setup/run.md']);
+    const world = flatWorld(['guides/setup/run.md']);
     const first = planZoneMigration(world, MIGRATION_STEPS_PER_RUN, counter());
     // The run recorded the ids and stopped before any step.
     const stopped = { ...world, folders: new Map(first.reserve) };
@@ -156,7 +156,7 @@ describe('planZoneMigration', () => {
   });
 
   it('keeps a README parent whose pages have not moved yet', () => {
-    const world = legacyWorld(['guides/README.md', 'guides/install.md']);
+    const world = flatWorld(['guides/README.md', 'guides/install.md']);
     const plan = planZoneMigration(world, 1, counter());
     assert.deepEqual(plan.steps.map((step) => [step.id, step.title, step.parentId]), [[idOf('guides/README.md'), 'guides', null]]);
     const next = planZoneMigration(apply(world, plan.steps, plan.reserve), MIGRATION_STEPS_PER_RUN, counter());
@@ -164,7 +164,7 @@ describe('planZoneMigration', () => {
   });
 
   it('waits for a document edited in Linear since the capture, while its pages move under it by id', () => {
-    const world = legacyWorld(['guides/README.md', 'guides/install.md', 'notes/a.md']);
+    const world = flatWorld(['guides/README.md', 'guides/install.md', 'notes/a.md']);
     const listed = new Map(world.listed);
     listed.set(idOf('guides/README.md'), { ...listed.get(idOf('guides/README.md'))!, asRecorded: false });
     const plan = planZoneMigration({ ...world, listed }, MIGRATION_STEPS_PER_RUN, counter());
@@ -177,7 +177,7 @@ describe('planZoneMigration', () => {
   });
 
   it('counts only what differs below a folder whose own correction waits', () => {
-    const { world } = migrate(legacyWorld(['guides/README.md', 'guides/install.md', 'guides/run.md']));
+    const { world } = migrate(flatWorld(['guides/README.md', 'guides/install.md', 'guides/run.md']));
     const listed = new Map(world.listed);
     listed.set(idOf('guides/README.md'), { ...listed.get(idOf('guides/README.md'))!, title: 'guides/README', asRecorded: false });
     const plan = planZoneMigration({ ...world, listed }, MIGRATION_STEPS_PER_RUN, counter());
@@ -187,7 +187,7 @@ describe('planZoneMigration', () => {
   });
 
   it('leaves a file whose create a stopped run reserved to the ordinary writer', () => {
-    const world = legacyWorld(['guides/install.md']);
+    const world = flatWorld(['guides/install.md']);
     const ids = new Map([...world.ids, ['guides/new.md', 'reserved:1']]);
     const plan = planZoneMigration({ ...world, ids, nesting: nestZone(['guides/install.md', 'guides/new.md']), reservedIds: new Set(['reserved:1']) }, MIGRATION_STEPS_PER_RUN, counter());
     assert.deepEqual(plan.blocked, []);
@@ -195,7 +195,7 @@ describe('planZoneMigration', () => {
   });
 
   it('gives a new folder text the parent the folder has, not a second one', () => {
-    const { world } = migrate(legacyWorld(['guides/install.md']));
+    const { world } = migrate(flatWorld(['guides/install.md']));
     const parent = world.folders.get('guides')!;
     const ids = new Map([...world.ids, ['guides/README.md', 'reserved:2']]);
     const plan = planZoneMigration({ ...world, ids, nesting: nestZone(['guides/install.md', 'guides/README.md']), reservedIds: new Set(['reserved:2']) }, MIGRATION_STEPS_PER_RUN, () => assert.fail('no new id'));
@@ -204,20 +204,20 @@ describe('planZoneMigration', () => {
   });
 
   it('reserves a folder text under the parent id a stopped run reserved for its folder', () => {
-    const world = legacyWorld(['guides/install.md']);
+    const world = flatWorld(['guides/install.md']);
     const plan = planZoneMigration({ ...world, folders: new Map([['guides', 'reserved:3']]), nesting: nestZone(['guides/install.md', 'guides/README.md']) }, MIGRATION_STEPS_PER_RUN, () => assert.fail('no new id'));
     assert.deepEqual(plan.steps[0] && plan.steps[0].kind === 'create' && [plan.steps[0].id, plan.steps[0].textPath, plan.steps[0].reserved], ['reserved:3', 'guides/README.md', true]);
     assert.deepEqual([...plan.reserveTexts], [['guides/README.md', 'reserved:3']]);
   });
 
-  it('keeps the Unicode form of a shortened 1.0.x title', () => {
-    const world = legacyWorld(['guides/Café.md']);
+  it('keeps the Unicode form of a file name\'s title', () => {
+    const world = flatWorld(['guides/Café.md']);
     const plan = planZoneMigration(world, MIGRATION_STEPS_PER_RUN, counter());
     assert.equal(plan.steps.find((step) => step.id === idOf('guides/Café.md'))?.title, 'Café');
   });
 
   it('never moves anything under a removed parent, and reports it', () => {
-    const world = legacyWorld(['guides/README.md', 'guides/install.md', 'guides/setup/run.md']);
+    const world = flatWorld(['guides/README.md', 'guides/install.md', 'guides/setup/run.md']);
     const listed = new Map(world.listed);
     listed.set(idOf('guides/README.md'), { ...listed.get(idOf('guides/README.md'))!, removed: true });
     const plan = planZoneMigration({ ...world, listed }, MIGRATION_STEPS_PER_RUN, counter());
@@ -226,7 +226,7 @@ describe('planZoneMigration', () => {
   });
 
   it('leaves new files to the ordinary writer, after creating their folders', () => {
-    const world = legacyWorld(['guides/install.md']);
+    const world = flatWorld(['guides/install.md']);
     const plan = planZoneMigration({ ...world, nesting: nestZone(['guides/install.md', 'guides/new.md', 'fresh/README.md', 'fresh/page.md']) }, MIGRATION_STEPS_PER_RUN, counter());
     assert.deepEqual(plan.steps.map((step) => step.kind === 'create' ? [step.folder, step.textPath] : [step.id]), [['fresh', 'fresh/README.md'], ['guides', undefined], [idOf('guides/install.md')]]);
     // A folder with a new text has its id reserved under the text, one without under the folder.
@@ -235,7 +235,7 @@ describe('planZoneMigration', () => {
   });
 
   it('creates a folder text reserved by a stopped run under its reserved id', () => {
-    const world = legacyWorld(['fresh/page.md']);
+    const world = flatWorld(['fresh/page.md']);
     const ids = new Map([...world.ids, ['fresh/README.md', 'reserved:1']]);
     const plan = planZoneMigration({ ...world, ids, nesting: nestZone(['fresh/README.md', 'fresh/page.md']), reservedIds: new Set(['reserved:1']) }, MIGRATION_STEPS_PER_RUN, () => assert.fail('no new id'));
     assert.deepEqual(plan.steps.map((step) => [step.kind, step.id]), [['create', 'reserved:1'], ['move', idOf('fresh/page.md')]]);
@@ -243,7 +243,7 @@ describe('planZoneMigration', () => {
   });
 
   it('keeps the parent a folder has when it gains a text', () => {
-    const { world } = migrate(legacyWorld(['guides/install.md']));
+    const { world } = migrate(flatWorld(['guides/install.md']));
     const parent = world.folders.get('guides')!;
     const plan = planZoneMigration({ ...world, nesting: nestZone(['guides/install.md', 'guides/README.md']) }, MIGRATION_STEPS_PER_RUN, () => assert.fail('no new id'));
     assert.deepEqual(plan.steps, []);
@@ -251,26 +251,28 @@ describe('planZoneMigration', () => {
   });
 
   it('keeps a title its file name encodes differently, and still re-parents it', () => {
-    const world = legacyWorld(['guides/q%3A why%3F.md']);
+    const world = flatWorld(['guides/q%3F why.md', 'guides/raw?.md']);
     const listed = new Map(world.listed);
-    listed.set(idOf('guides/q%3A why%3F.md'), { ...listed.get(idOf('guides/q%3A why%3F.md'))!, title: 'guides/q: why?' });
+    listed.set(idOf('guides/q%3F why.md'), { ...listed.get(idOf('guides/q%3F why.md'))!, title: 'q? why' });
+    // A spelling git authored that names the title as it is.
+    listed.set(idOf('guides/raw?.md'), { ...listed.get(idOf('guides/raw?.md'))!, title: 'raw?' });
     const nested = migrate({ ...world, listed });
-    // The folder part of the 1.0.x title becomes the parent; the name keeps the user's spelling.
-    assert.equal(tree(nested.world).get(idOf('guides/q%3A why%3F.md')), 'guides › q: why?');
-    // A title whose folders are not the file's is not a 1.0.x title: it is never shortened.
+    assert.equal(tree(nested.world).get(idOf('guides/q%3F why.md')), 'guides › q? why');
+    assert.equal(tree(nested.world).get(idOf('guides/raw?.md')), 'guides › raw?');
+    // A title with a `/` is one name, never a path: it names neither file, which gives the title.
     const other = new Map(world.listed);
-    other.set(idOf('guides/q%3A why%3F.md'), { ...other.get(idOf('guides/q%3A why%3F.md'))!, title: 'elsewhere/q: why?' });
-    const plan = planZoneMigration({ ...world, listed: other }, MIGRATION_STEPS_PER_RUN, counter());
-    // It names neither the file nor its title path: the file's name wins, as for a renamed file.
-    assert.equal(plan.steps.find((step) => step.id === idOf('guides/q%3A why%3F.md'))?.title, 'q%3A why%3F');
-    const once = migrate(legacyWorld(['guides/q%3A why%3F.md']));
+    other.set(idOf('guides/q%3A why%3F.md'), { id: idOf('guides/q%3A why%3F.md'), title: 'guides/q: why?', parentId: null, removed: false, asRecorded: true });
+    const slashed = flatWorld(['guides/q%3A why%3F.md']);
+    const plan = planZoneMigration({ ...slashed, listed: other }, MIGRATION_STEPS_PER_RUN, counter());
+    assert.equal(plan.steps.find((step) => step.id === idOf('guides/q%3A why%3F.md'))?.title, 'q: why?');
+    const once = migrate(flatWorld(['guides/q%3A why%3F.md']));
     const kept = new Map(once.world.listed);
     kept.set(idOf('guides/q%3A why%3F.md'), { ...kept.get(idOf('guides/q%3A why%3F.md'))!, title: 'q: why?' });
     assert.deepEqual(planZoneMigration({ ...once.world, listed: kept }, MIGRATION_STEPS_PER_RUN, counter()).steps, []);
   });
 
   it('retitles a renamed file, in a later run too when the limit held it back', () => {
-    const { world } = migrate(legacyWorld(['guides/install.md']));
+    const { world } = migrate(flatWorld(['guides/install.md']));
     const ids = new Map([['guides/setup.md', idOf('guides/install.md')]]);
     const renamed = { ...world, ids, nesting: nestZone(['guides/setup.md']) };
     const held = planZoneMigration(renamed, 0, counter());
@@ -280,8 +282,8 @@ describe('planZoneMigration', () => {
     assert.deepEqual(plan.steps.map((step) => [step.id, step.title]), [[idOf('guides/install.md'), 'setup']]);
   });
 
-  it('shortens a 1.0.x title only when all of it is the file\'s title path', () => {
-    const world = legacyWorld(['guides/install.md']);
+  it('gives a title that does not name the file the file\'s title', () => {
+    const world = flatWorld(['guides/install.md']);
     const listed = new Map(world.listed);
     listed.set(idOf('guides/install.md'), { ...listed.get(idOf('guides/install.md'))!, title: 'guides/Quick start' });
     const plan = planZoneMigration({ ...world, listed }, MIGRATION_STEPS_PER_RUN, counter());
@@ -289,7 +291,7 @@ describe('planZoneMigration', () => {
   });
 
   it('makes a page wait for an ancestor that moves, through a folder already in place', () => {
-    const { world } = migrate(legacyWorld(['a/README.md', 'a/b/c.md']));
+    const { world } = migrate(flatWorld(['a/README.md', 'a/b/c.md']));
     const listed = new Map(world.listed);
     // The folder `a` was moved away in Linear and back in git; `a/b` still sits under it, and `c` is new there.
     listed.set(idOf('a/README.md'), { ...listed.get(idOf('a/README.md'))!, parentId: 'elsewhere' });
@@ -299,7 +301,7 @@ describe('planZoneMigration', () => {
   });
 
   it('keeps a folder page whose title holds a `/`, named as one folder', () => {
-    const world = legacyWorld(['x%2Fy/page.md']);
+    const world = flatWorld(['x%2Fy/page.md']);
     const listed = new Map(world.listed);
     listed.set('parent', { id: 'parent', title: 'x/y', parentId: null, removed: false, asRecorded: true });
     listed.set(idOf('x%2Fy/page.md'), { ...listed.get(idOf('x%2Fy/page.md'))!, parentId: 'parent', title: 'page' });
@@ -312,7 +314,7 @@ describe('planZoneMigration', () => {
   });
 
   it('keeps a folder page whose folder name ends in `.md`', () => {
-    const world = legacyWorld(['notes.md/page.md']);
+    const world = flatWorld(['notes.md/page.md']);
     const listed = new Map(world.listed);
     listed.set('parent', { id: 'parent', title: 'notes.md', parentId: null, removed: false, asRecorded: true });
     listed.set(idOf('notes.md/page.md'), { ...listed.get(idOf('notes.md/page.md'))!, parentId: 'parent', title: 'page' });
@@ -321,7 +323,7 @@ describe('planZoneMigration', () => {
   });
 
   it('keeps a title cleared in Linear while its file stays, also when the document moves', () => {
-    const world = legacyWorld(['plan.md', 'guides/plan.md', '%00.md']);
+    const world = flatWorld(['plan.md', 'guides/plan.md', '%00.md']);
     const listed = new Map(world.listed);
     for (const path of ['plan.md', 'guides/plan.md', '%00.md']) listed.set(idOf(path), { ...listed.get(idOf(path))!, title: '' });
     const plan = planZoneMigration({ ...world, listed }, MIGRATION_STEPS_PER_RUN, counter());
@@ -331,8 +333,8 @@ describe('planZoneMigration', () => {
     assert.deepEqual(plan.steps.filter((step) => step.id === idOf('%00.md')).map((step) => step.title), ['%00']);
   });
 
-  it('repairs a title someone gave a `/` in Linear', () => {
-    const { world } = migrate(legacyWorld(['guides/install.md']));
+  it('puts back a page moved to the top level and retitled while git kept its file', () => {
+    const { world } = migrate(flatWorld(['guides/install.md']));
     const listed = new Map(world.listed);
     listed.set(idOf('guides/install.md'), { ...listed.get(idOf('guides/install.md'))!, parentId: null, title: 'guides/install' });
     const plan = planZoneMigration({ ...world, listed }, MIGRATION_STEPS_PER_RUN, counter());
@@ -342,7 +344,7 @@ describe('planZoneMigration', () => {
 
 describe('migrationCounts', () => {
   it('counts what ran and what is left', () => {
-    const plan = planZoneMigration(legacyWorld(), 6, counter());
+    const plan = planZoneMigration(flatWorld(), 6, counter());
     const done = new Set(plan.steps.slice(0, 5).map((step) => step.id));
     const counts = migrationCounts([plan], done);
     const ran = plan.steps.slice(0, 5);

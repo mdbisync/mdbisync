@@ -27,6 +27,7 @@ export const FIX_ANCHORS: Readonly<Record<FailureCode, string>> = {
   'annotation-target-shared': 'folder-annotations',
   'initial-sync-required': 'initial-sync',
   'initial-pull-request-pending': 'initial-sync',
+  'state-from-1-0': 'initial-sync',
 };
 
 /** The link to the quickstart section that fixes `code`, or undefined for a code that is not a setup failure. */

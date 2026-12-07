@@ -190,7 +190,7 @@ export const SETUP_FIXTURES: Record<string, SetupFixture> = {
     },
   },
   ...Object.fromEntries([...DOCUMENT_FIXTURES].map((name) => [name, { beforeSync: addReviewDocument }])),
-  // A repository the last title-path release synced, for the migration to nested pages (`run.upgrade`).
+  // A repository the last title-path release synced, for the upgrade that stops on its state (`run.upgrade`).
   'title-paths': { beforeSync: (ctx) => TITLE_PATHS_FIXTURE.beforeSync(ctx) },
   // Same-run merge scenarios. A starting tree has no pull request check
   // workflow unless the scenario has a `fault.checks` step or one of these

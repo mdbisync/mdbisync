@@ -14,12 +14,14 @@ import {
   commitTree,
   commitUploads,
   fetchState,
+  initialSyncProgressMessage,
   landedRefs,
   listTree,
   pushAtomic,
   readBlobs,
   readFiles,
   readIds,
+  readInitialSyncProgress,
   readUploads,
   onlyOwnStateRefused,
   refusalStands,
@@ -99,7 +101,9 @@ describe('state: stores and atomic lease pushes', () => {
     assert.deepEqual(await readIds(reader, fetched.state.ids), ids);
     assert.deepEqual(await readUploads(reader, fetched.state.uploads, key), new Map([['0'.repeat(64), 'https://uploads.linear.app/x']]));
     // The id file is stable: sorted by path, one entry per path.
-    const [entry] = await listTree(reader, fetched.state.ids as string);
+    const entry = (await listTree(reader, fetched.state.ids as string)).find((file) => file.path === 'ids.json');
+    // Every ids commit carries the state's format.
+    assert.deepEqual((await listTree(reader, fetched.state.ids as string)).map((file) => file.path).sort(), ['format.json', 'ids.json']);
     const text = (await readBlobs(reader, [entry?.oid as string])).get(entry?.oid as string)?.toString('utf8');
     assert.ok(text !== undefined && text.indexOf('docs/a.md') < text.indexOf('docs/b.md'));
 
@@ -447,6 +451,15 @@ describe('state: stores and atomic lease pushes', () => {
     ]);
     assert.ok(!result.ok && result.reason === 'stale', JSON.stringify(result));
     assert.equal(await remoteRef(fixture, stateRef(fresh, 'uploads')), null);
+  });
+
+  it('reads no progress from an unfinished initial sync of version 1.0: it starts over', async () => {
+    const git = await fixture.clone('progress');
+    const message = initialSyncProgressMessage('a'.repeat(40), 'git-to-linear');
+    const ours = await commitTree(git, { parents: [], base: null, changes: new Map([['ids.json', '{}\n'], ['format.json', '{"version": 2}\n']]), message, identity: IDENTITY });
+    const old = await commitTree(git, { parents: [], base: null, changes: new Map([['ids.json', '{}\n']]), message, identity: IDENTITY });
+    assert.deepEqual(await readInitialSyncProgress(git, ours), { tracked: 'a'.repeat(40), direction: 'git-to-linear' });
+    assert.equal(await readInitialSyncProgress(git, old), null);
   });
 
   it('refuses a state commit that lacks its file instead of reading it as empty', async () => {

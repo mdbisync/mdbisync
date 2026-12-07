@@ -10,12 +10,18 @@ describe('sync: pull request capture', () => {
   const { sync, rev, show, editInLinear, checksOn, openPullRequests } = h;
 
   it('merges titles containing reserved GitHub folders alongside ordinary edits', async () => {
-    const titles = ['.github/x', '.GitHub/workflows/notes', 'nested/.GITHUB/page'];
-    for (const [index, title] of titles.entries()) {
-      h.world.linear.documents.push({ id: `new-${index}`, title, projectId: 'project-api', content: 'New page.\n', createdAt: '2026-01-02T00:00:00Z' });
-    }
+    const at = { projectId: 'project-api', createdAt: '2026-01-02T00:00:00Z' };
+    h.world.linear.documents.push(
+      { ...at, id: 'page-github', title: '.GitHub', content: '# .GitHub\n' },
+      { ...at, id: 'page-workflows', title: 'workflows', content: '# workflows\n', parentDocumentId: 'page-github' },
+      { ...at, id: 'new-notes', title: 'notes', content: 'New page.\n', parentDocumentId: 'page-workflows' },
+      // A `/` is a character of the title: `.GITHUB` there names no folder.
+      { ...at, id: 'new-slashed', title: 'nested/.GITHUB/page', content: 'New page.\n' },
+    );
     const renamed = await h.documentOf('combined/guide.md');
-    renamed.title = '.github/guide';
+    // Moved under a new page `.github` of its project.
+    h.world.linear.documents.push({ id: 'page-lower', title: '.github', content: '# .github\n', ...(renamed.projectId === undefined ? {} : { projectId: renamed.projectId }), ...(renamed.teamId === undefined ? {} : { teamId: renamed.teamId }), createdAt: '2026-01-02T00:00:00Z' });
+    renamed.parentDocumentId = 'page-lower';
     await editInLinear('combined/guide.md', '# Guide\n\nRenamed page.\n');
     await editInLinear('eng/notes/plan.md', '# Plan\n\nOrdinary edit.\n');
     const first = await sync();
@@ -25,7 +31,7 @@ describe('sync: pull request capture', () => {
     const merged = await sync();
     assert.equal(merged.result.exitCode, 0, merged.result.stderr);
     assert.equal(h.world.github.pullRequests[0]?.merged, true);
-    for (const path of ['%2Egithub/x', '%2EGitHub/workflows/notes', 'nested/%2EGITHUB/page']) assert.equal(await show(`refs/heads/main:eng/notes/${path}.md`), 'New page.');
+    for (const path of ['%2EGitHub/workflows/notes', 'nested%2F.GITHUB%2Fpage']) assert.equal(await show(`refs/heads/main:eng/notes/${path}.md`), 'New page.');
     assert.match(await show('refs/heads/main:eng/notes/plan.md'), /Ordinary edit/);
     assert.match(await show('refs/heads/main:combined/%2Egithub/guide.md'), /Renamed page/);
     await h.settle();

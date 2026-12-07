@@ -117,17 +117,23 @@ under a project folder `notes/` is the document `install` under the page
 beside the folder with exactly its name is (`guides.md` beside `guides/`);
 with both, the `README.md` is the text and the file beside it is left out and
 reported. A folder with neither gets a page with only its name as a heading,
-and the page goes to the trash when the folder is gone. Linear nests pages five levels deep, so below the
-fourth folder the rest of the path stays in the title:
-`notes/a/b/c/d/e/f.md` is the document `e/f` under the page `d`. Only `.md`
+and the page goes to the trash when the folder is gone. Linear nests pages five levels deep, so a file
+at the fifth level or deeper is a page under the fourth folder's page, titled
+with the rest of its path joined by ` › `: `notes/a/b/c/d/e/f.md` is the page
+`e › f` under `d`. Only titles of fifth-level pages are read this way; a ` › `
+inside one of their names gets a backslash before the `›` (`x \› y`). Only `.md`
 files with text content are synchronized; files above every annotated folder
 are not. Two files whose titles under one page differ only in letter case or
-Unicode normalization are both left out and reported, and so are the files of
+Unicode normalization are both left out and reported, as are a name and the
+encoding of the same title (`100%.md` and `100%25.md`), and so are the files of
 a folder whose page would read like another's (`.github` and `.GitHub`).
 
-Documents written by version 1.0 have their whole path as their title, at the
-top of their team or project. The next sync moves each under its folder's
-page and gives it its own title; its id, comments and history stay.
+A `/` in a title is a character of that title, never a folder: the document
+`ops/runbook` is the file `ops%2Frunbook.md`
+([file names for titles](#file-names-for-titles)). Version 1.1 does not
+convert documents that version 1.0 synchronized, which have their folders in
+their titles; a repository synchronized by 1.0 starts over
+([`state-from-1-0`](troubleshooting.md#sync-state)).
 
 ## Setup check
 
@@ -272,30 +278,32 @@ writes, what is left out, and the review and merge steps are in
 A document's title stays as it is in Linear; its file name is made from it
 by one rule, the same in the initial sync and in the sync:
 
-- each `/`-separated part of the title is a folder or the file name;
-- `%`, `\`, `:`, `*`, `?`, `"`, `<`, `>`, `|` and control characters are
-  percent-encoded (`Q3: plans?` becomes `Q3%3A plans%3F.md`), and so are
-  dots and spaces at the end of a part (`notes.` becomes `notes%2E.md`);
-- an empty part (a leading `/` or `//`) becomes `%00`; `.`, `..`, `.git`, `.github` (case-insensitive) and
+- the title is one file name in the folder of the pages above it; only a
+  fifth-level page's title is split at ` › ` into folders and a file name
+  ([folder mapping](#folder-mapping));
+- `%`, `/`, `\`, `:`, `*`, `?`, `"`, `<`, `>`, `|` and control characters are
+  percent-encoded (`Q3: plans?` becomes `Q3%3A plans%3F.md`, `ops/runbook`
+  becomes `ops%2Frunbook.md`), and so are dots and spaces at the end of a
+  name (`notes.` becomes `notes%2E.md`);
+- `.`, `..`, `.git`, `.github` (case-insensitive) and
   names Windows reserves (`CON`, `NUL`, `COM1`, …) get their first character
-  encoded (`%2E%2E`, `%43ON`); spaces at the start of a part are kept;
+  encoded (`%2E%2E`, `%43ON`); spaces at the start of a name are kept;
 - when the team or project folder is the repository root itself, a `-` at
   the start of the title is encoded (`-draft` becomes `%2Ddraft.md`), so no file path reads as a
   command-line option; a file already there under such a name moves to the
   encoded one. The security check refuses any other path that starts with
   `-`, such as one in a mapped folder whose own name starts with `-`;
-- a part longer than 180 bytes is cut to 40 characters plus `~` and 16
+- a name longer than 180 bytes is cut to 40 characters plus `~` and 16
   characters of its SHA-256 hash;
 - a name that would land on another file (also one differing only in letter
   case), in a folder another annotation owns, or inside an `assets/` folder
-  (where the sync keeps embedded files), becomes one file in the
-  folder of the document's team or project: the encoded title with `/` as
-  `%2F`, then `~` and 12
-  characters of the SHA-256 hash of the document's id
-  (`notes%2Fstray~1a2b3c4d5e6f.md`).
+  (where the sync keeps embedded files), gets `~` and 12 characters of the
+  SHA-256 hash of the document's id (`stray~1a2b3c4d5e6f.md`).
 
-The `ids` state ref ties the file to its document, so the sync does not
-rename the document after its file name.
+The other way, a file or folder name that is exactly the encoding of a title
+gets that title in Linear (`Q3%3A plans%3F.md` is titled `Q3: plans?`); any
+other name is the title as it is. The `ids` state ref ties the file to its
+document, so the sync does not rename the document after its file name.
 
 Linear keeps a new document's title empty until one is typed. A document
 whose title is empty or only white space gets the file `Untitled.md` in its

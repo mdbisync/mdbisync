@@ -165,7 +165,8 @@ describe('check helpers', () => {
     const other = '14dad63bd741';
     assert.equal(pathFitsTitle('Notes: draft?*', 'Notes: draft?*', 'doc-notes'), true, 'a git spelling of the title is kept');
     assert.equal(pathFitsTitle('Notes%3A draft%3F%2A', 'Notes: draft?*', 'doc-notes'), true, 'encoded punctuation');
-    assert.equal(pathFitsTitle('notes/pipe %7C table', 'notes/pipe | table', 'doc-notes'), true, 'encoded in a subfolder of the title');
+    assert.equal(pathFitsTitle('notes%2Fpipe %7C table', 'notes/pipe | table', 'doc-notes'), true, 'a `/` encoded in the one name');
+    assert.equal(pathFitsTitle('notes/pipe %7C table', 'notes/pipe | table', 'doc-notes'), false, 'a `/` names no folder');
     assert.equal(pathFitsTitle('trailing dot%2E', 'trailing dot.', 'doc-notes'), true);
     assert.equal(pathFitsTitle(`Notes%3A draft%3F%2A~${own}`, 'Notes: draft?*', 'doc-notes'), true, 'a collision name');
     assert.equal(pathFitsTitle(`Notes%3A draft%3F%2A~${own}-2`, 'Notes: draft?*', 'doc-notes'), true, 'a collision name with a numeric suffix');
@@ -179,9 +180,9 @@ describe('check helpers', () => {
     assert.equal(pathFitsTitle('Q3%3A goals', 'Q3%3A goals extra', 'doc-notes'), false);
     assert.equal(pathFitsTitle(`Notes%3A draft%3F%2A~${other}`, 'Notes: draft?*', 'doc-notes'), false, "another document's collision suffix");
     assert.equal(pathFitsTitle(`Notes%3A draft%3F%2A~${own}-01`, 'Notes: draft?*', 'doc-notes'), true, 'any digits the rule keeps');
-    // Two segments of 100 bytes flatten to 203: 40 characters, `~` and SHA-256('a' x 100 + '/' + 'b' x 100), then the id suffix.
+    // Encoded, the name is 203 bytes: 40 characters, `~` and SHA-256('a' x 100 + '/' + 'b' x 100), then the id suffix.
     const long = `${'a'.repeat(100)}/${'b'.repeat(100)}`;
-    assert.equal(pathFitsTitle(long, long, 'doc-notes'), true, 'each segment is short enough');
+    assert.equal(pathFitsTitle(`${'a'.repeat(40)}~68aff0810e4c7b11`, long, 'doc-notes'), true, 'a long name is cut');
     assert.equal(pathFitsTitle(`${'a'.repeat(40)}~68aff0810e4c7b11~${own}`, long, 'doc-notes'), true, 'a long collision name');
     assert.equal(pathFitsTitle(`${'a'.repeat(100)}%2F${'b'.repeat(100)}~${own}`, long, 'doc-notes'), false, 'an uncut long collision name');
     assert.equal(pathFitsTitle(`Notes%3A draft%3F%2A~${own}-`, 'Notes: draft?*', 'doc-notes'), false);

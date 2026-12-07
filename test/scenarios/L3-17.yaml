@@ -64,7 +64,7 @@
       {
         "subject": "tracked.movedPath",
         "operator": "equal",
-        "expected": "project/guides/renamed.md"
+        "expected": "project/guides%2Frenamed.md"
       },
       {
         "subject": "documents.body",

@@ -923,7 +923,7 @@ const RUN: Record<string, Executor> = {
   'run.settle': (ctx, args) => settle(ctx, args),
   'run.capture': (ctx) => runCommand(ctx, 'sync', {}),
   'run.upgrade': async (ctx) => {
-    // Both sides as the old release left them: the migration must keep every document and its text.
+    // Both sides as the old release left them: the engine under test must keep every document and its text.
     ctx.observations.set(UPGRADE_VIEW, await takeView(ctx, false));
     upgradeEngine(ctx);
   },

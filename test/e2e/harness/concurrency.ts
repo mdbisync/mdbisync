@@ -52,8 +52,8 @@ const AUDITED: Readonly<Record<string, string>> = {
   'L2-07': 'e6e0fa7a0be3bb1ee5435f92ad90da780259c57e814488c975e843947c5cb4c4',
   'L2-11': '6dbd8af6607052a7914e1e8852d0f24e94e1209588329a441cd57749f71313ff',
   'L2-20': '09e7da95f02b08e2a0c6306a8dfd8a4f107f26a8bb95cf53141a7428a307fc23',
-  'L2-21': 'e91c6dd8126f81f7c4597a073a6564daee0d4045fa2e3e98ef8ccb3014e62e15',
-  'L2-23': 'bd4772562d30ade4b10761460e507788cf20b10d7502be070b742be1fc123282',
+  'L2-21': 'bfa4b5474673317f4773e0920e041d6aa0d32d4bae890b53dc46d8e07595cfaf',
+  'L2-23': '685ab3869aadc50750b408f5337ab7bf286d259360c5a4783f89ac6302364b0e',
 };
 
 /** SHA-256 of the spec as canonical JSON (object keys sorted, array order kept). */

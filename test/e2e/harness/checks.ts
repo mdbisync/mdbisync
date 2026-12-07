@@ -74,8 +74,8 @@ export function titleOf(path: string, folderOfPath: string): string {
  * the documented path rule gives the document with this title and id: the
  * title as it is (an existing git spelling the rule keeps), its encoded path
  * (`encodeTitlePath`), or its collision name directly in the folder: the
- * encoded title with `/` flattened to `%2F` (cut like a long segment, hashing
- * the title, past 180 bytes), `~`, the first twelve hex digits of
+ * encoded title (cut like a long name, hashing the title, past 180 bytes), `~`,
+ * the first twelve hex digits of
  * SHA-256(document id) and an optional `-` and digits. A collision name made
  * from another document's id, or one placed in a subfolder, does not fit.
  * Whether the folder is the document's own place is I7's separate check.

@@ -84,7 +84,8 @@ teams are selected.
 
 The nesting journeys (L2-45 to L2-52) check folders as nested pages: a folder is a parent page, five levels at
 most; a folder without a text has a generated heading; a page created under a file moves that file to
-`x/README.md`; a title-path repository migrates.
+`x/README.md`; the sync stops with `state-from-1-0` on a repository the title-path release synced, and
+writes nothing.
 
 - `team-document` selects the first synchronized document outside every project folder.
 - A move or add destination `team/<rest>` puts the file below the run's folder in its first team zone.
@@ -299,16 +300,15 @@ and expected relative paths are in `unsafe-title-samples.json`, written by hand
 from the path rule; the harness unit tests check the harness oracle
 `encodeTitlePath` against them. `fixtures.unsafeTitlePaths` is that oracle's
 title-to-path map for the seeded unsafe titles, below the mapped project folder.
-Per segment, after Unicode NFC: percent-encode `%`, `\`, control characters
-and `:*?"<>|`; encode the leading character of `.`, `..`, `.git`, `.github` (case-insensitive) and Windows
-device names; represent an empty path segment as `%00`; encode trailing periods
-and spaces. Leading spaces stay as they are. Append `.md`. For a collision
-(including a case-only match or a file where a folder is needed) the older
-document keeps the plain name; the other is written directly in the mapped
-folder with its separators flattened to `%2F`, then `~` and the first twelve
-hex digits of the SHA-256 of its document ID before the extension, as in
-`notes%2Fx~<hash>.md`. For the seeded titles, which are NFC and have no empty
-segment, decoding must recover the original title; unique arbitrary filenames
+A title is one name, a `/` in it included. After Unicode NFC: percent-encode
+`%`, `/`, `\`, control characters and `:*?"<>|`; encode the leading character
+of `.`, `..`, `.git`, `.github` (case-insensitive) and Windows device names;
+encode trailing periods and spaces. Leading spaces stay as they are. Append
+`.md`. For a collision (including a case-only match) the older document keeps
+the plain name; the other gets `~` and the first twelve hex digits of the
+SHA-256 of its document ID before the extension, as in `notes~<hash>.md`. For
+the seeded titles, which are NFC, decoding must recover the original title;
+unique arbitrary filenames
 cannot satisfy the mapping and reverse-mapping assertions.
 
 ## Catalog maintenance

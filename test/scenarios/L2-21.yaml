@@ -64,7 +64,7 @@
       {
         "subject": "tracked.createdPath",
         "operator": "equal",
-        "expected": "project/guides/new-page.md"
+        "expected": "project/guides%2Fnew-page.md"
       }
     ]
   }

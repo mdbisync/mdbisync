@@ -107,7 +107,7 @@ export function runEnding(outcome: OperationOutcome): RunEnding {
     return { status: 'failure', exitCode: INCOMPLETE_EXIT_CODE, message: unfinishedMessage(command, 'write-failed'), code: 'write-failed' };
   }
   if (!outcome.ok) {
-    const exitCode = outcome.code === 'initial-sync-required' || outcome.code === 'initial-pull-request-pending' ? NO_STATE_EXIT_CODE : SETUP_FAILED_EXIT_CODE;
+    const exitCode = outcome.code === 'initial-sync-required' || outcome.code === 'initial-pull-request-pending' || outcome.code === 'state-from-1-0' ? NO_STATE_EXIT_CODE : SETUP_FAILED_EXIT_CODE;
     return { status: 'failure', exitCode, message: stoppedBeforeWritingMessage(command, outcome), code: otherwise };
   }
   if (outcome.confirmed?.code === 'container-cap' || outcome.sync?.write?.code === 'container-cap') {

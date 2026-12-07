@@ -24,7 +24,7 @@ import { onlyHookFixes } from './fix-hooks.ts';
 export interface SideFile {
   path: string;
   oid: Oid;
-  /** The 1.0.x title path. */
+  /** The path below its zone folder, without `.md` (`MappedDocument.title`). */
   title: string;
   place: Place;
   /** Its parent folder and its title under it. */
@@ -444,7 +444,7 @@ async function synchronizedFiles(git: Git, treeish: Oid, facts: LinearFacts, opt
   const leave = (path: string, rules: FileLeftOutRule[]) => leftOut.push({ path, rules: [...new Set(rules)].sort() });
   for (const document of mapping.documents) {
     const rules: FileLeftOutRule[] = lint(document.path, (blobs.get(document.oid) as Buffer).toString('utf8'), mapping.files).map((finding) => finding.rule);
-    if (lengthRefusal({ title: document.title }, facts) !== undefined) rules.push('title-too-long');
+    if (lengthRefusal({ title: document.nesting.title }, facts) !== undefined) rules.push('title-too-long');
     // A checked repair's source is an observation used only for comparison, never a writable result.
     const repair = options.observedRepairs?.get(document.path)?.pullRewrite;
     const observed = repair !== undefined && createHash('sha256').update(blobs.get(document.oid)!).digest('hex') === repair.hash;

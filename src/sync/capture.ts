@@ -40,7 +40,7 @@ import { type CaptureCode, type CaptureLeftOutRule, type WriteBackWarningCode } 
 import { VERSION, olderVersion } from '../version.ts';
 import { listPaths } from '../state/objects.ts';
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
-import { isGeneratedHeading } from '../mapping/nesting.ts';
+import { MAX_LEVELS, isGeneratedHeading, levelUnder } from '../mapping/nesting.ts';
 import { readFolders } from '../state/state.ts';
 import { type NestedPlace, nestedPlaces } from './nested-places.ts';
 import { codePath } from './head-check.ts';
@@ -291,17 +291,20 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       const mapped = recorded.documents.find((document) => document.path === path);
       const prior = previous.get(path);
       return mapped === undefined || (prior !== undefined && lintRecorded(path, prior.toString('utf8'), recorded.files).length > 0)
-        || lengthRefusal({title: mapped.title}, linear.facts) !== undefined;
+        || lengthRefusal({title: mapped.nesting.title}, linear.facts) !== undefined;
     };
     const retained = new Map<string, string>();
     // The place each retained document was listed in: it is the sync's only there.
     const retainedPlace = new Map<string, string>();
+    // A folder's text is its folder's page: the page follows the folder, never a retained file.
+    const folderTexts = new Set([...recorded.nesting].flatMap(([zone, nesting]) => nesting.folders.flatMap((folder) => folder.text === undefined ? [] : [zone === '' ? folder.text : `${zone}/${folder.text}`])));
     for (const [id, old] of byId) {
       if (unreadIds.has(id) || !excludedPath(old.path)) continue;
       const baseline = await lastSynchronized(git, base, old.path, linear.facts, sides);
       baselines.set(old.path, baseline);
       const doc = listed.get(id);
-      if (baseline === null || doc === undefined || doc.title.normalize('NFC') !== baseline.file.title.normalize('NFC')) continue;
+      // The title Linear was given then: below the zone's top level, the file's own title, not its path.
+      if (baseline === null || doc === undefined || folderTexts.has(old.path) || doc.title.normalize('NFC') !== baseline.file.nesting.title.normalize('NFC')) continue;
       if (!await allowedPlace(old.path, baseline.file.place)) continue;
       let resolved;
       try { resolved = placeId(targets, baseline.file.place); }
@@ -428,12 +431,15 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       }
       const folder = at === undefined ? folderFor(doc)! : at.kind === 'file' ? at.folder : posix.dirname(at.folder) === '.' ? '' : posix.dirname(at.folder);
       const invalid = (path: string) => invalidZone(doc, path);
+      // A page at the fifth level: its title is split at the tail separator into folders and a file name.
+      const zone = folderFor(doc)!;
+      const tail = at?.kind === 'file' && levelUnder(folder === zone ? null : folder.slice(zone === '' ? 0 : zone.length + 1)) === MAX_LEVELS;
       // An empty title names no file: a document whose title was cleared keeps the file it has, where it still can.
       const untitled = isUntitled(doc.title);
       const own = reservedById.get(doc.id);
       // And only where the sync would put this document itself: its title's own spelling, with no alias of a taken path.
       if (own !== undefined && !occupied.has(own) && !allocated.has(own) && !invalidZone(doc, own)
-        && (untitled ? keptPath(folder, occupied, own, invalid) : documentPath(folder, doc.title, doc.id, occupied, own, invalid)) === own) return own;
+        && (untitled ? keptPath(folder, occupied, own, invalid) : documentPath(folder, doc.title, doc.id, occupied, own, invalid, tail)) === own) return own;
       // A folder's README the writer made the folder's page with, before any page under it: the page reads as a file
       // beside the folder until then, and its reserved README path is where it belongs.
       if (own !== undefined && own.endsWith(`/${ANNOTATION_FILE}`) && !occupied.has(own) && !allocated.has(own) && !invalidZone(doc, own) && !untitled
@@ -456,7 +462,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       // Only a file the record holds: an `ids` path alone is a claim, not a file.
       // Only in the folder it belongs in now: a page moved to another parent moves.
       const kept = untitled && prior !== undefined && isMarkdownPath(prior) && previous.has(prior) && folderOf(prior) === folder ? keptPath(folder, available, prior, invalid) : undefined;
-      return kept ?? documentPath(folder, doc.title, doc.id, available, prior, invalid);
+      return kept ?? documentPath(folder, doc.title, doc.id, available, prior, invalid, tail);
     };
     // An unchanged source may link a renamed, moved or removed target. When a path changes, the documents that move
     // are read again, and so are those whose recorded file links one of the paths that move or go, so their links

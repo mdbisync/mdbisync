@@ -1663,44 +1663,45 @@ describe('team-zone cleanup', () => {
 
 describe('titles that are not paths', () => {
   // Expected paths are written by hand from the documented path rule, not taken from the engine.
-  it('percent-encode unsafe characters within each segment', () => {
+  it('percent-encode unsafe characters, `/` included, within the one name', () => {
     assert.equal(encodeTitlePath('Notes: draft?*'), 'Notes%3A draft%3F%2A');
-    assert.equal(encodeTitlePath('notes/pipe | table'), 'notes/pipe %7C table');
-    assert.equal(encodeTitlePath('notes/back\\slash'), 'notes/back%5Cslash');
+    assert.equal(encodeTitlePath('notes/pipe | table'), 'notes%2Fpipe %7C table');
+    assert.equal(encodeTitlePath('notes/back\\slash'), 'notes%2Fback%5Cslash');
     assert.equal(encodeTitlePath('say "hi" <now>'), 'say %22hi%22 %3Cnow%3E');
     assert.equal(encodeTitlePath('notes%3A'), 'notes%253A');
     assert.equal(encodeTitlePath('tab\there\u007f'), 'tab%09here%7F');
   });
-  it('cut a segment of more than 180 bytes to 40 characters and a hash of the segment', () => {
+  it('cut a name of more than 180 bytes to 40 characters and a hash of the name', () => {
     // Hashes written by hand: SHA-256 of 'x' x 200 and of 'é' x 100, first 16 hex digits.
-    assert.equal(encodeTitlePath(`a/${'x'.repeat(200)}`), `a/${'x'.repeat(40)}~aa20c23e32018340`);
+    assert.equal(encodeTitlePath('x'.repeat(200)), `${'x'.repeat(40)}~aa20c23e32018340`);
     assert.equal(encodeTitlePath('é'.repeat(100)), `${'é'.repeat(40)}~f42ec48e1e4b487e`, '200 bytes in 100 characters');
     assert.equal(encodeTitlePath('x'.repeat(180)), 'x'.repeat(180), '180 bytes stay');
   });
   it('keep leading spaces and encode trailing periods and spaces', () => {
-    assert.equal(encodeTitlePath('  notes/leading spaces'), '  notes/leading spaces');
+    assert.equal(encodeTitlePath('  notes/leading spaces'), '  notes%2Fleading spaces');
     assert.equal(encodeTitlePath(' leading'), ' leading');
-    assert.equal(encodeTitlePath('notes /trailing. '), 'notes%20/trailing%2E%20');
+    assert.equal(encodeTitlePath('notes /trailing. '), 'notes %2Ftrailing%2E%20');
     assert.equal(encodeTitlePath('wait...'), 'wait%2E%2E%2E');
     assert.equal(encodeTitlePath('a. b'), 'a. b');
-    // A segment of spaces only has no leading part to keep: all of it is trailing.
-    assert.equal(encodeTitlePath('notes/   /x'), 'notes/%20%20%20/x');
+    // A title of spaces only is untitled.
+    assert.equal(encodeTitlePath('   '), 'Untitled');
   });
   it('apply the reserved-segment and trailing rules together', () => {
     assert.equal(encodeTitlePath('..'), '%2E%2E');
     assert.equal(encodeTitlePath('con.'), '%63on%2E');
     assert.equal(encodeTitlePath('.git '), '.git%20');
   });
-  it('encode reserved and empty segments so the path stays relative', () => {
-    assert.equal(encodeTitlePath('../notes'), '%2E%2E/notes');
-    assert.equal(encodeTitlePath('./notes'), '%2E/notes');
-    assert.equal(encodeTitlePath('.GIT/config'), '%2EGIT/config');
-    assert.equal(encodeTitlePath('.github/notes'), '%2Egithub/notes');
+  it('encode reserved names, and every `/`, so the path stays one name in its folder', () => {
+    assert.equal(encodeTitlePath('../notes'), '..%2Fnotes');
+    assert.equal(encodeTitlePath('..'), '%2E%2E');
+    assert.equal(encodeTitlePath('.GIT/config'), '.GIT%2Fconfig');
+    assert.equal(encodeTitlePath('.github'), '%2Egithub');
     assert.equal(encodeTitlePath('con'), '%63on');
-    assert.equal(encodeTitlePath('drafts/LPT1.notes'), 'drafts/%4CPT1.notes');
+    assert.equal(encodeTitlePath('LPT1.notes'), '%4CPT1.notes');
     assert.equal(encodeTitlePath('console'), 'console');
-    assert.equal(encodeTitlePath('/part/notes'), '%00/part/notes');
-    assert.equal(encodeTitlePath('part//notes'), 'part/%00/notes');
+    assert.equal(encodeTitlePath('/part/notes'), '%2Fpart%2Fnotes');
+    assert.equal(encodeTitlePath('part//notes'), 'part%2F%2Fnotes');
+    assert.equal(encodeTitlePath('part/'), 'part%2F');
   });
   it('normalize to NFC', () => {
     assert.equal(encodeTitlePath('Café'), 'Café');
@@ -3953,7 +3954,7 @@ describe('subjects', () => {
     assert.deepEqual(await i7(`docs/handbook/Notes%3A draft%3F%2A~${suffix(start)}.md`), pass);
     assert.deepEqual(await i7(`docs/handbook/Notes%3A draft%3F%2A~${suffix(start)}-1.md`), pass);
     assert.deepEqual(await i7(`docs/handbook/a%2Fb %7C c~${suffix(start)}.md`, 'a/b | c'), pass, 'a flattened collision name');
-    assert.deepEqual(await i7('docs/handbook/a/b %7C c.md', 'a/b | c'), pass);
+    assert.deepEqual(await i7('docs/handbook/a%2Fb %7C c.md', 'a/b | c'), pass, 'a `/` encoded in the one name');
     const wrong = (path: string) => new RegExp(`^1 problems: ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: title differs from its path$`);
     // A wrong title, another document's suffix and a name outside the title's place all fail.
     assert.match((await i7('docs/handbook/Notes%3A draft%3F.md')).detail ?? '', wrong('docs/handbook/Notes%3A draft%3F.md'));
@@ -3962,7 +3963,8 @@ describe('subjects', () => {
     assert.match((await i7(`docs/handbook/a/b %7C c~${suffix(start)}.md`, 'a/b | c')).detail ?? '', wrong(`docs/handbook/a/b %7C c~${suffix(start)}.md`));
     // Its own title under `drafts/`, but the document is not under that folder's page.
     assert.match((await i7('docs/handbook/drafts/Notes%3A draft%3F%2A.md')).detail ?? '', /^1 problems: docs\/handbook\/drafts\/Notes%3A draft%3F%2A\.md: it is not under a page titled for docs\/handbook\/drafts\/$/);
-    // A nested title's file directly in its folder, without the title's subfolder.
+    // A `/` in a title names no folder, nor drops what comes before it.
+    assert.match((await i7('docs/handbook/a/b %7C c.md', 'a/b | c')).detail ?? '', /^1 problems: docs\/handbook\/a\/b %7C c\.md: /);
     assert.match((await i7('docs/handbook/b %7C c.md', 'a/b | c')).detail ?? '', wrong('docs/handbook/b %7C c.md'));
     // The right name for a document of another project: its folder is not the document's place.
     assert.match((await i7('docs/handbook/Notes%3A draft%3F%2A.md', 'Notes: draft?*', start, PROJECT.id)).detail ?? '', /^1 problems: docs\/handbook\/Notes%3A draft%3F%2A\.md: its document is in project:Field notes aaaaaa, not in its folder's project:Garden plans aaaaaa$/);
@@ -4520,8 +4522,11 @@ describe('initial sync from Linear: kept annotation READMEs (L1R-01, L1R-02, L1R
     }
     linear.add({ projectId: PROJECT.id }, 'runbook', '# Runbook\n\nRestart the worker, then the queue.\n');
     linear.add({ projectId: OTHER.id }, 'faq', '# FAQ\n\nAsk in the team channel.\n');
-    linear.add({ projectId: OTHER.id }, 'policies/remote', '# Remote work\n\nThree office days.\n');
-    linear.add({ projectId: PROJECT.id }, 'decisions/cache-warm-up', '# Cache warm-up\n\nWarm the route cache before traffic.\n');
+    // Pages whose folders git has, or does not have yet.
+    const policies = linear.add({ projectId: OTHER.id }, 'policies', '# policies\n');
+    linear.add({ projectId: OTHER.id }, 'remote', '# Remote work\n\nThree office days.\n').parentId = policies.id;
+    const decisions = linear.add({ projectId: PROJECT.id }, 'decisions', '# decisions\n');
+    linear.add({ projectId: PROJECT.id }, 'cache-warm-up', '# Cache warm-up\n\nWarm the route cache before traffic.\n').parentId = decisions.id;
     refreshView(ctx);
     return run;
   }
@@ -4532,7 +4537,10 @@ describe('initial sync from Linear: kept annotation READMEs (L1R-01, L1R-02, L1R
     const files = new Map<string, string>(Object.entries(KEPT));
     for (const document of linear.documents.values()) {
       const folder = document.projectId === PROJECT.id ? 'eng/platform' : 'docs/handbook';
-      const path = `${folder}/${document.title}.md`;
+      // A folder page with only its heading has no file; the pages under it are in its folder.
+      if (document.content === `# ${document.title}\n`) continue;
+      const parent = document.parentId === null ? undefined : linear.documents.get(document.parentId);
+      const path = `${folder}/${parent === undefined ? '' : `${parent.title}/`}${document.title}.md`;
       // A file keeps its front matter (a project README's annotation) and takes Linear's body.
       const original = existsSync(join(git.dir, path)) ? readFileSync(join(git.dir, path), 'utf8') : '';
       const head = /^---\n[\s\S]*?\n---\n/.exec(original)?.[0] ?? '';

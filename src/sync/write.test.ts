@@ -856,7 +856,7 @@ describe('sync: the tracked branch to Linear', () => {
       above = page.id;
     }
     const document = await documentOf(path);
-    assert.deepEqual([document.title, document.parentDocumentId], ['e/f', above]);
+    assert.deepEqual([document.title, document.parentDocumentId], ['e › f', above]);
     await assertConverged();
     await assertIdempotent();
   });
@@ -876,7 +876,7 @@ describe('sync: the tracked branch to Linear', () => {
     const x = await pageOf('eng/notes/x');
     const after = await documentOf('eng/notes/x/a/b/c/d/page.md');
     assert.equal(after.id, page.id);
-    assert.deepEqual([after.title, after.parentDocumentId], ['d/page', c.id]);
+    assert.deepEqual([after.title, after.parentDocumentId], ['d › page', c.id]);
     assert.deepEqual([(await pageOf('eng/notes/x/a')).id, (await pageOf('eng/notes/x/a')).parentDocumentId], [a.id, x.id]);
     await assertTree();
     await assertConverged();
@@ -898,7 +898,7 @@ describe('sync: the tracked branch to Linear', () => {
     const handbook = (await documentOf('combined/guide.md')).projectId;
     const x = await pageOf('combined/x');
     const after = await documentOf('combined/x/a/b/c/d/page.md');
-    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd/page', c.id, handbook]);
+    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd › page', c.id, handbook]);
     const text = await documentOf('combined/x/a/README.md');
     assert.deepEqual([text.id, text.parentDocumentId, text.projectId], [a.id, x.id, handbook]);
     await assertTree();
@@ -947,7 +947,7 @@ describe('sync: the tracked branch to Linear', () => {
     const handbook = (await documentOf('combined/guide.md')).projectId;
     const x = await pageOf('combined/x');
     const after = await documentOf('combined/x/a/b/c/d/page.md');
-    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd/page', c.id, handbook]);
+    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd › page', c.id, handbook]);
     const folder = await pageOf('combined/x/a');
     assert.deepEqual([folder.id, folder.parentDocumentId, folder.projectId], [a.id, x.id, handbook]);
     await assertTree();
@@ -1029,7 +1029,7 @@ describe('sync: the tracked branch to Linear', () => {
       assert.deepEqual([moved.report.sync?.failed ?? [], moved.report.sync?.skipped ?? []], [[], []]);
       // Below the fourth folder the rest of the path joins the title: `c` and `d` hold no page any more.
       const after = await documentOf(`${to}/b/c/d/page.md`);
-      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'c/d/page', b.id]);
+      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'c › d › page', b.id]);
       const folder = await pageOf(to);
       assert.deepEqual([folder.id, folder.parentDocumentId], [a.id, (await pageOf(to.slice(0, -'/a'.length))).id]);
       const gone = world.linear.documents.filter((document) => document.id === c.id || document.id === d.id);
@@ -1698,7 +1698,7 @@ describe('sync: the tracked branch to Linear', () => {
       assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
       assert.deepEqual(await parked(), {});
       const after = await documentOf('eng/notes/x/a/b/c/d/page.md');
-      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'd/page', (await pageOf('eng/notes/x/a/b/c')).id]);
+      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'd › page', (await pageOf('eng/notes/x/a/b/c')).id]);
       await settled();
     });
 
@@ -1920,7 +1920,7 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal((await sync()).result.exitCode, 0);
     const guides = await pageOf('eng/notes/guides');
     const document = await documentOf('eng/notes/guides/old.md');
-    // As version 1.0 wrote it: its title path at the top of the project.
+    // Moved to the top of the project in Linear, under a title that holds a `/`.
     document.title = 'guides/old';
     delete document.parentDocumentId;
     await commit({}, [['eng/notes/guides/old.md', 'eng/notes/guides/new.md']]);

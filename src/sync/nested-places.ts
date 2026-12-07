@@ -1,7 +1,7 @@
 // Where capture puts a Linear document of a nested tree. A document with pages is a folder: its text is the
 // folder's `README.md` (or the sibling `dir.md` git already holds), and a text that is only the generated heading
-// has no file at all. A document without pages is a file in its parent's folder, named by its title as before, so
-// a title with `/` still reads as folders: v1.0.x title paths keep their files while a migration is half done.
+// has no file at all. A document without pages is a file in its parent's folder, named by its title; a `/` in a title
+// is a character of that one name (`%2F`).
 //
 // A document's folder follows Linear's parent chain, never the `updatedAt` of the documents in it: a move changes
 // only the moved document's time. Recorded spellings are kept where they still name the same parent and title.
@@ -10,7 +10,7 @@ import { posix } from 'node:path';
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
 import { childFolder, isParentFolder } from '../mapping/nesting.ts';
 import { isGitDirectoryName } from '../state/objects.ts';
-import { fileTitle, pathKey, titlePath } from './paths.ts';
+import { pathKey } from './paths.ts';
 
 /** A parent folder's text file; the folder is a repository path, so its depth is the zone's business. */
 const folderTextPath = (folder: string): string => `${folder}/${ANNOTATION_FILE}`;
@@ -74,15 +74,6 @@ const namesTitle = (name: string, title: string, id: string, held: boolean): boo
 const unsafeName = (name: string): boolean => name === '.' || name === '..' || isGitDirectoryName(name) || name.toLowerCase() === 'assets';
 /** The folder name a parent gets when another parent took its title's name first. */
 const suffixed = (folder: string, id: string): string => `${folder}~${createHash('sha256').update(id).digest('hex').slice(0, 12)}`;
-/**
- * Whether a recorded folder is a title path of an earlier version: a title with `/` read as folders (`a/b` at
- * `a/b.md` gets its pages in `a/b/`), so an upgrade moves nothing in git.
- */
-const readsAsTitlePath = (recorded: string, title: string): boolean => {
-  const path = titlePath(fileTitle(title));
-  // Only names a folder of pages may have: never `assets`, `.git` or one the folder encoding changes.
-  return title.includes('/') && (recorded === path || recorded.endsWith(`/${path}`)) && path.split('/').every((part) => childFolder(null, part) === part);
-};
 const segmentCount = (folder: string): number => folder === '' ? 0 : folder.split('/').length;
 
 /** Places the documents of a run's places by their parent chains. */
@@ -117,8 +108,7 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       return null;
     }
     const recorded = recordedFolderOf(doc);
-    const keeps = recorded !== undefined && ((dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title, id, inputs.folderInRecord(recorded)))
-      || (readsAsTitlePath(recorded, doc.title) && recorded === join(parent, titlePath(fileTitle(doc.title)))));
+    const keeps = recorded !== undefined && dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title, id, inputs.folderInRecord(recorded));
     let folder = keeps ? recorded! : join(doc.zone, childFolder(under, doc.title));
     const owner = ownerOf(pathKey(folder));
     if (owner !== undefined && owner !== id) folder = suffixed(folder, id);
@@ -145,12 +135,10 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
   const keptParent = (doc: NestedDocument): string | undefined => {
     const stored = inputs.recordedFolder(doc.id);
     const path = inputs.recordedPath(doc.id);
-    // Only a README or a folders entry: a sibling `x.md` beside a folder of other documents' files (a title path of an
-    // earlier version) is no parent until it has pages.
+    // Only a README or a folders entry: a sibling `x.md` beside a folder of other documents' files is no parent until
+    // it has pages.
     const recorded = stored ?? (path === undefined ? undefined : textFolder(doc.zone, path, false));
     if (recorded === undefined || !inZone(doc.zone, recorded)) return undefined;
-    // A title path of an earlier version (`dir/README` at `dir/README.md`) is a file where it is.
-    if (path !== undefined && `${join(parentFolder(doc), titlePath(fileTitle(doc.title)))}.md` === path) return undefined;
     // A recorded parent stays one when it is renamed or moved: its folder follows its title and parent.
     return folderOf(doc.id) ?? undefined;
   };
@@ -161,7 +149,7 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
     .map((doc) => {
       // A recorded folder that still names the title (its own suffixed spelling included) keeps it before any new one.
       const recorded = recordedFolderOf(doc);
-      const kept = recorded !== undefined && (namesTitle(posix.basename(recorded), doc.title, doc.id, inputs.folderInRecord(recorded)) || readsAsTitlePath(recorded, doc.title));
+      const kept = recorded !== undefined && namesTitle(posix.basename(recorded), doc.title, doc.id, inputs.folderInRecord(recorded));
       return {id: doc.id, rank: kept ? 0 : 1};
     })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -178,8 +166,8 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
     const text = inputs.hasText(id);
     const path = inputs.recordedPath(id);
     if (!pages.has(id) || folderOf(id) === null) {
-      // A folder page keeps its folder while it names it, also before it has pages: a migration run that stopped
-      // after renaming `dir/README` to `dir` must not turn `dir/README.md` into `dir.md`.
+      // A folder page keeps its folder while it names it, also before it has pages: its `dir/README.md` never turns
+      // into `dir.md`.
       const kept = keptParent(doc);
       if (kept === undefined || folderOf(id) === null) return { kind: 'file', folder: parent };
       if (text === false || (text === undefined && path === undefined)) return { kind: 'folder', folder: kept };

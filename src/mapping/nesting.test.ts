@@ -19,12 +19,22 @@ describe('nestingOf', () => {
     assert.deepEqual(nestingOf('install.md'), { parent: null, title: 'install' });
     assert.deepEqual(nestingOf('guides/setup/install.md'), { parent: 'guides/setup', title: 'install' });
     assert.deepEqual(nestingOf('a/b/c/d/e.md'), { parent: 'a/b/c/d', title: 'e' });
+    // A name of encoded spaces only keeps its spelling: no blank title.
+    assert.deepEqual(nestingOf('guides/%20.md'), { parent: 'guides', title: '%20' });
+    assert.deepEqual(nestingOf('guides/%20%20.md'), { parent: 'guides', title: '%20%20' });
   });
 
-  it('joins the path past the fifth level into the title', () => {
-    assert.deepEqual(nestingOf('a/b/c/d/e/f.md'), { parent: 'a/b/c/d', title: 'e/f' });
-    assert.deepEqual(nestingOf('a/b/c/d/e/f/g.md'), { parent: 'a/b/c/d', title: 'e/f/g' });
+  it('joins the names past the fourth folder into the fifth-level title with " › "', () => {
+    assert.deepEqual(nestingOf('a/b/c/d/e/f.md'), { parent: 'a/b/c/d', title: 'e › f' });
+    assert.deepEqual(nestingOf('a/b/c/d/e/f/g.md'), { parent: 'a/b/c/d', title: 'e › f › g' });
     assert.equal(levelUnder(nestingOf('a/b/c/d/e/f/g.md').parent), MAX_LEVELS);
+  });
+
+  it('escapes a " › " inside a name of a fifth-level title', () => {
+    assert.deepEqual(nestingOf('a/b/c/d/x › y.md'), { parent: 'a/b/c/d', title: 'x \\› y' });
+    assert.deepEqual(nestingOf('a/b/c/d/e/x › y.md'), { parent: 'a/b/c/d', title: 'e › x \\› y' });
+    // Above the fifth level `›` is an ordinary character.
+    assert.deepEqual(nestingOf('a/x › y.md'), { parent: 'a', title: 'x › y' });
   });
 
   it('reads a README of a parent folder as the folder itself', () => {
@@ -34,11 +44,18 @@ describe('nestingOf', () => {
 
   it('keeps a README of the zone folder or past the cutoff as a document', () => {
     assert.deepEqual(nestingOf('README.md'), { parent: null, title: 'README' });
-    assert.deepEqual(nestingOf('a/b/c/d/e/README.md'), { parent: 'a/b/c/d', title: 'e/README' });
+    assert.deepEqual(nestingOf('a/b/c/d/e/README.md'), { parent: 'a/b/c/d', title: 'e › README' });
   });
 
-  it('takes names as they are, without decoding', () => {
-    assert.deepEqual(nestingOf('Ä b/x%2Fy.md'), { parent: 'Ä b', title: 'x%2Fy' });
+  it('reads a name that encodes a title as that title, any other name as it is', () => {
+    assert.deepEqual(nestingOf('Ä b/x%2Fy.md'), { parent: 'Ä b', title: 'x/y' });
+    assert.deepEqual(nestingOf('Q3%3A goals.md'), { parent: null, title: 'Q3: goals' });
+    assert.deepEqual(nestingOf('%2Frooted.md'), { parent: null, title: '/rooted' });
+    assert.deepEqual(nestingOf('a/b/c/d/e%2Ff/g.md'), { parent: 'a/b/c/d', title: 'e/f › g' });
+    // Not the encoding of any title: `%2f` is never written, `%zz` is no escape, a control character stays encoded.
+    assert.deepEqual(nestingOf('x%2fy.md'), { parent: null, title: 'x%2fy' });
+    assert.deepEqual(nestingOf('50%zz.md'), { parent: null, title: '50%zz' });
+    assert.deepEqual(nestingOf('%00.md'), { parent: null, title: '%00' });
   });
 
   it('refuses a path that is not Markdown', () => {
@@ -74,7 +91,7 @@ describe('nestZone', () => {
     assert.deepEqual(zone.folders.map((folder) => folder.folder), ['a', 'x', 'a/b', 'a/b/c', 'a/b/c/d']);
     assert.deepEqual(zone.folders[2], { folder: 'a/b', parent: 'a', title: 'b' });
     assert.deepEqual([...zone.documents], [
-      ['a/b/c/d/e/f/g.md', { parent: 'a/b/c/d', title: 'e/f/g' }],
+      ['a/b/c/d/e/f/g.md', { parent: 'a/b/c/d', title: 'e › f › g' }],
       ['x/y.md', { parent: 'x', title: 'y' }],
       ['top.md', { parent: null, title: 'top' }],
     ]);
@@ -118,8 +135,8 @@ describe('nestZone', () => {
     assert.deepEqual(zone.folders.map((folder) => folder.folder), ['a', 'a/b', 'a/b/c', 'a/b/c/d']);
     assert.deepEqual([...zone.documents], [
       ['a/b/c/d/e.md', { parent: 'a/b/c/d', title: 'e' }],
-      ['a/b/c/d/e/f.md', { parent: 'a/b/c/d', title: 'e/f' }],
-      ['a/b/c/d/e/README.md', { parent: 'a/b/c/d', title: 'e/README' }],
+      ['a/b/c/d/e/f.md', { parent: 'a/b/c/d', title: 'e › f' }],
+      ['a/b/c/d/e/README.md', { parent: 'a/b/c/d', title: 'e › README' }],
     ]);
   });
 

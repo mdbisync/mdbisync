@@ -28,7 +28,7 @@ import { documentPath, isUntitled, keptPath } from './paths.ts';
 import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
 import { type DocumentPatch, type LinearClient, type LinearDocument, DocumentTooLongError, LinearCreateEditedError, LinearError, LinearStoppedError, describeLinearError, lengthRefusal } from '../linear/index.ts';
-import { type Place, childFolder, generatedHeading, isGeneratedHeading, nearestZone, placeOf } from '../mapping/index.ts';
+import { MAX_LEVELS, type Place, childFolder, generatedHeading, isGeneratedHeading, levelUnder, nearestZone, placeOf } from '../mapping/index.ts';
 import { PageTree } from './depth.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { projectKey } from '../setup/index.ts';
@@ -1127,19 +1127,19 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    */
   async function holdsVersion(held: LinearDocument, file: SideFile, text: string, through: readonly BodyTransform[], entry?: IdEntry): Promise<boolean> {
     const document = withCurrentIds(held);
-    // Capture can encode a title or assign a stable collision suffix. A document the placement pass has not nested yet
-    // still has its 1.0.x title path, at the top of the zone.
+    // Capture can encode a title or assign a stable collision suffix.
     const zone = file.path.slice(0, -(file.title.length + '.md'.length)).replace(/\/$/, '');
     const folder = file.nesting.parent ?? zone;
+    const tail = levelUnder(file.nesting.parent === null ? null : file.nesting.parent.slice(zone === '' ? 0 : zone.length + 1)) === MAX_LEVELS;
     const occupied = new Set([...linearFiles.keys()].filter((path) => path !== file.path));
-    const named = (at: string) => documentPath(at, document.title, document.id, occupied, file.path) === file.path;
+    const named = (at: string) => documentPath(at, document.title, document.id, occupied, file.path, undefined, tail) === file.path;
     // A folder's text the result has, or one it removes: the tip's.
     const ownFolder = textFolders.get(file.path) ?? tipTexts.get(file.path);
     const folderText = ownFolder !== undefined;
     // A document the placement pass moved this run was as the capture read it when the pass planned the move: its
     // new title and parent are the pass's, not an edit. Its text is still compared below.
     const movedByPass = placed?.done.has(document.id) === true;
-    if (!movedByPass && document.title.normalize('NFC') !== file.nesting.title.normalize('NFC') && document.title.normalize('NFC') !== file.title.normalize('NFC')) {
+    if (!movedByPass && document.title.normalize('NFC') !== file.nesting.title.normalize('NFC')) {
       if (isUntitled(document.title)) {
         // An empty title names no file: the capture names it `Untitled`, or keeps the file the document has where it
         // still can. Only for a title the capture already saw empty: one cleared since is an edit in Linear.
@@ -1153,7 +1153,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         const name = own.slice(own.lastIndexOf('/') + 1);
         const encoded = childFolder(null, document.title);
         if (name !== encoded && name !== suffixedFolder(encoded, document.id)) return false;
-      } else if (!named(folder) && !named(zone)) return false;
+      } else if (!named(folder)) return false;
     }
     // Moved to another project or team in Linear: that move is the capture's to take in. A place the setup no longer
     // resolves (an annotation now names another project) cannot be checked. A page this run carried there, with a
@@ -1343,7 +1343,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const parentId = parentIdOf(file.nesting.parent, documentIds);
       if (parentId === undefined) return skip(change.to, 'parent-waiting');
       patch.title = file.nesting.title.normalize('NFC');
-      // A rename in its folder sends the parent too: a document version 1.0 wrote at the top level goes under it.
+      // A rename in its folder sends the parent too, so the document is where its file is.
       if (change.place) Object.assign(patch, parentId === null ? { ...placePatch(file.place), parentDocumentId: null } : { parentDocumentId: parentId });
       else patch.parentDocumentId = parentId;
     }
@@ -2000,9 +2000,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     }
     for (const [path, {document}] of stored) {
       const file = merge.result.get(path);
-      // Its file's title and place: under its folder's page, or at the top level with its 1.0.x title until the
-      // placement pass moves it.
-      const titled = file === undefined ? false : placedAsFile(document, file) || (document.parentId === null && document.title.normalize('NFC') === file.title.normalize('NFC'));
+      // Its file's title and place: under its folder's page.
+      const titled = file === undefined ? false : placedAsFile(document, file);
       if (fromTip.has(path) || file === undefined || !titled || !inPlace(document, file.place)) continue;
       const entry = nextIds.get(path)!;
       nextIds.set(path, {...entry, ...observedFields(context.pushedKey, path, blobs.get(path), document)});

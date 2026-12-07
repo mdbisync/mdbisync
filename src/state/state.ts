@@ -12,6 +12,7 @@ import { type LfsPointer, type LfsReadResult, lfsReader, lfsRemote, parseLfsPoin
 import { type CommitIdentity, type CommitSpec, type TreeEntry, commitTree, listTree, readBlobs } from './objects.ts';
 import { message } from '../messages.ts';
 import { PUSHED_MAC, type LaneBasesRecord, type PushedKey, type PushedRecord } from './pushed.ts';
+import { hasFormatTrailer } from './observation.ts';
 
 /** The state refs as last fetched from the remote; null when a ref does not exist. */
 export type StateSnapshot = Record<Store, Oid | null>;
@@ -427,6 +428,23 @@ function parsePorcelain(output: string): PorcelainLine[] {
 
 export const IDS_FILE = 'ids.json';
 export const UPLOADS_FILE = 'uploads.json';
+
+/**
+ * The state's format, in every commit of the `ids` ref: `{ "version": 2 }` since 1.1.0, where folders are pages and
+ * a `/` in a title is a character. Version 1.0.x wrote no such file: its documents sit at the top level of their
+ * places, titled with their folders' paths, and this version does not read them that way.
+ */
+export const FORMAT_FILE = 'format.json';
+export const STATE_FORMAT = 2;
+
+/**
+ * Whether version 1.0.x wrote the state: the `ids` commit has no format file, or, with the `ids` ref lost, the
+ * `linear` commit has no format trailer (`FORMAT_TRAILER`).
+ */
+export async function writtenBy10(git: Git, ids: Oid | null, linear: Oid | null = null): Promise<boolean> {
+  if (ids !== null) return (await git.objectInfo(`${ids}:${FORMAT_FILE}`))?.type !== 'blob';
+  return linear !== null && !await hasFormatTrailer(git, linear);
+}
 const UPLOAD_MACS_FILE = 'upload-macs.json';
 
 export interface MarkNotice {
@@ -604,9 +622,14 @@ export function parseInitialSyncProgress(message: string): { tracked: Oid | null
   };
 }
 
-/** The progress recorded by an unfinished initial sync, when `commit` records it. */
+/**
+ * The progress recorded by an unfinished initial sync, when `commit` records it. Version 1.0.x's progress is none:
+ * its documents are titled with their folders' paths, so an initial sync starts over instead of resuming it.
+ */
 export async function readInitialSyncProgress(git: Git, commit: Oid | null): Promise<ReturnType<typeof parseInitialSyncProgress>> {
-  return commit === null ? null : parseInitialSyncProgress(await showCommit(git, '%B', commit));
+  if (commit === null) return null;
+  const progress = parseInitialSyncProgress(await showCommit(git, '%B', commit));
+  return progress === null || await writtenBy10(git, commit) ? null : progress;
 }
 
 /**
@@ -916,7 +939,7 @@ export async function commitIds(
   checkUniqueDocumentIds(ids, folders);
   const entries = [...ids.entries()].sort(([a], [b]) => compareStrings(a, b));
   const data = Object.fromEntries(entries.map(([path, entry]) => [path, entry]));
-  const files = new Map<string, unknown>([[IDS_FILE, data]]);
+  const files = new Map<string, unknown>([[IDS_FILE, data], [FORMAT_FILE, { version: STATE_FORMAT }]]);
   const sorted = (map: ReadonlyMap<string, string>) => Object.fromEntries([...map.entries()].sort(([a], [b]) => compareStrings(a, b)));
   if (options.reserved !== undefined && options.reserved.size > 0) files.set(RESERVED_IDS_FILE, sorted(options.reserved));
   if (options.superseded !== undefined && options.superseded.size > 0) files.set(SUPERSEDED_IDS_FILE, sorted(options.superseded));

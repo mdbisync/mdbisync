@@ -69,7 +69,7 @@
       {
         "subject": "documents.title",
         "operator": "equal",
-        "expected": "e/f/moved"
+        "expected": "e › f › moved"
       },
       {
         "subject": "nesting.targetDepth",

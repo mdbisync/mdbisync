@@ -85,14 +85,16 @@ on. `cleanup-tokens` and `security-step` exist only in the action.
 ## How files and documents are matched
 
 A file's document is the live document in the file's team or project whose
-title path matches the file's path below the mapped folder, without `.md`. A
-document's title path is the titles of the pages above it and its own,
-joined by `/`: in a project mapped to `notes/`, `notes/guides/install.md`
-matches the document `install` under the page `guides`, and also a document
-titled `guides/install` at the top level, as version 1.0 wrote it
-([folder mapping](usage.md#folder-mapping)). Below the top level, a page
-whose own title holds `/` is one step of the path: the page `a/b` matches the
-folder `a%2Fb`, not the page `b` under `a`. A folder's `README.md` matches
+titles match the file's path below the mapped folder: one page title for each
+folder, then the document's own title for the file name without `.md`. In a
+project mapped to `notes/`, `notes/guides/install.md`
+matches the document `install` under the page `guides`
+([folder mapping](usage.md#folder-mapping)). A title that holds `/` is one
+step of the path: the document `a/b` matches the file `a%2Fb.md` and the
+page `a/b` the folder `a%2Fb`, never the page `b` under `a`; a document
+titled `guides/install` at the top level matches no file in `guides/`. A
+name that is the encoding of a title is compared as that title
+([file names for titles](usage.md#file-names-for-titles)). A folder's `README.md` matches
 its folder's page, and a page that matches a folder without a `README.md`
 is kept as that folder's page. Titles are compared after Unicode
 normalization (NFC). Documents in trash or archived are ignored.

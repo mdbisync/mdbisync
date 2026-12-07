@@ -212,6 +212,21 @@ describe('folder mapping', () => {
     });
   });
 
+  it('leaves out a name and the encoding of the same title under one parent', () => {
+    const mapping = mapTree({
+      'docs/README.md': team('DOCS'),
+      'docs/100%.md': 'one',
+      'docs/100%25.md': 'two',
+      'docs/ops%2Frunbook.md': 'three',
+      'docs/ops/runbook.md': 'four, under the page ops',
+    });
+    const leftOut = Object.fromEntries(mapping.leftOut.map((file) => [file.path, [file.rule, file.collidesWith]]));
+    assert.deepEqual(leftOut, {
+      'docs/100%.md': ['duplicate-title', ['docs/100%25.md']],
+      'docs/100%25.md': ['duplicate-title', ['docs/100%.md']],
+    });
+  });
+
   it('names at most three other files of a larger collision and counts the rest', () => {
     const names = ['Guide', 'guide', 'GUIDE', 'gUide', 'guIde'];
     const mapping = mapTree({ 'docs/README.md': team('DOCS'), ...Object.fromEntries(names.map((name) => [`docs/${name}.md`, name])) });
@@ -369,7 +384,7 @@ describe('nesting', () => {
       'docs/guides/setup.md': { parent: 'docs/guides', title: 'setup' },
       'docs/plan.md': { parent: null, title: 'plan' },
       'docs/plan/q1.md': { parent: 'docs/plan', title: 'q1' },
-      'docs/a/b/c/d/e/f.md': { parent: 'docs/a/b/c/d', title: 'e/f' },
+      'docs/a/b/c/d/e/f.md': { parent: 'docs/a/b/c/d', title: 'e › f' },
     });
     // The 1.0.x title path stays for the initial sync and the reports.
     assert.equal(mapping.documents.find((document) => document.path === 'docs/guides/setup.md')?.title, 'guides/setup');

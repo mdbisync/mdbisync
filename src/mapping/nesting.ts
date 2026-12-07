@@ -2,18 +2,21 @@
 // project folder, or the team folder for team documents), each folder is a
 // parent document and each file a document under its folder's parent. Linear
 // nests documents five levels deep, counting the top one, so the first four
-// folders are parents and the rest of a deeper path is joined into the title
-// with `/`. A folder's `README.md` is the parent's text; a folder without one
-// gets a generated heading that lives only in Linear.
+// folders are parents and the names of a deeper path are joined into the
+// fifth-level title with " › " (`tailTitle`). A `/` in a title is an ordinary
+// character, written `%2F` in names. A folder's `README.md` is the parent's
+// text; a folder without one gets a generated heading that lives only in
+// Linear.
 //
 // Every path here is relative to the zone folder. The functions are pure: they
-// read no tree and call no API. Titles come from names as they are: the sync
-// never renames a document only because its file or folder name encodes the
-// title differently.
+// read no tree and call no API. A name that is exactly the encoding of a title
+// reads as that title; any other name is the title as it is. The sync never
+// renames a document only because its file or folder name encodes the title
+// differently.
 
 import { message } from '../messages.ts';
 import { isGitDirectoryName } from '../state/objects.ts';
-import { titleFolder } from '../sync/paths.ts';
+import { tailTitle, titleFolder, titlePath } from '../sync/paths.ts';
 import { ANNOTATION_FILE } from './annotations.ts';
 import { isMarkdownPath } from './mapping.ts';
 
@@ -89,18 +92,32 @@ export function folderNesting(folder: string): Nesting {
  * does. `%2Egithub` is titled `.github`; a name no title is written as keeps its spelling.
  */
 export function folderTitle(name: string): string {
+  return decodedName(name, titleFolder);
+}
+
+/**
+ * A file's document title: the title whose file name (`titlePath`) is that name, so `ops%2Frunbook` is titled
+ * `ops/runbook` and `Q3%3A goals` is `Q3: goals`. Any other name is the title as it is.
+ */
+export function fileNameTitle(name: string): string {
+  return decodedName(name, titlePath);
+}
+
+/** The title `encode` gives `name` back for; a title with a control character keeps its encoded spelling. */
+function decodedName(name: string, encode: (title: string) => string): string {
   let decoded: string;
   try {
     decoded = decodeURIComponent(name);
   } catch {
     return name;
   }
-  return decoded !== name && titleFolder(decoded) === name ? decoded : name;
+  // A name of encoded spaces only is no blank title: `%20.md` keeps its spelling.
+  return decoded !== name && decoded.trim() !== '' && !/[\u0000-\u001f\u007f]/.test(decoded) && encode(decoded) === name ? decoded : name;
 }
 
 /**
- * Where a file's document sits, by its path alone: under the parent of its folder, or, past the fourth folder,
- * under the fourth with the rest of the path joined into the title. A `README.md` of a parent folder is that
+ * Where a file's document sits, by its path alone: under the parent of its folder, or, at the fifth level and below,
+ * under the fourth folder with the names past it joined into a tail title. A `README.md` of a parent folder is that
  * folder's text and gets the folder's place. A sibling `dir.md` that is a folder's text needs the whole zone:
  * see `nestZone`.
  */
@@ -110,8 +127,8 @@ export function nestingOf(path: string): Nesting {
   const name = parts.pop() as string;
   if (name === ANNOTATION_FILE && isParentFolder(parts.join('/'))) return folderNesting(parts.join('/'));
   const file = name.slice(0, -EXTENSION.length);
-  if (parts.length <= PARENT_DEPTH) return { parent: parentOf(parts), title: file };
-  return { parent: parts.slice(0, PARENT_DEPTH).join('/'), title: [...parts.slice(PARENT_DEPTH), file].join('/') };
+  if (parts.length < PARENT_DEPTH) return { parent: parentOf(parts), title: fileNameTitle(file) };
+  return { parent: parts.slice(0, PARENT_DEPTH).join('/'), title: tailTitle([...parts.slice(PARENT_DEPTH), file].map(fileNameTitle)) };
 }
 
 /** The parent folders a file lies in: its first four folders. */

@@ -30,7 +30,7 @@ import { MarkdownLimitError, linearMarkersAsText, markdownBaseline } from '../fo
 import { LinearError, type LinearDocument } from '../linear/index.ts';
 import { ANNOTATION_FILE, folderOf, nearestZone } from '../mapping/annotations.ts';
 import { folderTitle, isGeneratedHeading } from '../mapping/nesting.ts';
-import { type MappedDocument, type Place, type RepositoryMapping, loadMapping } from '../mapping/index.ts';
+import { MAX_LEVELS, type MappedDocument, type Place, type RepositoryMapping, levelUnder, loadMapping } from '../mapping/index.ts';
 import {
   type GitHubRepository,
   type PullRequest,
@@ -78,10 +78,10 @@ import { cursorTime, linkVariants, prepareLfs } from '../sync/capture.ts';
 import { captureCursorTrailer, observedBlobs, observedFields, readCaptureCursor } from '../sync/recorded.ts';
 import { type SecurityFinding, type SecurityGate, checkTitle, securityGate } from '../sync/security.ts';
 import { type NestedDocument, nestedPlaces } from '../sync/nested-places.ts';
-import { conflictsIn, documentPath, pathKey, titleFile } from '../sync/paths.ts';
+import { conflictsIn, documentPath, pathKey } from '../sync/paths.ts';
 import { testStopAfterDocuments } from '../test-hooks.ts';
 import { FINAL_IDS_MESSAGE, PROGRESS_BATCH, type WriteStop, keptAnnotationTrailer, readKeptAnnotations } from './confirm.ts';
-import { type LeftOutEntry, type PageEntry, type PlanInput, SEGMENT, annotatedPlaces, listedTitlePaths, placeKey, planInitialSync, touchedTitles } from './plan.ts';
+import { type LeftOutEntry, type PageEntry, type PlanInput, SEGMENT, annotatedPlaces, listedTitleChains, listedTitlePaths, pathTitleChain, placeKey, planInitialSync, titleChainFolder, titleChainPath, touchedTitles } from './plan.ts';
 import { linksTakenInFromLinear, pathLinks, readPlainLinkProvenance } from './provenance.ts';
 import { readPlanSources } from './run.ts';
 import { checkFileTargets, FileTargetsAddedError } from './uploads.ts';
@@ -168,7 +168,13 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
     const folder = folderOfPlace(found.place);
     result.create.push({ path, title: posix.relative(folder, page.folder), place: found.place, documentId: page.documentId, fileTitle: posix.relative(folder, path).slice(0, -'.md'.length) });
   }
-  const plainPath = (title: string, place: Place) => titleFile(folderOfPlace(place), title);
+  // A document's titles, its parents' first, by id: its plain file follows them, never its title path as one string.
+  const chains = new Map(input.places.flatMap(({ documents }) => {
+    const chain = listedTitleChains(documents);
+    return documents.map((document) => [document.id, chain(document)] as const);
+  }));
+  const chainOf = (entry: { documentId: string; title: string }) => chains.get(entry.documentId) ?? [entry.title];
+  const plainPath = (entry: { documentId: string; title: string; place: Place }) => titleChainPath(folderOfPlace(entry.place), chainOf(entry));
   const named = new Map<string, string>();
 
   // An encoded name belongs to the title it encodes: `Q3%3A goals.md` is the file of `Q3: goals`, even when
@@ -185,7 +191,7 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
     const key = listedTitlePaths(documents, SEGMENT);
     return documents
       .filter((document) => !document.trashed && document.archivedAt === null && touched(place, key(document)))
-      .map((document) => [document.id, { path: plainPath(titlePath(document), place), title: titlePath(document), place, documentId: document.id }] as const);
+      .map((document) => [document.id, { path: titleChainPath(folderOfPlace(place), chains.get(document.id)!), title: titlePath(document), place, documentId: document.id }] as const);
   })).values()];
   const changedIds = new Set(changed.map((entry) => entry.documentId));
   const keepForChanged = (path: string, documentId: string) => {
@@ -199,9 +205,11 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
   const trash = [...plan.trash, ...(plan.parents ?? [])];
   const overwriteByPath = new Map(result.overwrite.map((entry) => [entry.path, entry]));
   for (const entry of oldestFirst([...trash, ...changed])) {
-    const plain = plainPath(entry.title, entry.place);
+    const plain = plainPath(entry);
     const other = overwriteByPath.get(plain);
-    if (other === undefined || placeKey(other.place) !== placeKey(entry.place) || plainPath(other.title, other.place) === plain) continue;
+    // A file already at its own document's name keeps it; a folder's README is its folder page's own file.
+    if (other === undefined || placeKey(other.place) !== placeKey(entry.place) || other.path.endsWith(`/${ANNOTATION_FILE}`)
+      || titleChainPath(folderOfPlace(other.place), pathTitleChain(folderOfPlace(other.place), other.path)) === plain) continue;
     result.overwrite = result.overwrite.filter((candidate) => candidate !== other);
     overwriteByPath.delete(plain);
     if (changedIds.has(entry.documentId)) keepForChanged(plain, entry.documentId);
@@ -221,13 +229,18 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
   const documentsOldestFirst = oldestFirst([...trash, ...changed].filter((entry) => !named.has(entry.documentId)));
   for (const entry of documentsOldestFirst) {
     const folder = folderOfPlace(entry.place);
-    const plain = plainPath(entry.title, entry.place);
+    const plain = plainPath(entry);
+    // The folder its parents' titles name, and its own title there.
+    const chain = chainOf(entry);
+    const parentFolder = titleChainFolder(folder, chain.slice(0, -1));
+    const own = chain.at(-1) as string;
     for (const [path, file] of gitOnly) {
       // Only the plain encoded name or a suffixed one (`~`) can be the rule's; `documentPath` decides.
-      if (path !== plain && !(path.startsWith(folder === '' ? '' : `${folder}/`) && path.includes('~'))) continue;
+      // A suffixed name lies in the folder its parents name.
+      if (path !== plain && !(path.startsWith(parentFolder === '' ? '' : `${parentFolder}/`) && path.includes('~'))) continue;
       if (placeKey(file.place) !== placeKey(entry.place)) continue;
       const others = new Set([...input.treePaths].filter((other) => other !== path));
-      if (documentPath(folder, entry.title, entry.documentId, others, path, invalid(entry.place)) !== path) continue;
+      if (documentPath(parentFolder, own, entry.documentId, others, path, invalid(entry.place), chain.length === MAX_LEVELS) !== path) continue;
       gitOnly.delete(path);
       if (changedIds.has(entry.documentId)) keepForChanged(path, entry.documentId);
       else {
@@ -313,7 +326,9 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
     else {
       const folder = at === undefined ? zone : at.kind === 'file' ? at.folder : posix.dirname(at.folder) === '.' ? '' : posix.dirname(at.folder);
       const title = live.get(entry.documentId)?.title ?? entry.title;
-      path = documentPath(folder, title, entry.documentId, taken, undefined, invalid(entry.place));
+      // A page at the fifth level: its title is split at the tail separator into folders and a file name.
+      const tail = at?.kind === 'file' && levelUnder(folder === zone ? null : folder.slice(zone === '' ? 0 : zone.length + 1)) === MAX_LEVELS;
+      path = documentPath(folder, title, entry.documentId, taken, undefined, invalid(entry.place), tail);
     }
     result.create.push({ path, title: entry.title, place: entry.place, documentId: entry.documentId, fileTitle: posix.relative(zone, path).slice(0, -'.md'.length) });
     occupied.add(path);
