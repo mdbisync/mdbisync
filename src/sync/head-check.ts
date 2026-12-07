@@ -84,6 +84,24 @@ export function pullRequestPathLines(paths: readonly string[], budget = Infinity
   return fittedLines(paths.slice(0, LISTED_PATHS).map((path) => `- ${codePath(path)}`), paths.length, budget);
 }
 
+/** GitHub's limit on a pull request's description, in characters. */
+const BODY_LIMIT = 65_536;
+const REPAIRS_HEADING = '\nImages converted to links or removed:\n';
+
+/**
+ * A sync pull request's description within GitHub's limit: `prefix`, the file list, the image notes (`repairs`, one
+ * list line each) and `tail` (the hidden notes the sync reads back, kept whole). The file list, then the notes, take
+ * the room left, and each keeps a count of what it leaves out.
+ */
+export function fittedDescription(prefix: string, paths: readonly string[], repairs: readonly string[], tail: string): string {
+  // Room for the notes' heading and their count, so the file list never takes all of it.
+  const reserved = repairs.length === 0 ? 0 : REPAIRS_HEADING.length + `- and ${repairs.length} more\n`.length;
+  const listed = `${pullRequestPathLines(paths, BODY_LIMIT - prefix.length - 1 - reserved - tail.length).join('\n')}\n`;
+  if (repairs.length === 0) return `${prefix}${listed}${tail}`;
+  const noted = fittedLines(repairs, repairs.length, BODY_LIMIT - prefix.length - listed.length - REPAIRS_HEADING.length - 1 - tail.length);
+  return `${prefix}${listed}${REPAIRS_HEADING}${noted.join('\n')}\n${tail}`;
+}
+
 /**
  * The first of `items` list lines that fit in `budget` characters (joined by line breaks), and `- and N more` for the
  * rest of `total`.

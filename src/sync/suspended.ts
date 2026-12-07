@@ -9,7 +9,7 @@ import { findFileLinks } from '../initial-sync/uploads.ts';
 import { MARKDOWN_EXTENSION, isRegularFile } from '../mapping/index.ts';
 import { MAPPING_BUDGET_BYTES, MAPPING_FILE_BYTES, MAPPING_TREE_BYTES, MappingBlobBudget, MappingBlobBudgetError, readableBlob } from '../mapping/blobs.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
-import { checkPushScope, fittedLines, pullRequestPathLines, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
+import { checkPushScope, fittedDescription, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { PullRequestError, closePullRequestAtHead, ensurePullRequest, findOpenPullRequest, mergeInProgress, mergePullRequest, readChecks, waitForChecks, updatePullRequest, type GitHubRepository } from '../pull-request/index.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { checkpoint } from '../test-hooks.ts';
@@ -29,22 +29,9 @@ export const LINEAR_INTAKE_MESSAGE = "Take Linear's changes to suspended documen
 /** A commit of the sync's own on a suspended head whose earlier checks are unknown: its push runs the checks again. */
 export const SUSPENDED_CHECKS_AGAIN_MESSAGE = 'Run the checks again on suspended changes';
 
-/** GitHub's limit on a pull request's description, in characters. */
-const BODY_LIMIT = 65_536;
-const REPAIRS_HEADING = '\nImages converted to links or removed:\n';
-
-/**
- * Fits the file list, then the image notes (`repairs`, one list line each), between the introduction and the `tail`
- * (the hidden notes the sync reads back) in the GitHub description; each list keeps a count of what it leaves out.
- */
+/** Fits the file list and the image notes (`repairs`) around the introduction and the hidden notes (`tail`). */
 export function suspendedPullRequestBody(intro: string, paths: readonly string[], repairs: readonly string[], tail: string): string {
-  const prefix = `${intro}\n\n`;
-  // Room for the notes' heading and their count, so the file list never takes all of it.
-  const reserved = repairs.length === 0 ? 0 : REPAIRS_HEADING.length + `- and ${repairs.length} more\n`.length;
-  const listed = `${pullRequestPathLines(paths, BODY_LIMIT - prefix.length - 1 - reserved - tail.length).join('\n')}\n`;
-  if (repairs.length === 0) return `${prefix}${listed}${tail}`;
-  const noted = fittedLines(repairs, repairs.length, BODY_LIMIT - prefix.length - listed.length - REPAIRS_HEADING.length - 1 - tail.length);
-  return `${prefix}${listed}${REPAIRS_HEADING}${noted.join('\n')}\n${tail}`;
+  return fittedDescription(`${intro}\n\n`, paths, repairs, tail);
 }
 
 export interface SuspendedResult {
