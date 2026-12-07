@@ -7,7 +7,7 @@ import { CHECK_NAME } from '../../test/corpus/check-workflow.ts';
 import { pullRequestBody as initialSyncBody, type ReversePlan, type ReverseResult } from '../initial-sync/reverse.ts';
 import { type FakeCheck } from '../setup/test-helpers.ts';
 import { type CaptureResult, renderCapture } from './capture.ts';
-import { codePath } from './head-check.ts';
+import { codePath, unverifiedNote, withUnverifiedNote } from './head-check.ts';
 import { type PullRequestResult, pullRequestBody, renderPullRequest } from './pull-request.ts';
 import { pullRequestHarness, CANARY, SYNC_BRANCH } from './pull-request-test-helpers.ts';
 import { suspendedPullRequestBody } from './suspended.ts';
@@ -135,6 +135,46 @@ describe('sync: names in pull request descriptions and the summary', () => {
     assert.ok(full.length <= 65_536, `Sync body is ${full.length} characters`);
     assert.ok(full.endsWith(`<!-- head: sha=${head} since=2026-02-01T00:00:00.000Z -->\n`));
     assert.match(full, /^- and \d+ more\n\nImages converted to links or removed:\n- and 600 more\n/m);
+  });
+
+  it('fits the "does not merge" note into a description already at the limit, and keeps the counts right', () => {
+    const directory = 'field notes and reference material/'.repeat(10);
+    const paths = Array.from({ length: 20 }, (_, index) => `${directory}Note ${index}.md`);
+    const rewriteNotes = Array.from({ length: 600 }, (_, index) => `- ${codePath(`${directory}Image ${index}.md`)}: image 1 of 1 (line 3).`);
+    const head = 'a'.repeat(40);
+    const full = pullRequestBody(paths, null, { head, since: new Date('2026-02-01T00:00:00Z'), held: null, checks: [], rewriteNotes });
+    assert.ok(full.length > 65_000);
+    const body = withUnverifiedNote(full, ['.github/workflows/build.yml']);
+    assert.ok(body.length <= 65_536, `Sync body is ${body.length} characters`);
+    assert.ok(body.endsWith(`\n\n${unverifiedNote(['.github/workflows/build.yml'])}\n`));
+    assert.match(body, new RegExp(`^<!-- head: sha=${head} since=2026-02-01T00:00:00.000Z -->$`, 'm'));
+    const noted = body.split('\nImages converted to links or removed:\n')[1]!.split('\n').filter((line) => line.startsWith('- '));
+    const shown = noted.length - 1;
+    assert.equal(noted.at(-1), `- and ${rewriteNotes.length - shown} more`);
+    assert.deepEqual(noted.slice(0, shown), rewriteNotes.slice(0, shown));
+    // Noted again on the next push: the paragraph is replaced, and the description still fits.
+    assert.equal(withUnverifiedNote(body, ['.github/workflows/build.yml']), body);
+  });
+
+  it('fits the "does not merge" note into a description stored with CRLF, or one without lists to cut', () => {
+    const directory = 'field notes and reference material/'.repeat(10);
+    const rewriteNotes = Array.from({ length: 600 }, (_, index) => `- ${codePath(`${directory}Image ${index}.md`)}: image 1 of 1 (line 3).`);
+    const head = 'a'.repeat(40);
+    const workflow = ['.github/workflows/build.yml'];
+    const full = pullRequestBody(['notes/one.md'], null, { head, since: new Date('2026-02-01T00:00:00Z'), held: null, checks: [], rewriteNotes }).replaceAll('\n', '\r\n');
+    const body = withUnverifiedNote(full, workflow);
+    assert.ok(body.length <= 65_536, `Sync body is ${body.length} characters`);
+    const counts = body.split('\n').filter((line) => /^- and \d+ more\r?$/.test(line));
+    assert.equal(counts.length, 1, counts.join(' | '));
+    const shown = body.split('\n').filter((line) => line.startsWith('- `') && line.includes('Image ')).length;
+    assert.equal(counts[0], `- and ${rewriteNotes.length - shown} more\r`);
+
+    // A long text someone wrote, with no list lines: only the hidden notes stay, with the note.
+    // A comment over several lines is not kept: its opening line alone would hide the note after it.
+    const written = `<!--\nsomeone's draft\n-->\n${'A paragraph someone wrote. '.repeat(3_000)}\n\n<!-- head: sha=${head} since=2026-02-01T00:00:00.000Z -->\n`;
+    const kept = withUnverifiedNote(written, workflow);
+    assert.ok(kept.length <= 65_536, `Sync body is ${kept.length} characters`);
+    assert.equal(kept, `<!-- head: sha=${head} since=2026-02-01T00:00:00.000Z -->\n\n${unverifiedNote(workflow)}\n`);
   });
 
   it('writes every name in the summary as one code span on its line', () => {
