@@ -76,7 +76,7 @@ import { dropUnverifiedReleases } from './release-provenance.ts';
 import { cleanMergeAfterHookFixes, knownIdLookup, mergeBaseOf, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import { onlyHookFixes } from './fix-hooks.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
-import { checkPushScope, codePath, DescriptionTooLong, UnverifiedHead, fittedDescription, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
+import { checkPushScope, codePath, DescriptionTooLong, UnverifiedHead, fittedDescription, fitting, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { message } from '../messages.ts';
 import { recordsUnmergedMove } from './tracked-places.ts';
 import { type PullRequestCode } from '../codes.ts';
@@ -202,7 +202,7 @@ export interface PullRequestFailure {
 }
 
 const EPISODE_UNVERIFIED_ADVICE = "The sync did not sign the suspended state of these documents: it was written by a version before the sync signed it, by someone else, or under another `linear-client-secret`. They stay suspended, with every path that state lists, and nothing else of it is used. Delete the suspended branch; the next run builds it again from the tracked branch and Linear, and signs it.";
-const DESCRIPTION_TOO_LONG_ADVICE = "GitHub takes 65,536 characters, and the sync keeps the name and publisher of each check in a hidden note there, as the merge depends on them. Use fewer or shorter check names (a matrix job's name holds each of its values); a later run updates the pull request.";
+const DESCRIPTION_TOO_LONG_ADVICE = "GitHub takes 65,536 characters, and the sync keeps the name and publisher of each check in a hidden note there, as the merge depends on them. Use fewer or shorter check names (a matrix job's name holds each of its values). The names that ran on earlier heads stay expected until the sync pushes on a head where only the new names ran; each push of the sync takes a Linear change or the tracked branch merged in.";
 const BASES_UNKNOWN_ADVICE = "The suspended branch's head is not one the sync recorded its merge bases for: someone reset or replaced the branch, the state was written by a version before the sync signed its pushes, or `linear-client-secret` changed. Its documents stay suspended. Delete the suspended branch; the next run builds it again from the tracked branch and Linear.";
 
 export function pullRequestFailure(result: PullRequestResult | undefined): PullRequestFailure | null {
@@ -441,8 +441,12 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
     }
     if (head !== sync && pushUnverified.length > 0) {
       if (sync !== null) {
-        const {pullRequest, opened} = await ensurePullRequest(github, {head: config.syncBranch, base: config.trackedBranch, title: SYNC_PULL_REQUEST_TITLE, body: withUnverifiedNote(open?.body ?? '', pushUnverified)});
-        result.pullRequest = {number: pullRequest.number, url: pullRequest.url, opened};
+        // A description that cannot hold the note is not sent: the head waits for a person either way.
+        const body = fitting(() => withUnverifiedNote(open?.body ?? '', pushUnverified));
+        if (body !== undefined) {
+          const {pullRequest, opened} = await ensurePullRequest(github, {head: config.syncBranch, base: config.trackedBranch, title: SYNC_PULL_REQUEST_TITLE, body});
+          result.pullRequest = {number: pullRequest.number, url: pullRequest.url, opened};
+        }
       }
       return {...result, code: 'head-unverified', unverified: pushUnverified};
     }
@@ -489,9 +493,10 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
       if (verdict.state === 'red') {
         result.redMain = verdict.checks;
         const hold: RedMainHold = { head, main: tracked, checks: verdict.checks.map(({ name }) => name) };
-        const body = pullRequestBody(result.paths, earlier, { head, since, held: hold, checks: expected.observed, rewriteNotes, recordMove });
+        // A hold note that no longer fits is not written, as one GitHub refused.
+        const body = fitting(() => pullRequestBody(result.paths, earlier, { head, since, held: hold, checks: expected.observed, rewriteNotes, recordMove }));
         try {
-          if (body !== pullRequest.body) await updatePullRequest(github, pullRequest.number, { title: SYNC_PULL_REQUEST_TITLE, body });
+          if (body !== undefined && body !== pullRequest.body) await updatePullRequest(github, pullRequest.number, { title: SYNC_PULL_REQUEST_TITLE, body });
         } catch (error) {
           // The hold is what this run reports; an unrecorded note is written again by the next run.
           if (!(error instanceof PullRequestError)) throw error;
@@ -549,8 +554,10 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
       // this head. It is not noted, so a later run that meets it again does not take it for a repeated refusal.
       if (mergeInProgress(merge)) return { ...refused, code: 'merge-refused' };
       if (earlier !== null && earlier.status === refusal.status && earlier.reason === refusal.reason) return { ...refused, code: 'merge-blocked' };
+      // A refusal note that no longer fits is not written, as one GitHub refused.
+      const body = fitting(() => pullRequestBody(result.paths, refusal, { head, since, held: stillHeld, checks: expected.observed, rewriteNotes, recordMove }));
       try {
-        await updatePullRequest(github, pullRequest.number, { title: SYNC_PULL_REQUEST_TITLE, body: pullRequestBody(result.paths, refusal, { head, since, held: stillHeld, checks: expected.observed, rewriteNotes, recordMove }) });
+        if (body !== undefined) await updatePullRequest(github, pullRequest.number, { title: SYNC_PULL_REQUEST_TITLE, body });
       } catch (error) {
         // The refusal is what this run reports; an unrecorded note only means a later run notes it again.
         if (!(error instanceof PullRequestError)) throw error;
@@ -998,7 +1005,7 @@ export function renderPullRequest(result: PullRequestResult): string[] {
       );
       break;
     case 'description-too-long':
-      if (result.suspended?.code !== 'description-too-long') lines.push(`Setup error: the sync pull request's description cannot name every check its head must pass. ${DESCRIPTION_TOO_LONG_ADVICE}`);
+      if (result.suspended?.code !== 'description-too-long') lines.push(`Setup error: the description of the sync pull request, or of the suspended one a failed batch would join, cannot name every check its head must pass. ${DESCRIPTION_TOO_LONG_ADVICE}`);
       break;
     case 'initial-pull-request-pending':
       lines.push('The sync branch holds an initial sync from Linear that a person has not merged yet. The sync adds nothing to it and writes nothing to Linear until it is merged.');

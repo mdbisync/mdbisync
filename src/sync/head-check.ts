@@ -110,7 +110,17 @@ export function fittedDescription(prefix: string, paths: readonly string[], repa
 export class DescriptionTooLong extends Error {
   /** The description's length with its lists cut to their counts. */
   readonly length: number;
-  constructor(length: number) { super(); this.length = length; }
+  constructor(length: number) { super(String(length)); this.name = 'DescriptionTooLong'; this.length = length; }
+}
+
+/** The description `build` makes, or undefined when it does not fit: for a note the run can leave unwritten. */
+export function fitting(build: () => string): string | undefined {
+  try {
+    return build();
+  } catch (error) {
+    if (error instanceof DescriptionTooLong) return undefined;
+    throw error;
+  }
 }
 
 function withinLimit(body: string): string {
@@ -141,9 +151,12 @@ export function unverifiedList(paths: readonly string[]): string {
   return paths.length > LISTED_UNVERIFIED ? `${named} and ${paths.length - LISTED_UNVERIFIED} more` : named;
 }
 
-/** The paragraph a sync pull request's description gets when the sync leaves its merge to a person. */
-export function unverifiedNote(paths: readonly string[]): string {
-  return `The sync does not merge this pull request: it also changes files that are not synchronized documents or their assets (${paths.length}): ${unverifiedList(paths)}. A person reviews and merges it, or removes those changes from this branch.`;
+/**
+ * The paragraph a sync pull request's description gets when the sync leaves its merge to a person; with `listed` false,
+ * the count of the files without their names, for a description that has no room for them.
+ */
+export function unverifiedNote(paths: readonly string[], listed = true): string {
+  return `The sync does not merge this pull request: it also changes files that are not synchronized documents or their assets (${paths.length})${listed ? `: ${unverifiedList(paths)}` : ''}. A person reviews and merges it, or removes those changes from this branch.`;
 }
 
 /**
@@ -176,9 +189,14 @@ export async function unverifiedPaths(git: Git, before: Oid | string, after: Oid
 
 /** Replace the previous scope notice rather than accumulating stale path lists. */
 export function withUnverifiedNote(body: string, paths: readonly string[]): string {
-  const note = `\n\n${unverifiedNote(paths)}\n`;
   const kept = body.split('\n').filter(line => !line.startsWith('The sync does not merge this pull request:')).join('\n').trimEnd();
-  return withinLimit(`${shortened(kept, BODY_LIMIT - note.length)}${note}`);
+  const noted = (listed: boolean) => {
+    const note = `\n\n${unverifiedNote(paths, listed)}\n`;
+    return `${shortened(kept, BODY_LIMIT - note.length)}${note}`;
+  };
+  // Without room for the names, the note keeps their count: the run summary names them.
+  const full = noted(true);
+  return withinLimit(full.length <= BODY_LIMIT ? full : noted(false));
 }
 
 /**

@@ -1849,7 +1849,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    */
   function parkedNow(): Map<string, string> {
     const top = topInGit();
-    return new Map([...nextParked].filter(([id]) => !trashedIds.has(id) && (placed?.detaching.has(id) === true || (givenParent(id, inPlaces.get(id)?.parentId) === null && !top.has(id)))));
+    // A page someone trashed or archived in Linear is not live: it holds no parent, unless its detach is unanswered.
+    const gone = (id: string) => { const page = inPlaces.get(id); return page !== undefined && (page.trashed || page.archivedAt !== null); };
+    return new Map([...nextParked].filter(([id]) => !trashedIds.has(id) && (placed?.detaching.has(id) === true || (!gone(id) && givenParent(id, inPlaces.get(id)?.parentId) === null && !top.has(id)))));
   }
 
   /** The pages git puts at the top level of their place: one parked there is where git has it, and is not parked. */

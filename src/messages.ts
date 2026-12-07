@@ -86,7 +86,7 @@ export const MESSAGES = {
   'pull-request.head-unverified': 'waits for a person ({code}): the sync pull request also changes files that are not synchronized documents or their assets ({files}); a person reviews and merges it',
   'pull-request.push-rejected': 'setup error ({code}): GitHub refused the push to the sync branch ({reason}); let the sync\'s GitHub App push to it',
   'pull-request.github-refused': 'setup error ({code}): GitHub refused a request for the sync pull request (HTTP {status}); the job summary names it',
-  'pull-request.description-too-long': "setup error ({code}): the checks the sync pull request's head must pass do not fit in its description; GitHub takes 65,536 characters. Use fewer or shorter check names",
+  'pull-request.description-too-long': "setup error ({code}): the checks a sync pull request's head must pass do not fit in its description; GitHub takes 65,536 characters. Use fewer or shorter check names",
   'pull-request.suspended-asset-discovery': 'the batch stays suspended ({code}). {reason}',
   'pull-request.suspended-episode-unverified': "waits for a person ({code}): the sync did not sign the suspended state of {documents}; delete the suspended branch and the next run builds it again",
   'pull-request.suspended-bases-unknown': "waits for a person ({code}): the suspended branch's head is not one the sync recorded its merge bases for; delete the suspended branch and the next run builds it again",

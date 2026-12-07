@@ -9,7 +9,7 @@ import { findFileLinks } from '../initial-sync/uploads.ts';
 import { MARKDOWN_EXTENSION, isRegularFile } from '../mapping/index.ts';
 import { MAPPING_BUDGET_BYTES, MAPPING_FILE_BYTES, MAPPING_TREE_BYTES, MappingBlobBudget, MappingBlobBudgetError, readableBlob } from '../mapping/blobs.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
-import { checkPushScope, fittedDescription, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
+import { checkPushScope, fittedDescription, fitting, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { PullRequestError, closePullRequestAtHead, ensurePullRequest, findOpenPullRequest, mergeInProgress, mergePullRequest, readChecks, waitForChecks, updatePullRequest, type GitHubRepository } from '../pull-request/index.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { checkpoint } from '../test-hooks.ts';
@@ -519,11 +519,11 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
   const pushUnverified = await unverifiedPaths(git, tracked, head, context.mapping.zones);
   if (pushUnverified.length > 0) {
     const open = await findOpenPullRequest(options.github, suspendedBranch(options.config), options.config.trackedBranch);
-    const pr = previous === null ? undefined : (await ensurePullRequest(options.github, {head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body: withUnverifiedNote(open?.body ?? '', pushUnverified)})).pullRequest;
+    const body = fitting(() => withUnverifiedNote(open?.body ?? '', pushUnverified));
+    const pr = previous === null || body === undefined ? undefined : (await ensurePullRequest(options.github, {head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body})).pullRequest;
     return {paths: [...paths].sort(), checks: [], code: 'head-unverified', unverified: pushUnverified, ...(pr === undefined ? {} : {pullRequest: {number: pr.number, url: pr.url}})};
   }
-  const changed = await push(context, options, ids, head, previous, bases);
-  const result: SuspendedResult = { paths: [...paths].sort(), checks: [], changed };
+  const sorted = [...paths].sort();
   const open = await findOpenPullRequest(options.github, suspendedBranch(options.config), options.config.trackedBranch);
   const old = /^<!-- suspended merge refused: head=([0-9a-f]+) base=([0-9a-f]+) status=(\d+) reason=([^\s]*) -->\r?$/m.exec(open?.body ?? '');
   const earlier = old?.[1] === head && old?.[2] === tracked ? old : null;
@@ -539,9 +539,12 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
   const held = unverified.length === 0 ? '' : `\n${unverifiedNote(unverified)}\n`;
   const intro = 'Changes on hold until their checks pass.';
   const tail = `${held}${earlier === null ? '' : `\n${earlier[0]}\n`}\n${headNote(head, since, expected.observed)}\n`;
+  // Built before the push: a description GitHub would refuse leaves the lane as it was.
+  const body = suspendedPullRequestBody(intro, sorted, view.notes, tail);
+  const changed = await push(context, options, ids, head, previous, bases);
+  const result: SuspendedResult = { paths: sorted, checks: [], changed };
   const { pullRequest, opened } = await ensurePullRequest(options.github, {
-    head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE,
-    body: suspendedPullRequestBody(intro, result.paths, view.notes, tail),
+    head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body,
   });
   result.pullRequest = { number: pullRequest.number, url: pullRequest.url };
   if (unverified.length > 0) return { ...result, code: 'head-unverified', unverified };
@@ -581,10 +584,9 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
     if (mergeInProgress(merged)) return { ...result, code: 'merge-refused', status: merged.status, reason: merged.reason, waiting: true };
     const repeated = earlier !== null && Number(earlier[3]) === merged.status && earlier[4] === encodeURIComponent(merged.reason);
     const code = repeated ? 'merge-blocked' : 'merge-refused';
-    if (!repeated) await updatePullRequest(options.github, pullRequest.number, {
-      title: SUSPENDED_TITLE,
-      body: suspendedPullRequestBody(intro, result.paths, view.notes, `${tail}\n<!-- suspended merge refused: head=${head} base=${tracked} status=${merged.status} reason=${encodeURIComponent(merged.reason)} -->\n`),
-    });
+    // A refusal note that no longer fits is not written: the refusal is what this run reports.
+    const refused = repeated ? undefined : fitting(() => suspendedPullRequestBody(intro, result.paths, view.notes, `${tail}\n<!-- suspended merge refused: head=${head} base=${tracked} status=${merged.status} reason=${encodeURIComponent(merged.reason)} -->\n`));
+    if (refused !== undefined) await updatePullRequest(options.github, pullRequest.number, { title: SUSPENDED_TITLE, body: refused });
     return { ...result, code, status: merged.status, reason: merged.reason };
   }
   // A change between that read and the merge is found here: the documents stay suspended and a person is told.
@@ -662,18 +664,19 @@ export async function suspendBatch(context: RunContext, options: LaneOptions, fa
   const sortedPaths = [...paths].sort();
   if (anchor?.suspended !== undefined) anchor.suspended.paths = [...sortedPaths];
   const normal = await commit(context, options, await git.revParse(`${tracked}^{tree}`), [failed, tracked], SET_ASIDE_MESSAGE);
-  // Everything this suspension publishes is decided and nothing of it is published yet: a crash here leaves no trace.
-  await checkpoint('before-suspension-push');
-  await push(context, options, ids, head, previous, bases, { expected: failed, next: normal });
-  const closed = await closePullRequestAtHead(options.github, normalNumber, normal);
   // The new head joins the failed batch and the earlier suspended head: it expects what both registered.
   const { observed } = await expectedChecks(options.github, head, [], { pushedFrom: previous === null ? [failed] : [previous, failed] });
   // A batch joining a suspended head that holds someone else's non-document change keeps it waiting for a person.
   const unverified = await isAncestor(git, tracked, head) ? await unverifiedPaths(git, tracked, head, context.mapping.zones) : [];
   const held = unverified.length === 0 ? '' : `${unverifiedNote(unverified)}\n\n`;
+  const body = suspendedPullRequestBody(`Changes on hold: ${codeNames([...checks, ...timedOut])}.`, sortedPaths, [], `\n${held}${headNote(head, new Date(), observed)}\n`);
+  // Everything this suspension publishes is decided and nothing of it is published yet: a crash here, or a description
+  // GitHub would refuse, leaves no trace.
+  await checkpoint('before-suspension-push');
+  await push(context, options, ids, head, previous, bases, { expected: failed, next: normal });
+  const closed = await closePullRequestAtHead(options.github, normalNumber, normal);
   const { pullRequest } = await ensurePullRequest(options.github, {
-    head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE,
-    body: suspendedPullRequestBody(`Changes on hold: ${codeNames([...checks, ...timedOut])}.`, sortedPaths, [], `\n${held}${headNote(head, new Date(), observed)}\n`),
+    head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body,
   });
   const late = timedOut.length > 0 ? { timedOut } : {};
   return { paths: sortedPaths, checks, ...late, batchFailure: { head: failed, paths: batchPaths, checks: failures, ...late }, ...(!closed ? { normalClosePending: true } : {}), ...(unverified.length > 0 ? { code: 'head-unverified' as const, unverified } : {}), changed: true, pullRequest: { number: pullRequest.number, url: pullRequest.url } };

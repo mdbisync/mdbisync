@@ -186,6 +186,14 @@ describe('sync: names in pull request descriptions and the summary', () => {
     assert.throws(() => pullRequestBody(['notes/one.md'], null, notes), DescriptionTooLong);
     assert.throws(() => suspendedPullRequestBody('Changes on hold.', ['notes/one.md'], [], `\n${headNote(head, notes.since, checks)}\n`), DescriptionTooLong);
     assert.throws(() => withUnverifiedNote(headNote(head, notes.since, checks), ['.github/workflows/build.yml']), DescriptionTooLong);
+    // A note that fits leaves the scope paragraph room for its count when the names do not fit.
+    const nearly = headNote(head, notes.since, checks.slice(0, 196));
+    const long = Array.from({ length: 3 }, (_, index) => `.github/${'workflow folder '.repeat(20)}${index}.yml`);
+    assert.ok(nearly.length + unverifiedNote(long).length > 65_536 && nearly.length + unverifiedNote(long, false).length < 65_536);
+    const counted = withUnverifiedNote(nearly, long);
+    assert.ok(counted.length <= 65_536, `Sync body is ${counted.length} characters`);
+    assert.ok(counted.endsWith(`\n\n${unverifiedNote(long, false)}\n`));
+    assert.ok(counted.includes(nearly));
     // At the limit's edge, the same checks fit with the file list cut to its count.
     const fewer = checks.slice(0, 150);
     const body = pullRequestBody(Array.from({ length: 50 }, (_, index) => `notes/${'long name '.repeat(20)}${index}.md`), null, { ...notes, checks: fewer });
