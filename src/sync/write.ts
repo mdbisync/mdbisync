@@ -1127,8 +1127,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     if (captured === undefined) return false;
     const parentId = givenParent(document.id, captured.parentId);
     if (parentId !== undefined && document.parentId !== parentId) return true;
-    // A page goes with its parent: a parent this run moved to another place took it there.
-    const carried = document.parentId !== null && carriedBy(document.parentId);
+    // A page this run moved to another place is there, and so is a page under it: its parent took it along.
+    const carried = carriedBy(document.id);
     return !carried && (captured.projectId !== document.projectId || captured.teamId !== document.teamId);
   }
 
@@ -1633,7 +1633,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       // Moved since capture or since the run listed it (as this run left it), out of the synchronized places too:
       // the text waits for the next capture.
       const listed = placed?.moved.get(id) ?? inPlaces.get(id);
-      const carried = page.parentId !== null && carriedBy(page.parentId);
+      const carried = carriedBy(page.id);
       if (movedSinceCapture(page) || (listed !== undefined && (page.parentId !== listed.parentId || (!carried && (page.projectId !== listed.projectId || page.teamId !== listed.teamId))))) {
         return skip(change.path, 'edited-in-linear');
       }

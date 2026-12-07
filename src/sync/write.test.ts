@@ -951,6 +951,24 @@ describe('sync: the tracked branch to Linear', () => {
     await assertConverged();
   });
 
+  it('a folder without a README that git moves to another project with a new README takes its page there and fills it', async () => {
+    await commit({ 'eng/notes/topics/one.md': `# One\n\nThe first topic. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const page = await pageOf('eng/notes/topics');
+    const before = world.linear.documents.length;
+    await commit({ 'combined/topics/README.md': `# topics\n\nWhat the topics cover. ${CANARY}\n` }, [['eng/notes/topics', 'combined/topics']]);
+    const moved = await sync();
+    assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+    assert.deepEqual(moved.report.sync?.skipped ?? [], []);
+    assert.equal(world.linear.documents.length, before);
+    const handbook = (await documentOf('combined/guide.md')).projectId;
+    const filled = await documentOf('combined/topics/README.md');
+    assert.deepEqual([filled.id, filled.projectId, filled.parentDocumentId ?? null], [page.id, handbook, null]);
+    assert.match(filled.content ?? '', /What the topics cover/);
+    await assertTree();
+    await assertConverged();
+  });
+
   it('a folder whose README is left out gets a page with only its heading; its files go under it', async () => {
     await commit({
       'eng/notes/guides/README.md': `# Guides\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n`,
