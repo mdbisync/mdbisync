@@ -182,6 +182,15 @@ describe('nestedPlaces', () => {
     assert.deepEqual(at('p'), {kind: 'file', folder: 'g'});
   });
 
+  it('moves a root folder when its page title changes from a dash to literal %2D', () => {
+    const at = place({
+      docs: [{id: 'g', title: '%2Dnotes', parentId: null, zone: ''}, {id: 'p', title: 'p', parentId: 'g', zone: ''}],
+      folders: {g: '%2Dnotes'},
+      record: ['%2Dnotes/p.md'],
+    });
+    assert.equal(at('p')?.folder, '%252Dnotes');
+  });
+
   it('gives no folder to a document at the last level, also one with a recorded folder', () => {
     const at = place({docs: [
       {id: 'a', title: 'a', parentId: null}, {id: 'b', title: 'b', parentId: 'a'},

@@ -154,7 +154,7 @@ export function mapFiles(
     paths.push(entry.path.slice(folder === '' ? 0 : folder.length + 1));
     byZone.set(folder, paths);
   }
-  const nesting = new Map([...byZone].map(([folder, paths]) => [folder, nestZone(paths)] as const));
+  const nesting = new Map([...byZone].map(([folder, paths]) => [folder, nestZone(paths, folder === '')] as const));
   const placed: MappedDocument[] = [];
   const displaced: LeftOutFile[] = [];
   const displacedBy = new Map([...nesting].map(([folder, zone]) => [folder, new Map(zone.displaced.map((file) => [file.path, file.by]))] as const));

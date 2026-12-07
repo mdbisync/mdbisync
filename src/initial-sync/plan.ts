@@ -6,7 +6,7 @@
 import { type ContainerCapacity } from '../run/capacity.ts';
 import { lintInTree } from '../format/index.ts';
 import { LINEAR_FACTS, type LinearDocument, type LinearFacts, lengthRefusal } from '../linear/index.ts';
-import { MAX_LEVELS, type MappedDocument, type Place, type RepositoryMapping, type Zone, childFolder, folderTitle, isMarkdownPath, nestingOf } from '../mapping/index.ts';
+import { MAX_LEVELS, type MappedDocument, type Place, type RepositoryMapping, type Zone, folderTitle, isMarkdownPath, nestingOf } from '../mapping/index.ts';
 import { type ResolvedTargets, projectKey } from '../setup/index.ts';
 import { message } from '../messages.ts';
 import { documentPath, titleFile, titleFolder } from '../sync/paths.ts';
@@ -439,14 +439,16 @@ export function titleChainPath(zone: string, titles: readonly string[]): string 
 
 /** The folder a chain of parent titles names below its zone folder. */
 export function titleChainFolder(zone: string, parents: readonly string[]): string {
-  const folders = parents.map((title, index) => index === 0 ? childFolder(null, title) : titleFolder(title));
+  const folders = parents.map((title, index) => titleFolder(title, zone === '' && index === 0));
   return [zone, ...folders].filter((part) => part !== '').join('/');
 }
 
 /** The titles a file's path below its zone folder gives: its folders' page titles and its own title. */
 export function pathTitleChain(zone: string, path: string): string[] {
-  const own = nestingOf(zone === '' ? path : path.slice(zone.length + 1));
-  return [...(own.parent === null ? [] : own.parent.split('/').map(folderTitle)), own.title];
+  const rootZone = zone === '';
+  const own = nestingOf(rootZone ? path : path.slice(zone.length + 1), rootZone);
+  const parents = own.parent?.split('/').map((name, index) => folderTitle(name, rootZone && index === 0)) ?? [];
+  return [...parents, own.title];
 }
 
 /**

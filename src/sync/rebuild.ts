@@ -20,7 +20,7 @@
 
 import { lintRecorded } from '../format/index.ts';
 import { type DocumentPlace, type LinearClient, type LinearFacts, lengthRefusal } from '../linear/index.ts';
-import { MAX_LEVELS, type MappedDocument, type Nesting, type Place, childFolder, folderTitle, levelUnder } from '../mapping/index.ts';
+import { MAX_LEVELS, type MappedDocument, type Nesting, type Place, folderTitle, levelUnder } from '../mapping/index.ts';
 import { type PlaceCheck } from './tracked-places.ts';
 import { INITIAL_RECORD_SUBJECTS } from '../initial-sync/index.ts';
 import { placeId } from '../initial-sync/plan.ts';
@@ -28,7 +28,7 @@ import { type ResolvedTargets } from '../setup/index.ts';
 import { resolveTargets } from '../setup/linear.ts';
 import { type FolderIds, type Git, type IdMap, type Oid, isAncestor } from '../state/index.ts';
 import { type Side, lastSynchronized } from './merge.ts';
-import { documentPath, fileTitle } from './paths.ts';
+import { documentPath, fileTitle, titleFolder } from './paths.ts';
 import { suffixedFolder } from './placement.ts';
 
 export interface RebuildInput {
@@ -120,7 +120,7 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
       const above = slash < 0 || folder.slice(0, slash) === zone || folder.slice(0, slash).length < zone.length ? null : folder.slice(0, slash);
       const name = folder.slice(slash + 1);
       // A folder name is the title it is written for (`%2Ddraft` for `-draft`).
-      const key = keyOf(place, above, folderTitle(name));
+      const key = keyOf(place, above, folderTitle(name, slash < 0));
       const text = files.get(key);
       if (text !== undefined) textFolders.set(text, folder);
       else if (!folderSlots.has(key)) folderSlots.set(key, folder);
@@ -160,7 +160,8 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     const parent = document.parentId === null ? null : pageFolders.get(document.parentId);
     if (parent === undefined) continue;
     const key = keyOf(place, parent, fileTitle(document.title));
-    const suffixed = suffixedSlots.get(keyOf(place, parent, suffixedFolder(childFolder(null, document.title), document.id)));
+    const zone = byPlace.get(placeKeyOf(place))?.[0]?.zone;
+    const suffixed = suffixedSlots.get(keyOf(place, parent, suffixedFolder(titleFolder(document.title, zone === '' && parent === null), document.id)));
     // The folder suffixed with this page's own id is its, before a plain one another page of its title may hold.
     const path = suffixed !== undefined ? suffixed.text : files.get(key);
     const folder = suffixed !== undefined ? suffixed.folder : folderSlots.get(key);
