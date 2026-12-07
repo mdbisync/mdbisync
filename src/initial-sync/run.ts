@@ -9,6 +9,7 @@ import { readBlobs, readIds, readInitialSyncProgress, readUploads } from '../sta
 import { type InitialSyncPlan, type PlaceDocuments, type PlanInput, annotatedPlaces, leaveOutAtWrite, newFolderPages, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
 import { predictUploadLeaveOuts } from './uploads.ts';
 import { readPlainLinkProvenance } from './provenance.ts';
+import { renamesBetween } from '../sync/merge.ts';
 
 export interface PlanSources {
   input: PlanInput;
@@ -85,10 +86,18 @@ export async function planFromRepository(context: RunContext, options: { remote:
 /**
  * The ids an unfinished initial sync recorded, by path, while the `ids` ref is at its progress commit: a resumed run
  * keeps its documents by them, and matches none that waits at the top level for its file to another file by its title
- * (`PlanInput.resumedIds`).
+ * (`PlanInput.resumedIds`). With them, the files git renamed since the stopped run's tracked commit
+ * (`PlanInput.resumedRenames`).
  */
-export async function resumedIds(context: RunContext): Promise<Pick<PlanInput, 'resumedIds'>> {
+export async function resumedIds(context: RunContext): Promise<Pick<PlanInput, 'resumedIds' | 'resumedRenames'>> {
   const { git, fetched } = context;
-  if ((await readInitialSyncProgress(git, fetched.state.ids)) === null) return {};
-  return { resumedIds: new Map([...(await readIds(git, fetched.state.ids))].map(([path, entry]) => [path, entry.id])) };
+  const progress = await readInitialSyncProgress(git, fetched.state.ids);
+  if (progress === null) return {};
+  const ids = new Map([...(await readIds(git, fetched.state.ids))].map(([path, entry]) => [path, entry.id]));
+  if (progress.tracked === null || progress.tracked === fetched.tracked) return { resumedIds: ids };
+  // A file renamed onto a path the stopped run recorded too keeps that path's own document.
+  // Without the stopped run's commit (the branch was rewritten), no rename is known: its documents stay as they are.
+  const found = await renamesBetween(git, progress.tracked, fetched.tracked).catch(() => new Map<string, string>());
+  const renames = new Map([...found].filter(([, renamed]) => !ids.has(renamed)));
+  return { resumedIds: ids, ...(renames.size === 0 ? {} : { resumedRenames: renames }) };
 }

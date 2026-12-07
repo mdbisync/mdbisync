@@ -399,6 +399,27 @@ describe('planInitialSync: nested title paths', () => {
     assert.equal(plan.trash.some((entry) => entry.documentId === 'older'), false);
   });
 
+  it('a resumed plan gives no file the waiting document of a file deleted since the stop', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['eng/0/A.md', 'child']]) });
+    assert.ok(plan.create.some((entry) => entry.path === 'eng/A.md'));
+    assert.equal([...plan.overwrite, ...plan.trash, ...plan.leftOut, ...(plan.parents ?? [])].some((entry) => entry.documentId === 'child'), false);
+    assert.equal(plan.adopted, undefined);
+  });
+
+  it('a resumed plan gives the waiting document of a file renamed since the stop to the renamed file', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/B.md': '# Child\n', 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const input = { mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }], resumedIds: new Map([['eng/0/A.md', 'child']]) };
+    const plan = planInitialSync({ ...input, resumedRenames: new Map([['eng/0/A.md', 'eng/0/B.md']]) });
+    assert.deepEqual(plan.adopted, [{ path: 'eng/0/B.md', documentId: 'child', from: 'eng/0/A.md' }]);
+    assert.equal([...plan.overwrite, ...plan.trash].some((entry) => entry.documentId === 'child'), false);
+    // Without the rename known (the stopped run's commit is gone), it is no file's, and given to none.
+    const moved = planInitialSync(input);
+    assert.equal(moved.adopted, undefined);
+    assert.equal(moved.overwrite.some((entry) => entry.documentId === 'child'), false);
+  });
+
   it('a resumed plan checks the links of an adopted file as those of a file with a document', () => {
     const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n' });
     const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }], resumedIds: new Map([['eng/0/A.md', 'child']]) });

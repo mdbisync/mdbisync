@@ -1025,6 +1025,41 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.notEqual(ids['eng/A.md']?.id, child);
     });
 
+    for (const change of ['deleted', 'renamed', 'renamed and edited'] as const) {
+      it(`keeps the child's document out of another file when the child's file was ${change} in git before the resume`, async () => {
+        // Long enough for git to see a small edit as a rename.
+        const original = `# Child\n\n${['Under zero.', 'A second line.', 'A third line.', 'A fourth line.'].join('\n')} ${CANARY}\n`;
+        await fixture.seed({ ...NESTED, 'eng/0/A.md': original });
+        const world = fakeWorld();
+        const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '2' };
+        Object.assign(process.env, hooks);
+        try {
+          assert.equal((await run(world)).report.code, 'stopped');
+        } finally {
+          for (const name of Object.keys(hooks)) delete process.env[name];
+        }
+        const child = (await readIds())['eng/0/A.md']?.id as string;
+        assert.equal(world.linear.documents.find((d) => d.id === child)?.parentDocumentId, undefined, 'the child does not wait');
+        // Edited a little, it is still a rename to git; an edit git sees as a new file leaves it as for a deleted one.
+        const renamed = change === 'renamed and edited' ? `${original}More.\n` : original;
+        await fixture.seed(change === 'deleted' ? {} : { 'eng/0/B.md': renamed }, { remove: ['eng/0/A.md'] });
+
+        const { result, report } = await run(world);
+        assert.equal(result.exitCode, 0, result.stderr);
+        const ids = await readIds();
+        const root = world.linear.documents.find((d) => d.id === ids['eng/A.md']?.id);
+        assert.deepEqual([root?.id === child, root?.content], [false, body('eng/A.md')]);
+        const document = world.linear.documents.find((d) => d.id === child);
+        assert.deepEqual([document?.content, document?.trashed ?? false, report.initialSync?.trashed], [change === 'deleted' ? original : renamed, false, []]);
+        if (change !== 'deleted') {
+          const zero = world.linear.documents.find((d) => d.id === ids['eng/0/README.md']?.id);
+          assert.deepEqual([ids['eng/0/B.md']?.id, document?.parentDocumentId, document?.title], [child, zero?.id, 'B']);
+        } else {
+          assert.equal(Object.values(ids).some((entry) => entry.id === child), false);
+        }
+      });
+    }
+
     it('keeps the child\'s document out of another file when the child\'s file is left out on resume', async () => {
       await fixture.seed(NESTED);
       const world = fakeWorld();
