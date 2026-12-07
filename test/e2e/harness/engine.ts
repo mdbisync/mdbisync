@@ -3,8 +3,8 @@
 // behind the fault proxy and the test hooks on.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RemoteRequests } from './request-accounting.ts';
 import { COMMANDS, type CommandName } from '../../../src/commands.ts';
@@ -173,7 +173,7 @@ export function startEngine(call: EngineCall, env: NodeJS.ProcessEnv = process.e
       } catch {
         report = null;
       }
-      resolve({
+      const result: EngineResult = {
         command: call.command,
         exitCode,
         signal,
@@ -185,10 +185,67 @@ export function startEngine(call: EngineCall, env: NodeJS.ProcessEnv = process.e
         summary: read(call.summaryFile),
         report,
         ...(call.credentialFault === undefined ? {} : { credentialFault: call.credentialFault }),
-      });
+      };
+      writeEngineEvidence(call.reportFile, result, engineSecrets(call));
+      resolve(result);
     });
   });
   return { child, done, kill: stop };
+}
+
+/** The call's secrets, which no evidence or log line may hold. */
+export function engineSecrets(call: { credentials: Pick<EngineCall['credentials'], 'linearClientSecret' | 'githubToken'> }): string[] {
+  return [call.credentials.linearClientSecret, call.credentials.githubToken].filter((secret) => secret.length >= 6);
+}
+
+/** `text` with each of `secrets` replaced by `[masked]`. */
+export function maskSecrets(text: string, secrets: readonly string[]): string {
+  return secrets.reduce((masked, secret) => masked.split(secret).join('[masked]'), text);
+}
+
+/** At most this many characters of an engine run's stderr go into its evidence: the end, where a crash or a stop is. */
+export const STDERR_EVIDENCE_CHARS = 64 * 1024;
+
+/**
+ * Keeps how a local engine run ended beside its report: `exit.json` (exit
+ * code, signal, timeout, duration) and `engine.stderr`, the end of its stderr
+ * with the call's secrets masked. A report file with a suffix (`report.json.1`
+ * of a parallel run) gives both files that suffix (`exit.1.json`,
+ * `engine.1.stderr`), so parallel runs keep their own. The engine's request log
+ * lines hold no content or tokens; the night scan reads the `.stderr` file for
+ * content canaries like the run's other logs.
+ */
+export function writeEngineEvidence(reportFile: string, result: EngineResult, secrets: readonly string[]): void {
+  const suffix = /^report\.json\.(.+)$/.exec(basename(reportFile))?.[1];
+  const name = (stem: string, extension: string) => join(dirname(reportFile), suffix === undefined ? `${stem}.${extension}` : `${stem}.${suffix}.${extension}`);
+  try {
+    const { command, exitCode, signal, timedOut, durationMs } = result;
+    writeFileSync(name('exit', 'json'), `${JSON.stringify({ command, exitCode, signal, timedOut, durationMs, report: result.report !== null }, null, 2)}\n`);
+    const stderr = maskSecrets(result.stderr, secrets);
+    const kept = stderr.length > STDERR_EVIDENCE_CHARS ? `[first ${stderr.length - STDERR_EVIDENCE_CHARS} characters left out]\n${stderr.slice(-STDERR_EVIDENCE_CHARS)}` : stderr;
+    writeFileSync(name('engine', 'stderr'), kept);
+  } catch {
+    // Evidence is best effort: a run whose directory is gone still has its result.
+  }
+}
+
+/** Whether a stderr line is one of the engine's request log entries (JSON with an `operation`). */
+function isRequestLog(line: string): boolean {
+  if (!line.startsWith('{')) return false;
+  try { return typeof (JSON.parse(line) as { operation?: unknown }).operation === 'string'; }
+  catch { return false; }
+}
+
+/**
+ * The end of an engine run's stderr for a log line or a failure reason: its
+ * last `lines` lines other than request log entries, joined by " | ", at most
+ * `chars` characters (at least 2), with `secrets` masked. Empty when nothing is left.
+ */
+export function stderrTail(stderr: string, secrets: readonly string[], options: { lines?: number; chars?: number } = {}): string {
+  const kept = maskSecrets(stderr, secrets).split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '' && !isRequestLog(line));
+  const text = kept.slice(-(options.lines ?? 10)).join(' | ');
+  const chars = Math.max(options.chars ?? 1_000, 2);
+  return text.length > chars ? `…${text.slice(-(chars - 1))}` : text;
 }
 
 export async function runEngine(call: EngineCall, env?: NodeJS.ProcessEnv): Promise<EngineResult> {
