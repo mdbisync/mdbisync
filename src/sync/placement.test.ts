@@ -58,4 +58,3 @@ describe('the placement pass', () => {
     assert.deepEqual([run.done.has('p'), run.done.has('q'), run.held], [true, false, ['docs/q']]);
   });
 });
-
