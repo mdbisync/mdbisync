@@ -303,8 +303,9 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   };
   /**
    * A folder text's document the stopped run created, as its folder's page when the run leaves the text out: only one
-   * that still waits as that run left it, with its folder's title, under its parent folder's page, or at the top level
-   * when the plan adopted it there (it holds the title that run gave it, in its place). One a person renamed or moved
+   * that still waits as that run left it, with its folder's title, under its parent folder's page, at the top level
+   * for a folder at the top of its zone, or at the top level when the plan adopted it there (it holds the title that
+   * run gave it, in its place). One a person renamed or moved
    * is theirs as it is, kept reserved for the text, and the first sync takes it in where it is.
    */
   const keepCreatedPage = (path: string, document: LinearDocument) => {
@@ -312,7 +313,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const above = own?.parent ?? null;
     const abovePage = above === null ? undefined : folders.get(above)?.id ?? ids.get(folderTexts.get(above) ?? '')?.id;
     if (own !== undefined && document.title.normalize('NFC') === own.title.normalize('NFC')
-      && (document.parentId === null ? adoptedIds.get(path) === document.id : document.parentId === abovePage)) keepMatchedPage(path, document.id);
+      && (document.parentId === null ? above === null || adoptedIds.get(path) === document.id : document.parentId === abovePage)) keepMatchedPage(path, document.id);
   };
   // A page git now gives a file (a README added to its folder) is that file's document: its folder entry goes.
   const filed = new Set(plan.overwrite.map((entry) => entry.documentId));

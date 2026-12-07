@@ -1385,6 +1385,47 @@ describe('confirmed initial sync from git to Linear', () => {
       });
     }
 
+    // A folder at the top of its zone: its README's document belongs at the top level, with nothing to wait for. The
+    // stopped run created it, lost the answer, and a person edited it before the read back; on resume the README is
+    // left out as changed during the run, and the document stays the folder's one page.
+    it('keeps a top-level folder\'s README document, created with a lost answer and edited, as its folder\'s only page on resume', async () => {
+      await fixture.seed(NESTED);
+      const world = fakeWorld();
+      const fault = { dropped: undefined as string | undefined };
+      const wrap = (fetch: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
+        const request = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { input?: { id?: string; title?: string } } } : undefined;
+        if (fault.dropped === undefined && request?.operationName === 'CreateDocument' && request.variables?.input?.title === '0') {
+          fault.dropped = request.variables.input.id;
+          await fetch(input, init);
+          const document = world.linear.documents.find((d) => d.id === fault.dropped)!;
+          document.content = `${document.content ?? ''}\n\nTyped in Linear.`;
+          touch(document);
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
+        }
+        return fetch(input, init);
+      };
+      const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '3' };
+      Object.assign(process.env, hooks);
+      try {
+        assert.equal((await run(world, {}, wrap)).report.code, 'stopped');
+      } finally {
+        for (const name of Object.keys(hooks)) delete process.env[name];
+      }
+      const page = fault.dropped as string;
+      assert.ok(page !== undefined, 'the fault never fired');
+      assert.equal(world.linear.documents.find((d) => d.id === page)?.parentDocumentId, undefined);
+
+      const { result, report } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.ok(report.initialSync?.leftOutAtWrite.some((entry) => entry.path === 'eng/0/README.md' && entry.rule === 'changed-during-run'));
+      const ids = await readIds();
+      assert.equal((JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/0']?.id, page);
+      const live = world.linear.documents.filter((d) => d.trashed !== true);
+      assert.deepEqual(live.filter((d) => d.title === '0').map((d) => d.id), [page], 'a second 0 page');
+      assert.equal(live.find((d) => d.id === ids['eng/0/A.md']?.id)?.parentDocumentId, page);
+      assert.match(live.find((d) => d.id === page)?.content ?? '', /Typed in Linear\./);
+    });
+
     // A folder `eng/0/A/` added beside `eng/0/A.md` gives its page the child's title: the child is left out, and its
     // waiting document cannot go under the folder's page.
     // Only one that holds nothing but the stopped run's write goes: an edit, a comment or a page under it keeps it.
