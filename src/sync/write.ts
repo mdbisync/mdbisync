@@ -24,11 +24,11 @@ import { type ContainerCapacity, assessCapacity, capacityBlocked, containerKey, 
 import { createPendingProjects } from '../setup/linear.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { documentPath, isUntitled, keptPath, titleNamesFile } from './paths.ts';
+import { documentPath, isUntitled, keptPath, titleFolder, titleNamesFile } from './paths.ts';
 import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
 import { type DocumentPatch, type LinearClient, type LinearDocument, DocumentTooLongError, LinearCreateEditedError, LinearError, LinearStoppedError, describeLinearError, lengthRefusal } from '../linear/index.ts';
-import { MAX_LEVELS, type Place, childFolder, generatedHeading, isGeneratedHeading, levelUnder, nearestZone, placeOf } from '../mapping/index.ts';
+import { MAX_LEVELS, type Place, generatedHeading, isGeneratedHeading, levelUnder, nearestZone, placeOf } from '../mapping/index.ts';
 import { PageTree } from './depth.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { projectKey } from '../setup/index.ts';
@@ -1146,7 +1146,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   /** Whether a folder's name encodes the title or is the document's collision-suffixed name. */
   function titleNamesFolder(folder: string, document: LinearDocument): boolean {
     const name = posix.basename(folder);
-    const encoded = childFolder(null, document.title);
+    const encoded = titleFolder(document.title, !folder.includes('/'));
     return name === encoded || name === suffixedFolder(encoded, document.id);
   }
 

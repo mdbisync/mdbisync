@@ -8,9 +8,9 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
-import { childFolder, isParentFolder } from '../mapping/nesting.ts';
+import { childFolder, folderTitle, isParentFolder } from '../mapping/nesting.ts';
 import { isGitDirectoryName } from '../state/objects.ts';
-import { pathKey } from './paths.ts';
+import { pathKey, titleFolder } from './paths.ts';
 
 /** A parent folder's text file; the folder is a repository path, so its depth is the zone's business. */
 const folderTextPath = (folder: string): string => `${folder}/${ANNOTATION_FILE}`;
@@ -68,9 +68,15 @@ function textFolder(zone: string, path: string, sibling: boolean): string | unde
  * title encoding would change is kept only for a folder git holds files in (a tracked `.github` stays where git has
  * it, as files there do), and never one no document may sit in (`.`, `..`, the Git directory, `assets`).
  */
-const namesTitle = (name: string, title: string, id: string, held: boolean): boolean => name === childFolder(null, title)
-  || name === suffixed(childFolder(null, title), id)
-  || (name.normalize('NFC') === title.normalize('NFC') && (childFolder(null, name) === name || (held && !unsafeName(name))));
+function namesTitle(folder: string, title: string, id: string, held: boolean): boolean {
+  const name = posix.basename(folder);
+  const atRoot = dirname(folder) === '';
+  const encoded = titleFolder(title, atRoot);
+  if (name === encoded || name === suffixed(encoded, id)) return true;
+  if (name.normalize('NFC') !== title.normalize('NFC')) return false;
+  if (atRoot && folderTitle(name, true) !== folderTitle(name)) return false;
+  return titleFolder(name, atRoot) === name || (held && !unsafeName(name));
+}
 const unsafeName = (name: string): boolean => name === '.' || name === '..' || isGitDirectoryName(name) || name.toLowerCase() === 'assets';
 /** The folder name a parent gets when another parent took its title's name first. */
 const suffixed = (folder: string, id: string): string => `${folder}~${createHash('sha256').update(id).digest('hex').slice(0, 12)}`;
@@ -108,8 +114,8 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       return null;
     }
     const recorded = recordedFolderOf(doc);
-    const keeps = recorded !== undefined && dirname(recorded) === parent && namesTitle(posix.basename(recorded), doc.title, id, inputs.folderInRecord(recorded));
-    let folder = keeps ? recorded! : join(doc.zone, childFolder(under, doc.title));
+    const keeps = recorded !== undefined && dirname(recorded) === parent && namesTitle(recorded, doc.title, id, inputs.folderInRecord(recorded));
+    let folder = keeps ? recorded! : join(doc.zone, childFolder(under, doc.title, doc.zone === ''));
     const owner = ownerOf(pathKey(folder));
     // A page the folders store names where git now has the folder's text, read as the folder's README: git renamed a
     // file to that text, and the writer has yet to move the folder's pages under it and trash this page. Its pages
@@ -163,7 +169,7 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       // A folder's recorded README keeps it before a page the folders store still names there: git renamed a file to
       // the README, and the writer has yet to trash the page it replaced.
       const recorded = recordedFolderOf(doc);
-      const kept = recorded !== undefined && namesTitle(posix.basename(recorded), doc.title, doc.id, inputs.folderInRecord(recorded));
+      const kept = recorded !== undefined && namesTitle(recorded, doc.title, doc.id, inputs.folderInRecord(recorded));
       return {id: doc.id, rank: !kept ? 2 : readmeFolderOf(doc) !== undefined ? 0 : 1};
     })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
