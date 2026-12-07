@@ -323,6 +323,8 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // Whether a parent's text is more than its generated heading, for the documents this run read.
     const readTexts = new Map<string, boolean>();
     let placement: (id: string) => NestedPlace | undefined = () => undefined;
+    /** The folder of each parent this run places, by folder: its `README.md` and a sibling `<folder>.md` are its text's. */
+    let parentFolders = new Map<string, string>();
     const place = (docs: Iterable<LinearDocument>) => {
       const nested = new Map<string, {id: string; title: string; parentId: string | null; zone: string}>();
       const byNestedId = new Map<string, LinearDocument>();
@@ -343,6 +345,11 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
         // Nor a name a file of the record holds: no page could be put below a file.
         allowsFolder: (id, folder) => !mapping.zones.has(folder) && !recordFiles.has(pathKey(folder)) && !invalidZone(byNestedId.get(id)!, `${folder}/${ANNOTATION_FILE}`),
       });
+      parentFolders = new Map();
+      for (const id of nested.keys()) {
+        const at = placement(id);
+        if (at !== undefined && at.kind !== 'file') parentFolders.set(at.folder, id);
+      }
     };
     /** The titles of a document's live parents in its place, top first. */
     const ancestorTitles = (doc: LinearDocument): string[] => {
@@ -425,6 +432,13 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       // A parent folder's `README.md` is its parent's text, also while the parent has none: a page named `README` gets
       // another name.
       if (at?.kind === 'file' && at.folder !== folderFor(doc)) available.add(`${at.folder}/${ANNOTATION_FILE}`);
+      // Another parent's text names in this folder (its `README.md` and a sibling `<folder>.md`) are not this
+      // document's: a file there would read as that folder's text, and its pages would go under this document.
+      for (const [other, id] of parentFolders) {
+        if (id === doc.id || (posix.dirname(other) === '.' ? '' : posix.dirname(other)) !== folder) continue;
+        available.add(`${other}.md`);
+        available.add(`${other}/${ANNOTATION_FILE}`);
+      }
       // Keep Git-authored paths: moving a tracked `.github` file could disable a template.
       // An unsafe spelling only in earlier capture state must use the encoded title instead.
       const prior = old !== undefined && !mapping.files.has(old.path) && old.path.split('/').some((part) => part.toLowerCase() === '.github') ? undefined : old?.path;

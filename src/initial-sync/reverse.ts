@@ -77,7 +77,7 @@ import { checkImageRepairSize, ImageRepairBudgetError } from '../sync/image-link
 import { cursorTime, linkVariants, prepareLfs } from '../sync/capture.ts';
 import { captureCursorTrailer, observedBlobs, observedFields, readCaptureCursor } from '../sync/recorded.ts';
 import { type SecurityFinding, type SecurityGate, checkTitle, securityGate } from '../sync/security.ts';
-import { documentPath, titleFile } from '../sync/paths.ts';
+import { documentPath, pathKey, titleFile } from '../sync/paths.ts';
 import { testStopAfterDocuments } from '../test-hooks.ts';
 import { FINAL_IDS_MESSAGE, PROGRESS_BATCH, type WriteStop, keptAnnotationTrailer, readKeptAnnotations } from './confirm.ts';
 import { type LeftOutEntry, type PageEntry, type PlanInput, annotatedPlaces, placeKey, planInitialSync, touchedTitles } from './plan.ts';
@@ -244,10 +244,21 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
 
   const removed = new Set(result.remove);
   const occupied = new Set([...input.treePaths].filter((path) => !removed.has(path)));
-  for (const entry of documentsOldestFirst) {
+  // A file beside a folder (`dir.md` next to `dir/`) reads as that folder's text: it is kept for the folder's own
+  // page, a page with pages under it or one git holds the folder of, and any other document takes another name.
+  // Pages with pages are named first, so the name is free for them.
+  const parentIds = new Set((plan.parents ?? []).map((entry) => entry.documentId));
+  const aliases = new Set([
+    ...(plan.parents ?? []).map((entry) => plainPath(entry.title, entry.place)),
+    ...(plan.pages ?? []).map((page) => `${page.folder}.md`),
+  ].map(pathKey));
+  const parentsFirst = [...documentsOldestFirst.filter((entry) => parentIds.has(entry.documentId)), ...documentsOldestFirst.filter((entry) => !parentIds.has(entry.documentId))];
+  for (const entry of parentsFirst) {
     if (named.has(entry.documentId) || changedIds.has(entry.documentId)) continue;
     const folder = folderOfPlace(entry.place);
-    const path = documentPath(folder, entry.title, entry.documentId, occupied, undefined, invalid(entry.place));
+    const own = parentIds.has(entry.documentId) ? pathKey(plainPath(entry.title, entry.place)) : undefined;
+    const taken = new Set([...occupied, ...[...aliases].filter((alias) => alias !== own)]);
+    const path = documentPath(folder, entry.title, entry.documentId, taken, undefined, invalid(entry.place));
     result.create.push({ path, title: entry.title, place: entry.place, documentId: entry.documentId, fileTitle: posix.relative(folder, path).slice(0, -'.md'.length) });
     occupied.add(path);
   }

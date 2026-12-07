@@ -169,8 +169,10 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     const path = files.get(key) ?? suffixed?.text ?? (parent === null ? legacyFiles.get(legacyKeyOf(place, fileTitle(document.title))) : undefined);
     const folder = folderSlots.get(key) ?? suffixed?.folder;
     if (path !== undefined && !ids.has(path)) mapFile(path, document.id);
-    else if (folder !== undefined && !folders.has(folder) && !gone(document)) {
-      folders.set(folder, { id: document.id });
+    else if (folder !== undefined && !folders.has(folder)) {
+      // A page in trash or archived is no folder's page any more, but its pages still name its folder: their files
+      // get their ids, so the next capture takes their removal in.
+      if (!gone(document)) folders.set(folder, { id: document.id });
       pageFolders.set(document.id, folder);
     } else unmatched.push({ document, place, parent });
   }

@@ -1462,6 +1462,17 @@ describe('planning an initial sync from Linear', () => {
     treePaths: new Set(['notes/README.md', ...Object.keys(files)]),
   });
 
+  it('keeps the name beside a page\'s folder for that page: an older document of the same title takes another', () => {
+    const leaf = listed('leaf', 'guides', '2026-01-01T00:00:00Z');
+    const parent = listed('guides', 'guides', '2026-01-02T00:00:00Z');
+    const child = { ...listed('setup', 'Setup', '2026-01-03T00:00:00Z'), parentId: 'guides' };
+    const plan = planLinearToGit(input([leaf, parent, child]));
+    const paths = new Map(plan.create.map((entry) => [entry.documentId, entry.path]));
+    assert.equal(paths.get('guides'), 'notes/guides.md');
+    assert.equal(paths.get('setup'), 'notes/guides/Setup.md');
+    assert.equal(paths.get('leaf'), `notes/guides~${suffix('leaf')}.md`);
+  });
+
   it('imports a page with pages under it, as well as its pages', () => {
     const child = { ...listed('setup', 'Setup', '2026-01-02T00:00:00Z'), parentId: 'guides' };
     const plan = planLinearToGit(input([listed('guides', 'guides', '2026-01-01T00:00:00Z'), child]));
