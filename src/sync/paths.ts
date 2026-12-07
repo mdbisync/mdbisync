@@ -154,10 +154,6 @@ export function keptPath(folder: string, occupied: ReadonlySet<string>, previous
   return previous;
 }
 
-/**
- * Never overwrite an existing file, directory, or case-insensitive alias. `tail`: the document is at the fifth level
- * (see `titleFile`).
- */
 /** Whether `name` is exactly how `encode` writes another title, so a capture reads it as that title. */
 function encodesAnother(name: string, encode: (title: string) => string): boolean {
   let decoded: string;
@@ -170,6 +166,10 @@ function encodesAnother(name: string, encode: (title: string) => string): boolea
   return decoded !== name && decoded.trim() !== '' && !/[\u0000-\u001f\u007f]/.test(decoded) && encode(decoded) === name;
 }
 
+/**
+ * Never overwrite an existing file, directory, or case-insensitive alias. `tail`: the document is at the fifth level
+ * (see `titleFile`).
+ */
 export function documentPath(folder: string, documentTitle: string, id: string, occupied: ReadonlySet<string>, previous?: string, invalid: (path: string) => boolean = () => false, tail = false): string {
   const title = fileTitle(documentTitle);
   const conflicts = conflictsIn(folder, occupied, invalid);

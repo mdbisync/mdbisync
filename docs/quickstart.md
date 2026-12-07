@@ -502,9 +502,10 @@ again with `confirm` (the "Write" box) checked to write.
 
 Choose the side whose content you keep: `git-to-linear` when the files
 are the truth, `linear-to-git` when Linear's documents are. A file and a
-document match when the document's title is the file's path below its
-annotated folder, without `.md`: `docs/guides/install.md` under the
-folder `docs` is the document `guides/install`. Each direction has its own page, with the steps and
+document match when the document's page titles are the file's folders below
+its annotated folder and its own title is the file name without `.md`:
+`docs/guides/install.md` under the folder `docs` is the document `install`
+under the page `guides`. Each direction has its own page, with the steps and
 warnings: [initial sync from git to
 Linear](initial-sync-git-to-linear.md) and [from Linear to
 git](initial-sync-linear-to-git.md).

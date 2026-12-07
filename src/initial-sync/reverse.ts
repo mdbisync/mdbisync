@@ -30,7 +30,7 @@ import { MarkdownLimitError, linearMarkersAsText, markdownBaseline } from '../fo
 import { LinearError, type LinearDocument } from '../linear/index.ts';
 import { ANNOTATION_FILE, folderOf, nearestZone } from '../mapping/annotations.ts';
 import { folderTitle, isGeneratedHeading } from '../mapping/nesting.ts';
-import { MAX_LEVELS, type MappedDocument, type Place, type RepositoryMapping, levelUnder, loadMapping } from '../mapping/index.ts';
+import { MAX_LEVELS, type MappedDocument, type Place, type RepositoryMapping, levelUnder, loadMapping, nestingOf } from '../mapping/index.ts';
 import {
   type GitHubRepository,
   type PullRequest,
@@ -157,10 +157,15 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
   // A folder's page that holds a text of its own becomes the folder's README; one that holds only its generated
   // heading keeps no file. A listing holds no text (the dry run's): its pages are planned as pages.
   const listedWith = new Map(input.places.flatMap(({ place, documents }) => documents.map((document) => [document.id, { document, place }] as const)));
+  // A read document's text, an empty one (`null`) as an empty text, as capture reads it; undefined when not read.
+  const readText = (id: string): string | undefined => {
+    const content = input.read?.get(id)?.content;
+    return content === undefined ? undefined : content ?? '';
+  };
   for (const page of plan.pages ?? []) {
     const found = listedWith.get(page.documentId);
-    const content = input.read?.get(page.documentId)?.content;
-    if (found === undefined || typeof content !== 'string' || isGeneratedHeading(found.document.title, content)) {
+    const content = readText(page.documentId);
+    if (found === undefined || content === undefined || isGeneratedHeading(found.document.title, content)) {
       result.pages.push(page);
       continue;
     }
@@ -284,8 +289,8 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
     recordedPath: (id) => known.get(id),
     recordedFolder: (id) => pageFolders.get(id),
     hasText: (id) => {
-      const content = input.read?.get(id)?.content;
-      return typeof content === 'string' ? !isGeneratedHeading(live.get(id)!.title, content) : undefined;
+      const content = readText(id);
+      return content === undefined ? undefined : !isGeneratedHeading(live.get(id)!.title, content);
     },
     folderInRecord: (folder) => treeFolders.has(folder),
     // Never a folder another annotation maps, one a file holds, or one outside the document's place.
@@ -296,6 +301,19 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
   for (const id of live.keys()) {
     const at = placement(id);
     if (at !== undefined && at.kind !== 'file') parentFolders.set(id, at.folder);
+  }
+  // A folder page the title chain matched goes where its parent's folder puts it: of two parents with one title, the
+  // one in the suffixed folder takes its pages' folders there too.
+  const pageIds = new Set((plan.pages ?? []).map((page) => page.documentId));
+  for (const page of result.pages) {
+    const at = placement(page.documentId);
+    if (at?.kind === 'folder') page.folder = at.folder;
+  }
+  for (const entry of result.create) {
+    const at = placement(entry.documentId);
+    if (!pageIds.has(entry.documentId) || at?.kind !== 'text' || at.path === entry.path) continue;
+    const zone = folderOfPlace(entry.place);
+    Object.assign(entry, { path: at.path, title: posix.relative(zone, at.folder), fileTitle: posix.relative(zone, at.path).slice(0, -'.md'.length) });
   }
   const textNames = new Map<string, string>();
   for (const [id, folder] of parentFolders) for (const name of [`${folder}.md`, `${folder}/${ANNOTATION_FILE}`]) textNames.set(pathKey(name), id);
@@ -308,9 +326,64 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
     }
     return false;
   };
-  for (const entry of documentsOldestFirst) {
-    if (named.has(entry.documentId) || changedIds.has(entry.documentId)) continue;
+  const dir = (path: string): string => { const folder = posix.dirname(path); return folder === '.' ? '' : folder; };
+  /** Whether a planned file is where a document's placement puts it: in its folder, or its folder's text. */
+  const inPlace = (documentId: string, zone: string, path: string): boolean => {
+    const at = placement(documentId);
+    if (at === undefined) return true;
+    if (at.kind === 'text') return path === at.path || path === `${at.folder}.md`;
+    if (at.kind === 'folder') return dir(path) === at.folder;
+    const tail = levelUnder(at.folder === zone ? null : at.folder.slice(zone === '' ? 0 : zone.length + 1)) === MAX_LEVELS;
+    return tail ? path.startsWith(`${at.folder}/`) : dir(path) === at.folder;
+  };
+  /** The title a tracked file is the document of, below its zone folder. */
+  const fileTitleOf = (zone: string, path: string): string => nestingOf(zone === '' ? path : path.slice(zone.length + 1)).title.normalize('NFC');
+  // A file matched by its title chain belongs to the page whose parent is placed in its folder. When two parents share
+  // a title, one of them gets a suffixed folder: a page under it gives the file up and is named like a new one, and
+  // the file goes to the page placed where it is with its title, stays while that page waits for a change, and is
+  // removed when no page has it.
+  const released = new Map<string, ReverseEntry>();
+  for (const entry of [...result.overwrite]) {
+    if (inPlace(entry.documentId, folderOfPlace(entry.place), entry.path)) continue;
+    result.overwrite = result.overwrite.filter((other) => other !== entry);
+    // A page whose parent changed during the run leaves the file as it is: which page it belongs to is not settled.
+    if (waits(entry.documentId)) {
+      result.leftOut.push({ path: entry.path, rules: ['changed-during-run'], lines: [], documentId: entry.documentId });
+      continue;
+    }
+    released.set(entry.path, entry);
+    named.delete(entry.documentId);
+    if (!documentsOldestFirst.some((other) => other.documentId === entry.documentId)) {
+      documentsOldestFirst.push({ path: entry.path, title: entry.title, place: entry.place, documentId: entry.documentId });
+    }
+  }
+  oldestFirst(documentsOldestFirst);
+  /** The released file a document's placement names: its folder's text, or a file in its folder with its title. */
+  const releasedFor = (entry: { documentId: string; title: string; place: Place }): ReverseEntry | undefined => {
+    const at = placement(entry.documentId);
+    if (at === undefined || released.size === 0) return undefined;
     const zone = folderOfPlace(entry.place);
+    const title = (live.get(entry.documentId)?.title ?? entry.title).normalize('NFC');
+    for (const file of released.values()) {
+      if (placeKey(file.place) !== placeKey(entry.place)) continue;
+      if (at.kind === 'text' ? file.path === at.path : at.kind === 'folder' ? file.path === `${at.folder}/${ANNOTATION_FILE}`
+        : inPlace(entry.documentId, zone, file.path) && posix.basename(file.path) !== ANNOTATION_FILE && fileTitleOf(zone, file.path) === title) return file;
+    }
+    return undefined;
+  };
+  for (const entry of documentsOldestFirst) {
+    if (named.has(entry.documentId)) continue;
+    const zone = folderOfPlace(entry.place);
+    const file = releasedFor(entry);
+    if (file !== undefined) {
+      released.delete(file.path);
+      // A page that waits for a change leaves its file as it is, for the next run to settle.
+      if (!changedIds.has(entry.documentId) && !waits(entry.documentId)) {
+        result.overwrite.push({ path: file.path, title: entry.title, place: entry.place, documentId: entry.documentId, fileTitle: file.fileTitle });
+        continue;
+      }
+    }
+    if (changedIds.has(entry.documentId)) continue;
     if (waits(entry.documentId)) {
       result.leftOut.push({ path: documentPath(zone, entry.documentId, entry.documentId, input.treePaths), rules: ['changed-during-run'], lines: [], documentId: entry.documentId });
       continue;
@@ -333,6 +406,8 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
     result.create.push({ path, title: entry.title, place: entry.place, documentId: entry.documentId, fileTitle: posix.relative(zone, path).slice(0, -'.md'.length) });
     occupied.add(path);
   }
+  // A released file no page took has no document: it goes, as a file without one does.
+  result.remove.push(...released.keys());
   // A path a document takes again (a suffixed folder of a page whose title another page has, from an earlier import)
   // is written, not removed: the record applies removals after the files.
   const written = new Set(result.create.map((entry) => entry.path));

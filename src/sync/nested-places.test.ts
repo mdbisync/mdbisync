@@ -8,9 +8,10 @@ interface Setup {
   folders?: Record<string, string>;
   texts?: Record<string, boolean>;
   record?: string[];
+  refused?: string[];
 }
 
-function place({docs, paths = {}, folders = {}, texts = {}, record = []}: Setup) {
+function place({docs, paths = {}, folders = {}, texts = {}, record = [], refused = []}: Setup) {
   const documents = new Map(docs.map((doc) => [doc.id, {zone: 'docs', ...doc}]));
   return nestedPlaces({
     documents,
@@ -18,6 +19,7 @@ function place({docs, paths = {}, folders = {}, texts = {}, record = []}: Setup)
     recordedFolder: (id) => folders[id],
     hasText: (id) => texts[id],
     folderInRecord: (folder) => record.some((path) => path.startsWith(`${folder}/`)),
+    allowsFolder: (_id, folder) => !refused.includes(folder),
   });
 }
 
@@ -49,6 +51,16 @@ describe('nestedPlaces', () => {
     const at = place({docs: [{id: 'x', title: 'x', parentId: null}, {id: 'p', title: 'page', parentId: 'x'}], paths: {x: 'docs/x.md'}});
     assert.deepEqual(at('x'), {kind: 'text', folder: 'docs/x', path: 'docs/x/README.md'});
     assert.deepEqual(at('p'), {kind: 'file', folder: 'docs/x'});
+  });
+
+  it('gives a recorded file that gets a page the suffixed folder when a file holds its name', () => {
+    const at = place({
+      docs: [{id: 'g', title: 'guide', parentId: null}, {id: 'c', title: 'child', parentId: 'g'}],
+      paths: {g: 'docs/guide.md'}, refused: ['docs/guide'],
+    });
+    const folder = at('c')!.folder;
+    assert.match(folder, /^docs\/guide~[0-9a-f]{12}$/);
+    assert.deepEqual(at('g'), {kind: 'text', folder, path: `${folder}/README.md`});
   });
 
   it('keeps a sibling text while git has the folder', () => {

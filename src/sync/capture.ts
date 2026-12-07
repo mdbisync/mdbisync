@@ -460,8 +460,10 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       // An unsafe spelling only in earlier capture state must use the encoded title instead.
       const prior = old !== undefined && !mapping.files.has(old.path) && old.path.split('/').some((part) => part.toLowerCase() === '.github') ? undefined : old?.path;
       // Only a file the record holds: an `ids` path alone is a claim, not a file.
-      // Only in the folder it belongs in now: a page moved to another parent moves.
-      const kept = untitled && prior !== undefined && isMarkdownPath(prior) && previous.has(prior) && folderOf(prior) === folder ? keptPath(folder, available, prior, invalid) : undefined;
+      // Only in the folder it belongs in now: a page moved to another parent moves. A fifth-level page's file may lie
+      // in its tail's folders below that folder.
+      const inFolder = prior !== undefined && (tail ? prior.startsWith(`${folder}/`) : folderOf(prior) === folder);
+      const kept = untitled && inFolder && isMarkdownPath(prior!) && previous.has(prior!) ? keptPath(folder, available, prior!, invalid) : undefined;
       return kept ?? documentPath(folder, doc.title, doc.id, available, prior, invalid, tail);
     };
     // An unchanged source may link a renamed, moved or removed target. When a path changes, the documents that move

@@ -35,6 +35,7 @@ import { planInitialSync } from './plan.ts';
 import { type ReversePlan, type ReversePlanInput, PULL_REQUEST_TITLE, REVERSE_RECORD_MESSAGE, confirmLinearToGit, planLinearToGit, pullRequestBody } from './reverse.ts';
 import { renderReverseConfirmed } from './summary.ts';
 import { MARKS } from '../sync/marks.ts';
+import { nestZone } from '../mapping/nesting.ts';
 
 const CANARY = 'kx-7d20b4e1';
 const PRE_COMMIT = `repos:
@@ -1639,6 +1640,136 @@ describe('planning an initial sync from Linear', () => {
     assert.equal(paths.get('setup'), 'notes/guides/Setup.md');
     assert.equal(paths.get('second'), `${folder}/README.md`);
     assert.equal(paths.get('other'), `${folder}/Other.md`);
+  });
+
+  /** The input of a zone whose git files nest, as the mapping reads them. */
+  const nested = (documents: ReturnType<typeof listed>[], files: Record<string, string>, extra: string[] = []): ReversePlanInput => {
+    const base = input(documents, files);
+    const zone = nestZone(Object.keys(files).map((path) => path.slice('notes/'.length)));
+    const mapped = [...zone.documents].map(([relative, nesting]) => ({ path: `notes/${relative}`, oid: relative, title: nesting.title, place, nesting }));
+    return { ...base, mapping: { ...base.mapping, documents: mapped, nesting: new Map([['notes', zone]]) }, treePaths: new Set([...base.treePaths, ...extra]) };
+  };
+
+  it('overwrites a page\'s file only in its own parent\'s folder when two parents share a title', () => {
+    const first = listed('first', 'guide', '2026-01-01T00:00:00Z');
+    const second = listed('second', 'guide', '2026-01-02T00:00:00Z');
+    // The child of the newer parent is the older child: it is the first a title match would take.
+    const secondChild = { ...listed('second-child', 'child', '2026-01-03T00:00:00Z'), parentId: 'second' };
+    const firstChild = { ...listed('first-child', 'child', '2026-01-04T00:00:00Z'), parentId: 'first' };
+    const plan = planLinearToGit(nested([first, second, secondChild, firstChild], { 'notes/guide/child.md': '# child\n' }));
+    const paths = new Map([...plan.overwrite, ...plan.create].map((entry) => [entry.documentId, entry.path]));
+    const folder = `notes/guide~${suffix('second')}`;
+    // A listing holds no text: the parent that keeps git's folder is planned as its page.
+    assert.deepEqual(plan.pages, [{ folder: 'notes/guide', documentId: 'first' }]);
+    assert.equal(paths.get('second'), `${folder}/README.md`);
+    assert.equal(paths.get('first-child'), 'notes/guide/child.md');
+    assert.deepEqual(plan.overwrite.map((entry) => entry.documentId), ['first-child']);
+    assert.deepEqual(plan.remove, []);
+    assert.equal(paths.get('second-child'), `${folder}/child.md`);
+  });
+
+  it('removes a file a title match gave a page placed in another folder, when no page of its folder has its name', () => {
+    const first = listed('first', 'guide', '2026-01-01T00:00:00Z');
+    const second = listed('second', 'guide', '2026-01-02T00:00:00Z');
+    const child = { ...listed('child', 'child', '2026-01-03T00:00:00Z'), parentId: 'second' };
+    const plan = planLinearToGit(nested([first, second, child], { 'notes/guide/child.md': '# child\n' }));
+    assert.deepEqual(plan.overwrite, []);
+    assert.deepEqual(plan.create.map((entry) => [entry.documentId, entry.path]).sort(), [
+      ['child', `notes/guide~${suffix('second')}/child.md`], ['second', `notes/guide~${suffix('second')}/README.md`],
+    ]);
+    assert.deepEqual(plan.remove, ['notes/guide/child.md']);
+  });
+
+  it('keeps a matched file at the repository root where its document is placed', () => {
+    const files = { '100%.md': '# Full\n' };
+    const zone = nestZone(Object.keys(files));
+    const plan = planLinearToGit({
+      mapping: {
+        annotations: [{ folder: '', readme: 'README.md', team: 'ENG', project: 'Field notes' }],
+        zones: new Map([['', { team: 'ENG', project: 'Field notes', teamFolder: '', projectFolder: '' }]]) as never,
+        problems: [],
+        documents: [...zone.documents].map(([path, nesting]) => ({ path, oid: path, title: nesting.title, place, nesting })),
+        nesting: new Map([['', zone]]),
+        unsynced: [],
+        leftOut: [],
+        files: new Set(['README.md', ...Object.keys(files)]),
+      },
+      texts: new Map(Object.entries(files)),
+      places: [{ place, documents: [listed('full', '100%', '2026-01-01T00:00:00Z')] }],
+      treePaths: new Set(['README.md', ...Object.keys(files)]),
+    });
+    assert.deepEqual(plan.overwrite.map((entry) => [entry.documentId, entry.path]), [['full', '100%.md']]);
+    assert.deepEqual([plan.create, plan.remove], [[], []]);
+  });
+
+  it('names again a page whose suffixed file a parent in another folder gave up', () => {
+    const first = listed('first', 'guide', '2026-01-01T00:00:00Z');
+    const second = listed('second', 'guide', '2026-01-02T00:00:00Z');
+    const child = { ...listed('child', 'child', '2026-01-03T00:00:00Z'), parentId: 'second' };
+    const other = { ...listed('other', 'child', '2026-01-04T00:00:00Z'), parentId: 'second' };
+    const plan = planLinearToGit(nested([first, second, child, other], { [`notes/guide/child~${suffix('other')}.md`]: '# child\n', 'notes/guide/keep.md': '# keep\n' }));
+    const folder = `notes/guide~${suffix('second')}`;
+    const paths = new Map([...plan.overwrite, ...plan.create].map((entry) => [entry.documentId, entry.path]));
+    assert.equal(paths.get('child'), `${folder}/child.md`);
+    assert.equal(paths.get('other'), `${folder}/child~${suffix('other')}.md`);
+  });
+
+  it('keeps a file a title match gave up while the page placed there waits for a change', () => {
+    const first = listed('first', 'guide', '2026-01-01T00:00:00Z');
+    const second = listed('second', 'guide', '2026-01-02T00:00:00Z');
+    const secondChild = { ...listed('second-child', 'child', '2026-01-03T00:00:00Z'), parentId: 'second' };
+    const firstChild = { ...listed('first-child', 'child', '2026-01-04T00:00:00Z'), parentId: 'first' };
+    const plan = planLinearToGit({ ...nested([first, second, secondChild, firstChild], { 'notes/guide/child.md': '# child\n' }), changed: new Map([['first', { ...first, updatedAt: '2026-01-09T00:00:00Z' }]]) as never });
+    assert.deepEqual(plan.remove, []);
+    assert.ok(plan.leftOut.some((entry) => entry.documentId === 'first-child'), JSON.stringify(plan.leftOut));
+  });
+
+  it('gives a released file to the page of its exact title, not an older one that differs in case', () => {
+    const first = listed('first', 'guide', '2026-01-01T00:00:00Z');
+    const second = listed('second', 'guide', '2026-01-02T00:00:00Z');
+    const moved = { ...listed('moved', 'child', '2026-01-03T00:00:00Z'), parentId: 'second' };
+    const upper = { ...listed('upper', 'CHILD', '2026-01-04T00:00:00Z'), parentId: 'first' };
+    const exact = { ...listed('exact', 'child', '2026-01-05T00:00:00Z'), parentId: 'first' };
+    const plan = planLinearToGit(nested([first, second, moved, upper, exact], { 'notes/guide/child.md': '# child\n' }));
+    assert.deepEqual(plan.overwrite.map((entry) => [entry.documentId, entry.path]), [['exact', 'notes/guide/child.md']]);
+    assert.deepEqual(plan.remove, []);
+  });
+
+  it('places a matched folder page and its file under the parent its folder belongs to', () => {
+    const first = listed('first', 'guide', '2026-01-01T00:00:00Z');
+    const second = listed('second', 'guide', '2026-01-02T00:00:00Z');
+    const secondChild = { ...listed('second-child', 'child', '2026-01-03T00:00:00Z'), parentId: 'second' };
+    const firstChild = { ...listed('first-child', 'child', '2026-01-04T00:00:00Z'), parentId: 'first' };
+    const secondGrand = { ...listed('second-grand', 'grand', '2026-01-05T00:00:00Z'), parentId: 'second-child' };
+    const firstGrand = { ...listed('first-grand', 'grand', '2026-01-06T00:00:00Z'), parentId: 'first-child' };
+    const plan = planLinearToGit(nested([first, second, secondChild, firstChild, secondGrand, firstGrand], { 'notes/guide/child/grand.md': '# grand\n' }));
+    const paths = new Map([...plan.overwrite, ...plan.create].map((entry) => [entry.documentId, entry.path]));
+    const folder = `notes/guide~${suffix('second')}`;
+    assert.equal(paths.get('first-grand'), 'notes/guide/child/grand.md');
+    assert.equal(paths.get('second-grand'), `${folder}/child/grand.md`);
+    // A listing holds no texts: the folder page git's folder matched is planned as a page, the other with a README.
+    assert.deepEqual(plan.pages.map((page) => [page.documentId, page.folder]).sort(), [['first', 'notes/guide'], ['second-child', `${folder}/child`]]);
+    assert.equal(paths.get('first-child'), 'notes/guide/child/README.md');
+    assert.deepEqual(plan.remove, []);
+  });
+
+  it('gives a parent whose folder name a file takes a suffixed folder, with its pages in it', () => {
+    const parent = listed('guide', 'guide', '2026-01-01T00:00:00Z');
+    const child = { ...listed('child', 'child', '2026-01-02T00:00:00Z'), parentId: 'guide' };
+    const plan = planLinearToGit(nested([parent, child], {}, ['notes/guide']));
+    const folder = `notes/guide~${suffix('guide')}`;
+    assert.deepEqual(plan.create.map((entry) => [entry.documentId, entry.path]).sort(), [['child', `${folder}/child.md`], ['guide', `${folder}/README.md`]]);
+  });
+
+  it('reads a folder page\'s empty body as an empty text, as capture does', () => {
+    const parent = listed('guides', 'guides', '2026-01-01T00:00:00Z');
+    const child = { ...listed('setup', 'Setup', '2026-01-02T00:00:00Z'), parentId: 'guides' };
+    const plan = planLinearToGit({
+      ...nested([parent, child], { 'notes/guides/Setup.md': '# Setup\n' }),
+      read: new Map([['guides', { ...parent, content: null }], ['setup', { ...child, content: '# Setup\n' }]]) as never,
+    });
+    assert.deepEqual(plan.pages, []);
+    assert.deepEqual(plan.create.map((entry) => [entry.documentId, entry.path]), [['guides', 'notes/guides/README.md']]);
   });
 
   it('gives a page titled README under a parent another name: the folder\'s README is the parent\'s text', () => {
