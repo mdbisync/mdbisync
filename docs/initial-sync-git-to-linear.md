@@ -96,7 +96,9 @@ titled `guides/install` at the top level matches no file in `guides/`. A
 name that is the encoding of a title is compared as that title
 ([file names for titles](usage.md#file-names-for-titles)). A folder's `README.md` matches
 its folder's page, and a page that matches a folder without a `README.md`
-is kept as that folder's page. Titles are compared after Unicode
+is kept as that folder's page. So is the page a folder's `README.md` matches
+when the run leaves that `README.md` out: the page keeps its text, and the
+folder's documents go under it. Titles are compared after Unicode
 normalization (NFC). Documents in trash or archived are ignored.
 
 New documents are created under their folders' pages, and a folder's page is
@@ -108,7 +110,10 @@ created before the first document under it.
   it is: it is neither overwritten nor trashed. Newer documents with the
   same title go to trash.
 - A page that matches no file keeps the live pages under it that stay; when
-  every page under it goes to trash, it goes with them.
+  every page under it goes to trash, it goes with them. The pages go first,
+  each on its own, and the page goes only when Linear lists no live page
+  under it right before: a page the run leaves out or that arrived since
+  keeps it.
 
 ## Step 1: dry run
 
@@ -125,6 +130,7 @@ document IDs appear as inline code.
 | Table | What it means |
 | --- | --- |
 | Create | A file without a document. It will get a new document in the team or project in the **In Linear** column. |
+| Create folder pages | A folder without a `README.md` that no page matches. It will get a page holding its name as a heading, in the team or project in the **In Linear** column. Shown only when there is one. |
 | Overwrite | A file with a document. The document, named in the **Document** column by id, will get the file's text. A document that already holds it is not written. |
 | Move to trash | A document without a file. It will go to Linear's trash. The **Path** column names it by its id, `<folder>/<document id>.md`: its title comes from Linear alone, and the security hooks never read it, so the summary and the report do not show it. A newer document with the title of a file in the same place is listed at that file's path. |
 | Left out | A file the run will not take, with the rules that stop it, the lines of `linear-format` findings, and the files it collides with (up to three, then a count of the rest) or links. |
@@ -216,8 +222,9 @@ What it writes to Linear:
 - a file with a document gives that document its text, without front
   matter, which stays in git; the document keeps its id, comments and
   history;
-- a file without a document gets a new one in its team or project, titled
-  with its path;
+- a file without a document gets a new one in its team or project, under
+  its folder's page; a folder without a `README.md` and without a page gets
+  one;
 - images and other files a document links are uploaded once, cached by the
   SHA-256 hash of their content, and the document links Linear's copy;
 - a relative link to another synchronized document becomes a link to that
@@ -244,7 +251,7 @@ The summary is headed **Initial sync from git to Linear**. Its first line
 says how the run ended: Linear equals the tracked branch and the state is
 recorded; or the run stopped and needs another run; or a state ref moved
 under it; or a container is over its cap and nothing was written. Then it
-counts the documents it created, overwrote, left as they were, skipped (a
+counts the documents (and folder pages) it created, overwrote, left as they were, skipped (a
 resumed run only), moved to trash and left out. Its tables:
 
 | Table | What it means |
@@ -261,10 +268,12 @@ after 120 s`) and how many items it did not write yet.
 
 With `report-file` set, the run writes its report as JSON (names, paths and
 states, never content) and the job summary beside it as `summary.md`. Its
-`summary.plan` lists the paths to create, overwrite and move to trash,
+`summary.plan` lists the paths to create, overwrite and move to trash
+(`folderPages` the folders that get a page),
 `summary.leftOutFiles` the left-out files with their rules (for a title
 collision, `collidesWith` names up to three of the other files and
-`collidesWithMore` counts the rest), and `initialSync` the confirmed run's outcome. A workflow can upload both as an
+`collidesWithMore` counts the rest), and `initialSync` the confirmed run's
+outcome (`createdPages` the folders it gave a page). A workflow can upload both as an
 artifact.
 
 ## A run that stops
@@ -284,6 +293,9 @@ Run it again with the same inputs, after the reset time in the summary when
 it was rate limited. It plans again, skips the documents an earlier run
 wrote, finds a document created just before a crash by its title instead
 of creating it twice, and records `linear` once everything is written.
+A folder page an earlier run created that is no longer live in the team or
+project (trashed, archived or moved away) is replaced: by a live page that
+matches the folder, or else by a new page.
 A document an earlier run created or wrote and someone renamed, moved to
 another team or project, trashed or archived since stays the file's
 document, unless its new title is another file's: it is neither trashed nor

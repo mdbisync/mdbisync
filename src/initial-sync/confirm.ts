@@ -26,7 +26,7 @@
 // first sync takes the change in. Run again after the state is lost and the
 // refs are rebuilt, without duplicates.
 
-import { assessCapacity, capacityBlocked, containerKey } from '../run/capacity.ts';
+import { assessCapacity, capacityBlocked, containerKey, readContainerDocuments } from '../run/capacity.ts';
 import { planPlacement, runPlacement } from '../sync/placement.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
@@ -169,6 +169,8 @@ export interface ConfirmedResult {
   /** The run continued an unfinished one: documents it had recorded were skipped. */
   resumed: boolean;
   created: string[];
+  /** Folders without a text this run gave a new page, in repository paths. */
+  createdPages: string[];
   overwritten: string[];
   /** Matched documents that already held the body. */
   unchanged: string[];
@@ -236,10 +238,31 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const previous = await readIds(git, expected.ids);
   /** The pages of folders without a text: a resumed run keeps those the stopped run made. */
   const folders: FolderIds = await readFolders(git, expected.ids);
-  // A page already in Linear for a folder without a text keeps that folder; a recorded one stays as recorded.
+  // A page already in Linear for a folder without a text keeps that folder; a recorded one stays as recorded while
+  // Linear lists it live.
   /** Folder pages this run created: its own, though Linear's listing before the writes does not hold them. */
   const madePages = new Map<string, LinearDocument>();
-  for (const page of plan.pages ?? []) if (!folders.has(page.folder) && ![...folders.values()].some((entry) => entry.id === page.documentId)) folders.set(page.folder, { id: page.documentId });
+  // A folder whose text is left out is a folder without a text for the run: the page that text matched is its page,
+  // kept as Linear holds it.
+  const textFolders = new Map<string, string>();
+  for (const [zone, nesting] of sources.input.mapping.nesting) {
+    const inZone = (relative: string) => (zone === '' ? relative : `${zone}/${relative}`);
+    for (const parent of nesting.folders) if (parent.text !== undefined) textFolders.set(inZone(parent.text), inZone(parent.folder));
+  }
+  const leftOutTexts = new Set(plan.leftOut.map((entry) => entry.path));
+  const leftOutPages = plan.leftOut.flatMap((entry) => {
+    const folder = textFolders.get(entry.path);
+    return folder === undefined || entry.documentId === undefined ? [] : [{ folder, documentId: entry.documentId }];
+  });
+  // A recorded page Linear no longer lists live in the places (trashed, archived, moved away or never made) is not the
+  // folder's page: the page the plan matched now takes its place, or the run makes one, so no document waits for it.
+  for (const [folder, entry] of folders) {
+    const listed = sources.documents.get(entry.id);
+    if (listed === undefined || listed.trashed || listed.archivedAt !== null) folders.delete(folder);
+  }
+  for (const page of [...(plan.pages ?? []), ...leftOutPages]) {
+    if (!folders.has(page.folder) && ![...folders.values()].some((entry) => entry.id === page.documentId)) folders.set(page.folder, { id: page.documentId });
+  }
   // A page git now gives a file (a README added to its folder) is that file's document: its folder entry goes.
   const filed = new Set(plan.overwrite.map((entry) => entry.documentId));
   for (const [folder, entry] of folders) if (filed.has(entry.id)) folders.delete(folder);
@@ -274,6 +297,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     complete: false,
     resumed,
     created: [],
+    createdPages: [],
     overwritten: [],
     unchanged: [],
     skippedCompleted: [],
@@ -652,15 +676,22 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
 
     const writesDone = result.stopped === undefined && result.failed.length === 0;
     if (writesDone) {
-      for (let index = 0; index < plan.trash.length; index += 1) {
-        const entry = plan.trash[index] as (typeof plan.trash)[number];
+      // Pages before the page they are under, so each goes to the trash on its own: trashing a parent archives every
+      // page still under it, whatever the run decided for that page.
+      const trash = deepestFirst(plan.trash, sources.documents);
+      const listedParents = new Set([...sources.documents.values()].flatMap((document) => (document.parentId === null ? [] : [document.parentId])));
+      for (let index = 0; index < trash.length; index += 1) {
+        const entry = trash[index] as (typeof trash)[number];
         if (linear.stopped !== undefined) {
           result.stopped = linear.stopped;
-          result.notAttempted = plan.trash.slice(index).map((rest) => rest.path);
+          result.notAttempted = trash.slice(index).map((rest) => rest.path);
           break;
         }
         try {
           if (skippedTitles.has(documentKeys.get(entry.documentId) ?? '') || keptElsewhere.has(entry.documentId)) continue;
+          // A page the plan saw with pages under it goes only when Linear lists none live now: one the run kept
+          // (changed, skipped, failed) or one that arrived since keeps it, as the plan keeps such a page.
+          if (listedParents.has(entry.documentId) && (await pagesUnder(entry.documentId))) continue;
           // Trash only the document the plan read in its place, unchanged since. One that shares its would-be
           // path with a planned file is not reported: that file is written as planned.
           const listed = sources.documents.get(entry.documentId);
@@ -674,7 +705,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         } catch (error) {
           if (error instanceof LinearStoppedError) {
             result.stopped = error.reason;
-            result.notAttempted = plan.trash.slice(index).map((rest) => rest.path);
+            result.notAttempted = trash.slice(index).map((rest) => rest.path);
             break;
           }
           if (error instanceof LinearError) {
@@ -717,6 +748,12 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     // A bug or a git failure: keep what was written before giving up.
     if (unpushed > 0 || uploads.size !== uploadsPushed) await pushProgress().catch(() => undefined);
     throw error;
+  }
+
+  /** Whether Linear lists a live page under a document now: trashing the document would archive it. */
+  async function pagesUnder(id: string): Promise<boolean> {
+    const listing = [...(await readContainerDocuments(context)).values()].flat();
+    return listing.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null);
   }
 
   /**
@@ -766,6 +803,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         listed: (id) => madePages.get(id) ?? [...listing.values()].flat().find((document) => document.id === id),
       });
       result.failed.push(...run.failed);
+      for (const [folder, id] of placement.reserve) if (run.done.has(id)) result.createdPages.push(folder);
+      result.createdPages.sort(compare);
       for (const path of run.held) result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
       // A move changes the document's update time, not its text: what the record keeps of it follows.
       for (const [path, document] of [...rememberedDocuments]) {
@@ -797,7 +836,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
 
   async function pageOf(folder: string): Promise<string | undefined> {
     const text = folderTexts.get(folder);
-    if (text !== undefined) {
+    // A left-out text's folder has the page that text matched, when it has one (see `leftOutPages`).
+    if (text !== undefined && !(leftOutTexts.has(text) && folders.has(folder))) {
       const written = rememberedDocuments.get(text);
       return written !== undefined && (result.created.includes(text) || result.overwritten.includes(text) || result.unchanged.includes(text) || result.skippedCompleted.includes(text)) && written.parentId === (await parentIdOf(text) ?? null)
         ? written.id
@@ -816,6 +856,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     // Recorded once created: a run stopped before its record finds the page by its title path.
     const page = await linear.createDocument(placeId(targets, own.place), { id: newId(), title: own.title.normalize('NFC'), content: generatedHeading(own.title), ...(above === null ? {} : { parentDocumentId: above }) });
     createdPages.add(page.id);
+    result.createdPages.push(folder);
     madePages.set(page.id, page);
     folders.set(folder, { id: page.id });
     return page.id;
@@ -912,6 +953,20 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const describe = (oid: Oid) => showCommit(git, '%T %P%n%B', oid);
     return (await describe(a)) === (await describe(b));
   }
+}
+
+/** Trash entries with the deepest listed page first; entries of one depth keep their order. */
+function deepestFirst<T extends { documentId: string }>(entries: readonly T[], listed: ReadonlyMap<string, LinearDocument>): T[] {
+  const depth = (id: string) => {
+    let levels = 0;
+    const seen = new Set([id]);
+    for (let parent = listed.get(id)?.parentId ?? null; parent !== null && !seen.has(parent); parent = listed.get(parent)?.parentId ?? null) {
+      seen.add(parent);
+      levels += 1;
+    }
+    return levels;
+  };
+  return entries.map((entry) => ({ entry, depth: depth(entry.documentId) })).sort((a, b) => b.depth - a.depth).map(({ entry }) => entry);
 }
 
 function sha256(text: string): string {

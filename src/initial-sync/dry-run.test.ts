@@ -146,6 +146,7 @@ describe('initial sync dry run', () => {
       trash: ['eng/doc-retired.md'],
       remove: [],
       paths: ['combined/README.md', 'eng/README.md', 'eng/backend/notes.md', 'eng/doc-retired.md', 'eng/notes/README.md', 'eng/notes/plan.md'],
+      folderPages: [],
     });
     assert.deepEqual(report.summary?.leftOut, ['combined/Guide.md', 'combined/guide.md', 'eng/notes/formula.md']);
     assert.deepEqual(report.summary?.collisionPaths, ['combined/Guide.md', 'combined/guide.md']);
@@ -185,6 +186,17 @@ describe('initial sync dry run', () => {
     assert.deepEqual(rows.map((row) => row[0]).sort(), paths);
     const report = await readFile(reportFile(), 'utf8');
     MARKUP_TEXTS.forEach((title, index) => assert.ok(!summary.includes(token(index)) && !report.includes(token(index)), title));
+  });
+
+  it('counts and lists the page a folder without a README gets, as the confirmed run creates it', async () => {
+    const result = await run(fakeWorld(), { MDBISYNC_DIRECTION: 'git-to-linear' });
+    assert.equal(result.exitCode, 0, result.stderr);
+    const report = await readReport();
+    assert.deepEqual(report.summary?.plan.folderPages, ['eng/backend']);
+    const summary = await readFile(summaryFile(), 'utf8');
+    assert.match(summary, /^- create 5 documents, and 1 folder page for a folder without a `README\.md`;$/m);
+    assert.match(summary, /^### Create folder pages \(1\)$/m);
+    assert.ok(tableRows(summary).some((row) => row[0] === 'eng/backend' && row[1] === 'team "ENG"'));
   });
 
   it('L1-13 (dry run): every lint error and both colliding files are left out, with their rules', async () => {

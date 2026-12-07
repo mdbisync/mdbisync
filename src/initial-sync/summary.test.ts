@@ -6,7 +6,7 @@ import { MARKUP_TEXTS, tableRows } from '../run/summary-test-helpers.ts';
 import { noConflictNotices } from '../sync/marks.ts';
 import { type ConfirmedResult, type FailedWrite } from './confirm.ts';
 import { type InitialSyncPlan } from './plan.ts';
-import { renderConfirmed, renderDryRun } from './summary.ts';
+import { renderConfirmed, renderDryRun, toPlanReport } from './summary.ts';
 
 // A path in a table cell may hold Markdown or HTML: a file's title is free
 // text too, and a newer Linear duplicate of it is listed at that file's path.
@@ -45,6 +45,7 @@ function confirmedResult(trashed: string[], failed: FailedWrite[]): ConfirmedRes
     complete: true,
     resumed: false,
     created: [],
+    createdPages: [],
     overwritten: [],
     unchanged: [],
     skippedCompleted: [],
@@ -85,6 +86,30 @@ describe('initial-sync summaries show paths that hold markup as their own text',
     const rows = tableRows(renderConfirmed(plan, confirmedResult(plan.trash.map((entry) => entry.path), failed)));
     for (const path of paths) assert.ok(rows.some((row) => row.length === 1 && row[0] === path), path);
     for (const entry of failed) assert.ok(rows.some((row) => row.join('\u0000') === [entry.path, entry.operation, entry.error].join('\u0000')), entry.path);
+  });
+});
+
+describe('initial-sync summaries count the folder pages a run to Linear creates', () => {
+  const plan: InitialSyncPlan = {
+    create: [{ path: 'eng/guides/setup.md', title: 'setup', place: ENG }],
+    overwrite: [], leftOut: [], trash: [],
+    newPages: [{ folder: 'eng/guides', place: ENG }],
+  };
+
+  it('dry run: counts and lists the folder pages next to the documents', () => {
+    const summary = renderDryRun(plan);
+    assert.match(summary, /^- create 1 document, and 1 folder page for a folder without a `README\.md`;$/m);
+    assert.deepEqual(tableRows(summary).filter((row) => row[0] === 'eng/guides'), [['eng/guides', 'team "ENG"']]);
+  });
+
+  it('plan report: lists the folders that get a page', () => {
+    assert.deepEqual(toPlanReport(plan, 'git-to-linear', false).plan.folderPages, ['eng/guides']);
+    assert.deepEqual(toPlanReport({ ...plan, newPages: [] }, 'git-to-linear', false).plan.folderPages, []);
+  });
+
+  it('confirmed run: counts the folder pages it created', () => {
+    const result = { ...confirmedResult([], []), created: ['eng/guides/setup.md'], createdPages: ['eng/guides'] };
+    assert.match(renderConfirmed(plan, result), /^- created 1 document, and 1 folder page for a folder without a `README\.md`;$/m);
   });
 });
 
