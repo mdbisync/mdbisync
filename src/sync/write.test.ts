@@ -2178,6 +2178,28 @@ describe('sync: the tracked branch to Linear', () => {
       await settled();
     });
 
+    it('a removed generated page edited in Linear clears its skip after the last child is trashed', async () => {
+      const readmePath = 'eng/notes/manuals/guides/README.md';
+      const leaf = 'eng/notes/manuals/guides/setup/install.md';
+      await commit({ [readmePath]: readme('guides'), [leaf]: file('install') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const manuals = await pageOf('eng/notes/manuals');
+      const guides = await documentOf(readmePath);
+      await commit({ [readmePath]: null, [leaf]: null });
+      world.linear.beforeQuery = (operation, variables) => {
+        if (operation !== 'GetDocument' || variables.id !== manuals.id) return;
+        delete world.linear.beforeQuery;
+        manuals.content = readme('manuals');
+        touch(manuals);
+      };
+      const removed = await sync();
+      assert.equal(removed.result.exitCode, 0, removed.result.stderr);
+      assert.deepEqual(removed.report.sync?.skipped, []);
+      assert.equal(guides.trashed, true);
+      assert.equal(manuals.trashed, undefined);
+      assert.equal((await folderPages())['eng/notes/manuals']?.id, manuals.id);
+    });
+
     it('a folder page renamed in Linear after the run listed it keeps that title: the pass holds its move', async () => {
       await commit({ 'eng/notes/topics/one.md': file('one') });
       assert.equal((await sync()).result.exitCode, 0);

@@ -1914,6 +1914,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         kept(folder, 'pages-remain');
         continue;
       }
+      const path = `${folder}/`;
+      const at = result.skipped.findIndex((entry) => entry.path === path && entry.reason === 'pages-remain');
+      if (at >= 0) result.skipped.splice(at, 1);
       if (page !== undefined && !page.trashed && page.archivedAt === null) {
         // A page someone wrote in since it was made is kept. The next capture takes its text in: as the folder's README
         // when the folder is gone, or as the README of a suffixed folder of its own when the folder has its text.
@@ -1937,9 +1940,6 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           }
           await linear.trashDocument(id);
           trashedIds.add(id);
-          const path = `${folder}/`;
-          const at = result.skipped.findIndex((entry) => entry.path === path && entry.reason === 'pages-remain');
-          if (at >= 0) result.skipped.splice(at, 1);
           result.trashed.push(path);
         }
       }

@@ -327,6 +327,9 @@ this time:
 | `parent-waiting` | Its folder's page in Linear is not in place yet; a later run writes it once the page is. |
 | `pages-remain` | Pages are still under it in Linear, so it stays live. A later sync can trash it once the pages are gone. |
 
+A removed folder's page also stays live while it has child pages. The sync
+summary reports the folder path with a trailing `/` and `pages-remain`.
+
 A skipped folder (`<folder>` or `<folder>/`) marked `edited-in-linear` is one
 whose page was renamed, put under another page, or moved to another project
 or team since the run read it. The run does not move, rename or trash that
@@ -600,6 +603,7 @@ document named.
 | `CreateDocument: the page kept for <folder> is outside the synchronized projects and teams` | The record names a document for `<folder>` that is not in any project or team the sync maps. The run does not move that document in, and the files under the folder wait. Move the document back into the folder's project or team if it is the folder's page; otherwise report it. |
 | `CreateDocument: the page kept for <folder> is in trash or archived` | The page an earlier run made for `<folder>` (or kept for it when git moved the folder) is in trash or archived. The run does not take that document as the folder's page, and the files under the folder wait. Restore the document from trash, or unarchive it, if it is the folder's page; otherwise report it. |
 | `<operation>: Linear reported another page without a cursor`, `<operation>: Linear reported success: false` | Linear answered in a way the run cannot use. Run again; report it if it repeats. |
+| `Linear did not return the child page check` | The run could not verify whether a document had child pages, so the document stays in Linear. Run again and report it if it repeats. |
 | `Could not create <project> in Linear (<reason>). Check its name and the app’s access, including any renamed or archived project, then run again.` | The job summary names the affected project and team. |
 | `Linear did not confirm project creation`, `Linear returned a different name for the created project` | Check the mapped team in Linear. If the project exists, verify its exact name against the folder's `linear-project` annotation before retrying. |
 | `oauth.token: Linear refused the token request (<reason>)` | Linear refused the app's credentials; see `linear-credential-failed`. |
