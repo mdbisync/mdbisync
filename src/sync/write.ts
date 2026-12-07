@@ -327,6 +327,11 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const nextFolders: FolderIds = new Map(folders);
   /** The merge result's parent folders, with their text files, in repository paths. */
   const resultFolders = parentFolders(merge.resultNesting);
+  /** A README that annotates its folder (maps it to a project or team), on either side: not a page's text. */
+  const annotationReadme = (path: string) => {
+    const folder = path === 'README.md' ? '' : path.endsWith('/README.md') ? path.slice(0, -'/README.md'.length) : undefined;
+    return folder !== undefined && (merge.resultZones.has(folder) || merge.linearZones.has(folder));
+  };
   /** The `linear` tip's folder text files, by path, with their folders. */
   const tipTexts = new Map([...parentFolders(merge.linearNesting)].flatMap(([folder, text]) => (text === undefined ? [] : [[text, folder] as const])));
   /** Folders whose `folders.json` entry followed git's rename, by new folder, with the old one. */
@@ -346,8 +351,10 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   // A folder text file left out this run whose document exists stays its folder's page: the pass places the folder's
   // pages under it and creates no other. It is not a `folders.json` entry; its file keeps its id.
   const leftOutTextPages: FolderIds = new Map();
+  // Also one git renamed with its folder while it stays left out (a held rename): its document is still the page.
+  const heldFrom = new Map(merge.held.map((entry) => [entry.to, entry.from]));
   for (const [folder, text] of resultFolders) {
-    const entry = text === undefined || merge.result.has(text) ? undefined : ids.get(text);
+    const entry = text === undefined || merge.result.has(text) ? undefined : ids.get(text) ?? ids.get(heldFrom.get(text) ?? '');
     if (entry !== undefined && !nextFolders.has(folder)) leftOutTextPages.set(folder, { id: entry.id });
   }
   // A new folder text whose page an earlier run made with it, and stopped before recording: that page is the folder's,
@@ -395,7 +402,12 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const waitingForPages = new Set<TrashChange>();
   await findGoneRestores();
   for (const path of merge.conflicts) if (merge.result.has(path) || merge.linear.has(path) || ids.has(path)) result.skipped.push({ path, reason: 'conflict' });
-  for (const entry of merge.held) result.skipped.push({ path: entry.from, reason: 'renamed-to-unwritable' });
+  /**
+   * A README held over git's left-out one (`overLeftOut`) that git renamed (its folder moved) to a file still left out:
+   * its document is its folder's page, which the pass moves, and Linear keeps its text, so the record follows the rename.
+   */
+  const heldOver = merge.held.filter((entry) => ids.get(entry.from)?.overLeftOut === true);
+  for (const entry of merge.held) if (!heldOver.includes(entry)) result.skipped.push({ path: entry.from, reason: 'renamed-to-unwritable' });
   await checkpoint('after-local-merge-before-record');
 
   const uploads = await readUploads(git, expected.uploads, context.pushedKey);
@@ -527,6 +539,26 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    */
   const leftOutNew: CreateChange[] = [];
   /**
+   * Updates of a folder README taken over git's left-out one (`overLeftOut`), left out for good again: the record holds
+   * git's text (the conflict the pull request carried) and Linear keeps the text capture observed, so the run is done.
+   * The flag stays, so a later Linear edit meets git's text as a conflict again, never as an edit of it.
+   */
+  const leftOutOver = new Set<string>();
+  for (const {from, to} of heldOver) {
+    nextIds.set(to, nextIds.get(from)!);
+    nextIds.delete(from);
+    leftOutOver.add(to);
+  }
+  /** Records such an update as done; the record holds git's text at its new path, so its id follows a rename there. */
+  const keepOver = (change: KeepChange) => {
+    if (change.from !== change.to) {
+      nextIds.set(change.to, nextIds.get(change.from)!);
+      nextIds.delete(change.from);
+    }
+    leftOutOver.add(change.to);
+  };
+  const overLeftOutKept = (change: DocumentChange): boolean => change.kind === 'keep' && change.content && nextIds.get(change.from)?.overLeftOut === true;
+  /**
    * Whether a change left out at write counts as done (see `leftOutNew`). A file over the upload limit or an
    * LFS object confirmed absent from the remote: the document joins after a git edit. Other unreadable files
    * can recover, so their documents wait for the next run. Only a document Linear does not hold yet: for an
@@ -537,12 +569,13 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   const leftOutForGood = (change: DocumentChange, error: LeaveOutError): change is CreateChange =>
     (error.rule === UPLOAD_TOO_LARGE || (error.rule === UPLOAD_UNREADABLE && error.missingLfsObject)) && newDocument(change);
   /**
-   * A document Linear does not hold yet, not a README (see `leftOutForGood`). Links are written by document id, so a
-   * body over the content limit stays over it until git changes the file.
+   * A document Linear does not hold yet, not an annotation README (see `leftOutForGood`). Links are written by
+   * document id, so a body over the content limit stays over it until git changes the file. A folder's README is its
+   * page's text: left out, the page keeps the generated heading (see `headingPages`), and an edit of the page in
+   * Linear meanwhile is taken in over git's README as a conflict (`overLeftOut`), never in place of it.
    */
   const newDocument = (change: DocumentChange): change is CreateChange =>
-    change.kind === 'create' && change.restore === undefined && !adoptable.has(change.path)
-    && change.path !== 'README.md' && !change.path.endsWith('/README.md');
+    change.kind === 'create' && change.restore === undefined && !adoptable.has(change.path) && !annotationReadme(change.path);
   // The tip's side only computes what Linear should hold: it never uploads. It reads the cache as the run found it,
   // before any upload of this run (preparing may upload ahead of the writes), so this run's uploads never count as
   // what Linear held.
@@ -701,12 +734,14 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         if (error instanceof DocumentTooLongError && error.field === 'content') {
           result.leftOutAtWrite.push({ path, rule: 'content-too-long' });
           if (newDocument(change)) leftOutNew.push(change);
+          else if (overLeftOutKept(change)) keepOver(change as KeepChange);
           else notDone.push(change);
           continue;
         }
         if (error instanceof LeaveOutError) {
           result.leftOutAtWrite.push(error.files.length > 0 ? { path, rule: error.rule, files: [...error.files] } : { path, rule: error.rule });
           if (leftOutForGood(change, error)) leftOutNew.push(change);
+          else if ((error.rule === UPLOAD_TOO_LARGE || (error.rule === UPLOAD_UNREADABLE && error.missingLfsObject)) && overLeftOutKept(change)) keepOver(change as KeepChange);
           else notDone.push(change);
           continue;
         }
@@ -805,7 +840,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   // Placement left for the next run (a step that failed or did not run, or a pass cut by its limit) keeps the record
   // partial, so the next run plans the pass again though git has nothing new.
   const placementLeft = placement.steps.length >= placementLimit || placement.steps.some((step) => placed?.done.has(step.id) !== true) || unplacedFolders.size > 0;
-  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === 0 && pendingRepairs.size === 0 && !placementLeft && !cleanupLeft;
+  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === heldOver.length && pendingRepairs.size === 0 && !placementLeft && !cleanupLeft;
   const recorded = await record(allDone);
   if (recorded === null) {
     result.code = 'state-moved';
@@ -1161,6 +1196,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    * Linear rename). So is a folder whose page's correction waits, as Linear changed the page since the capture.
    */
   function holdUnplaced(): void {
+    headingPages();
     const unplaced = [
       ...placement.steps.filter((step) => placed?.done.has(step.id) !== true).map((step) => ({ folder: step.kind === 'create' ? step.folder : step.path, id: step.id as string | undefined })),
       ...placement.deferred.map((folder) => ({ folder, id: undefined })),
@@ -1174,6 +1210,17 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         nextFolders.delete(folder);
         nextFolders.set(old, entry);
       }
+    }
+  }
+
+  /**
+   * A page the pass made for a folder whose text it could not write (left out): the page holds the generated heading,
+   * so it is the folder's page in `folders.json` until the text's write takes it over.
+   */
+  function headingPages(): void {
+    for (const step of placement.steps) {
+      if (step.kind !== 'create' || step.textPath === undefined || placed?.done.has(step.id) !== true || placed.createdTexts.has(step.textPath)) continue;
+      if (![...nextIds.values()].some((entry) => entry.id === step.id)) nextFolders.set(step.folder, { id: step.id });
     }
   }
 
@@ -1276,6 +1323,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     nextIds.delete(change.from);
     let next: IdEntry = entry !== undefined && entry.id === change.id ? {...entry} : {id: change.id};
     if (change.content) {
+      // Linear holds git's text now: a README taken over a left-out one merges as any other from here.
+      delete next.overLeftOut;
       delete next.pullRewrite;
       delete next.observedDigest;
       delete next.observedMac;
@@ -1682,22 +1731,18 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       // Files whose change shows only through documents (an image's bytes, an annotation that moves a folder) stay as
       // the tip has them, so the next run sees the change again; documents already updated then need no write. A
       // folder's README that is not an annotation is its page's text: it is recorded as written, as any document is.
-      const annotation = (path: string) => {
-        const folder = path === 'README.md' ? '' : path.endsWith('/README.md') ? path.slice(0, -'/README.md'.length) : undefined;
-        return folder !== undefined && (merge.resultZones.has(folder) || merge.linearZones.has(folder));
-      };
       for (const path of new Set([...linearFiles.keys(), ...resultFiles.keys()])) {
-        const derived = !path.endsWith('.md') || annotation(path);
+        const derived = !path.endsWith('.md') || annotationReadme(path);
         if (derived && linearFiles.get(path) !== resultFiles.get(path)) keepTip(path);
       }
     }
-    for (const entry of merge.held) keepTip(entry.from);
+    for (const entry of merge.held) if (!heldOver.includes(entry)) keepTip(entry.from);
     // A document waiting for its repair was not written: the record keeps Linear's text, which the repair matches.
     for (const path of pendingRepairs) keepTip(path);
     // Linear holds a left-out file as the tip has it. A partial record keeps the merge base, so recording the
     // merge result's version would make it an edit (or addition) of Linear's side, and its fix in git a conflict
     // with it in the next run. A held rename's new path is left out or in conflict, so it stays as the tip has it.
-    if (!merged) for (const path of [...merge.leftOut.map((entry) => entry.path), ...leftOutNew.map((change) => change.path)]) keepTip(path);
+    if (!merged) for (const path of [...merge.leftOut.map((entry) => entry.path), ...leftOutNew.map((change) => change.path), ...[...leftOutOver].filter((path) => !heldOver.some(({to}) => to === path))]) keepTip(path);
     const tipBlobs = await readBlobs(git, [...fromTip].flatMap((path) => (linearFiles.has(path) ? [linearFiles.get(path) as Oid] : [])));
     for (const path of fromTip) {
       const oid = linearFiles.get(path);
@@ -1744,7 +1789,14 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const asWritten = new Map<string, string>();
     // A write that Linear accepted provides evidence for the file that was sent even if its returned
     // text exceeds the parser limits. Its exact returned body is still authenticated for that file.
-    const blobs = await observedBlobs(git, commit, [...stored.keys()]);
+    const blobs = await observedBlobs(git, commit, [...stored.keys(), ...(merged ? leftOutOver : [])]);
+    // A README update left out over git's left-out text: the record holds git's text, and the observation of Linear's
+    // stays the one capture made, now for that file, so the next capture finds no Linear change.
+    if (merged) for (const path of leftOutOver) {
+      const entry = nextIds.get(path);
+      const blob = blobs.get(path);
+      if (entry?.observedDigest !== undefined && blob !== undefined) nextIds.set(path, {...entry, observedMac: context.pushedKey.observedMac(path, entry.id, blob, entry.observedDigest)});
+    }
     for (const [path, {document}] of stored) {
       const file = merge.result.get(path);
       // Its file's title and place: under its folder's page, or at the top level with its 1.0.x title until the

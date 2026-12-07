@@ -1008,7 +1008,11 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       const converged = reread.has(id) && readsAsTracked(candidate.path, String(candidate.files.get(candidate.path)));
       // The lane takes the tracked file for it, though the record may hold this reading already.
       if (converged) (result.rereadAsTracked ??= []).push(candidate.path);
-      if (old?.path === candidate.path && !converged && await asLastAccepted(candidate)) {
+      // A README held over git's left-out one keeps git's text in the record beside the observation of Linear's
+      // (`overLeftOut`): Linear's text as observed then is no change.
+      const asObserved = old?.entry.overLeftOut === true && old.path === candidate.path
+        && verifiedObservedDigest(context.pushedKey, old.path, recordedOids.get(old.path), old.entry) === observedDigest(candidate.doc);
+      if (old?.path === candidate.path && !converged && (asObserved || await asLastAccepted(candidate))) {
         // The reading stays as recorded; the version that read it again is noted, so it is not read on every run.
         if (reread.has(id)) ids.set(old.path, {...old.entry, capturedWith: VERSION});
         continue;
