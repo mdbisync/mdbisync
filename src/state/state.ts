@@ -4,6 +4,7 @@
 // ref, so of two runs that started from the same state exactly one wins and
 // the other changes nothing.
 
+import { setTimeout as delay } from 'node:timers/promises';
 import { type StateConfig, STORES, type Store, branchRef, localRef, stateRef, suspendedBranch, formatProblemsBranch } from './config.ts';
 import { ancestorWithin, showCommit } from './commit-format.ts';
 import { type Git, GitError, GitOutputLimitError, type Oid, mapLimit } from './git.ts';
@@ -98,23 +99,50 @@ export type PushResult =
 
 /**
  * A push refused for its leases, and any of its refs git reported as updated
- * anyway (none expected: the push is atomic). A ref reported updated keeps
- * the evidence to tell a real partial update from a misreport: git's output
- * for the push, the value it sent for each ref, and where the remote held
- * each ref right after (`landedRefs`).
+ * anyway (none expected: the push is atomic). The record keeps the evidence
+ * to tell a real partial update from a misreport, and a ref another writer
+ * moved from a remote that answered with refs older than this run's last
+ * push: git's output for the push, the value it sent for each ref, and where
+ * the remote held each ref right after (`landedRefs`).
  */
 export interface RefusedPush {
   refs: string[];
   moved: string[];
-  /** git's output for the push, its porcelain lines and then its errors; kept only when `moved` is not empty. */
+  /** git's output for the push, its porcelain lines and then its errors; empty when nothing was sent. */
   output: string[];
-  /** Each ref the push sent, with the value it sent for it; empty when `moved` is. */
+  /** Each ref of the push, with the value it sent (or, when nothing was sent, would have sent) for it. */
   pushed: Record<string, Oid>;
   /**
-   * Each ref the push sent, as the remote held it after the refusal (null:
-   * the ref is absent); empty when `moved` is; null when the remote could not be read.
+   * Each ref of the push, as the remote held it after the refusal (null: the
+   * ref is absent); null when the remote could not be read.
    */
   remoteAfter: Record<string, Oid | null> | null;
+  /**
+   * Whether the remote, read after the refusal, held only this run's own
+   * state: each ref at the value this run expected, or, where this run's own
+   * earlier push set that value, at an earlier commit of it or absent (a
+   * remote answering for a moment from before that push). No other writer
+   * shows, so a first such refusal is tried once more (`retry`).
+   */
+  ownState: boolean;
+  /**
+   * How the one further push after this refusal ended: `pushed`; `refused`
+   * again for its leases (logged as a refusal of its own); `rejected` for
+   * another reason; or `failed` with an error. Absent when none was made.
+   */
+  retry?: 'pushed' | 'refused' | 'rejected' | 'failed';
+}
+
+/** How long a push refused with only this run's own state on the remote waits before its one further try. */
+export const LEASE_RETRY_DELAY_MS = 3000;
+
+/**
+ * Whether a refusal counts as a lost lease of the run: one not tried again,
+ * or whose further try was refused for its leases too. A further try that
+ * went through, or ended for another reason, leaves no lost lease.
+ */
+export function refusalStands(push: RefusedPush): boolean {
+  return push.retry === undefined || push.retry === 'refused';
 }
 
 /**
@@ -152,6 +180,23 @@ const refusals = new WeakMap<Git, RefusedPush[]>();
 /** The pushes refused so far through this working copy: one run's lost leases. */
 export function refusedPushes(git: Git): readonly RefusedPush[] {
   return refusals.get(git) ?? [];
+}
+
+/**
+ * Whether the last push refused through this working copy, the one that
+ * ended the run's writing, stands and met only this run's own state on the
+ * remote: no other writer showed.
+ */
+export function onlyOwnStateRefused(git: Git): boolean {
+  const last = refusedPushes(git).at(-1);
+  return last !== undefined && refusalStands(last) && last.ownState;
+}
+
+const ownPushes = new WeakMap<Git, Map<string, Oid>>();
+
+/** The value this working copy's last accepted push set for a ref, if it pushed one. */
+function ownPush(git: Git, ref: string): Oid | undefined {
+  return ownPushes.get(git)?.get(ref);
 }
 
 /** What a moved ref is to the sync: one of the state refs, the sync branch or the tracked branch. */
@@ -199,8 +244,19 @@ export class NotFastForwardError extends Error {
  * does. A lease that no longer holds returns `{ ok: false, reason: 'stale' }`
  * and leaves the remote and the local copies unchanged. Other failures
  * (network, rights) throw.
+ *
+ * A remote can answer for a moment with refs older than a push it already
+ * took, so git refuses a lease this run's own last push made true. When the
+ * remote, read after such a refusal, holds only this run's own state (no
+ * other writer shows), the push is tried once more after `retryDelayMs`.
+ * A ref another writer moved ends the push at once.
  */
-export async function pushAtomic(git: Git, config: StateConfig, updates: readonly RefUpdate[]): Promise<PushResult> {
+export async function pushAtomic(
+  git: Git,
+  config: StateConfig,
+  updates: readonly RefUpdate[],
+  options: { retryDelayMs?: number } = {},
+): Promise<PushResult> {
   if (new Set(updates.map((update) => update.ref)).size !== updates.length) {
     throw new Error(message('state.same-ref-twice'));
   }
@@ -219,15 +275,44 @@ export async function pushAtomic(git: Git, config: StateConfig, updates: readonl
     }
   }
 
+  const first = await pushOnce(git, config, updates, changing);
+  if (first.refusal === undefined) return first.result;
+  if (!first.refusal.ownState) {
+    logRefusal(git, first.refusal);
+    return first.result;
+  }
+  // Logged before the further try, so a failure there still leaves this refusal in the run's report.
+  const refusal: RefusedPush = { ...first.refusal, retry: 'failed' };
+  logRefusal(git, refusal);
+  await delay(options.retryDelayMs ?? LEASE_RETRY_DELAY_MS);
+  const second = await pushOnce(git, config, updates, changing);
+  refusal.retry = second.result.ok ? 'pushed' : second.refusal !== undefined ? 'refused' : 'rejected';
+  if (second.refusal !== undefined) logRefusal(git, second.refusal);
+  return second.result;
+}
+
+/** One push of `pushAtomic`, and the record of its refusal for its leases, if it was refused for them. */
+async function pushOnce(
+  git: Git,
+  config: StateConfig,
+  updates: readonly RefUpdate[],
+  changing: readonly RefUpdate[],
+): Promise<{ result: PushResult; refusal?: RefusedPush }> {
+  const sent = updates.map((update) => update.ref);
+  const pushed = Object.fromEntries(updates.map((update) => [update.ref, update.next]));
+  const held = (remote: Map<string, Oid> | null) => (remote === null ? null : Object.fromEntries(sent.map((ref) => [ref, remote.get(ref) ?? null])));
+
   // git treats a ref that already holds the new value as up to date and
   // skips its lease, so the other refs would still move. Such a ref has
   // moved away from what this run saw: refuse the push before sending it.
-  const before = await lsRemote(git, config.remote, updates.map((update) => update.ref));
+  const before = await lsRemote(git, config.remote, sent);
   const skipped = updates.filter((update) => update.next !== update.expected && before.get(update.ref) === update.next);
   if (skipped.length > 0) {
-    // Nothing was sent, so nothing moved.
-    logRefusal(git, { refs: changing.map((update) => update.ref), moved: [], output: [], pushed: {}, remoteAfter: {} });
-    return { ok: false, reason: 'stale', refs: skipped.map((update) => ({ ref: update.ref, message: 'already at the new value, not at the expected one' })) };
+    // Nothing was sent, so nothing moved; a ref already at this run's new value is not this run's own state.
+    return {
+      result: { ok: false, reason: 'stale', refs: skipped.map((update) => ({ ref: update.ref, message: 'already at the new value, not at the expected one' })) },
+      refusal: { refs: changing.map((update) => update.ref), moved: [], output: [], pushed, remoteAfter: held(before), ownState: false },
+    };
   }
 
   const args = ['push', '--atomic', '--porcelain', '--no-verify', config.remote];
@@ -247,7 +332,10 @@ export async function pushAtomic(git: Git, config: StateConfig, updates: readonl
     // A ref git reports up to date ('=') already held the new value: another run moved it, not this push.
     const unchanged = new Set(lines.filter((line) => line.flag === '=').map((line) => line.ref));
     logMoves(git, config, changing.map((update) => update.ref).filter((ref) => !unchanged.has(ref)));
-    return { ok: true, updated: changing.map((update) => update.ref) };
+    const own = ownPushes.get(git) ?? new Map<string, Oid>();
+    for (const update of changing) own.set(update.ref, update.next);
+    ownPushes.set(git, own);
+    return { result: { ok: true, updated: changing.map((update) => update.ref) } };
   }
 
   const rejected = lines.filter((line) => line.flag === '!');
@@ -256,35 +344,54 @@ export async function pushAtomic(git: Git, config: StateConfig, updates: readonl
   // pushes pass that check at the same time, the remote's own compare refuses
   // the later one ("atomic transaction failed"). Either way a ref has moved
   // away from its expected value; any other refusal (a hook, missing rights)
-  // leaves them where they were.
-  // The remote's refs, read when git's own check passed; the evidence below reuses them.
-  const remote = rejected.some((line) => line.summary.includes('stale info'))
-    ? undefined
-    : await lsRemote(git, config.remote, updates.map((update) => update.ref));
-  const stale = remote === undefined || updates.some((update) => (remote.get(update.ref) ?? null) !== update.expected);
+  // leaves them where they were. The remote's refs are read after either:
+  // they tell another writer's move from a remote that answered git with refs
+  // older than this run's last push. The evidence must not turn a lost lease
+  // into a failed run: a remote that cannot be read is recorded as null.
+  const clientRefused = rejected.some((line) => line.summary.includes('stale info'));
+  const remote = clientRefused
+    ? await lsRemote(git, config.remote, sent).catch(() => null)
+    : await lsRemote(git, config.remote, sent);
+  const stale = clientRefused || updates.some((update) => ((remote as Map<string, Oid>).get(update.ref) ?? null) !== update.expected);
+  const refused: PushResult = { ok: false, reason: stale ? 'stale' : 'rejected', refs: rejected.map((line) => ({ ref: line.ref, message: line.summary })) };
+  if (!stale) return { result: refused };
   // What git reports it updated in the refused push. A ref the remote holds at another value did not move and is
   // not counted (`landedRefs`); nor is any ref when the remote holds every ref of the push at this push's value,
-  // since another run that took in the same changes makes the same commits. The refusal keeps git's output, the
-  // values sent and where the remote held every ref of the push, for a person to tell a partial update from a
-  // misreport.
-  if (stale) {
-    const moved = lines.filter((line) => line.flag !== '!' && line.flag !== '=').map((line) => line.ref);
-    const sent = updates.map((update) => update.ref);
-    // The evidence must not turn a lost lease into a failed run: a remote that cannot be read leaves it out.
-    const after = moved.length === 0 ? undefined : remote ?? (await lsRemote(git, config.remote, sent).catch(() => null));
-    logRefusal(git, {
+  // since another run that took in the same changes makes the same commits. A push that reports a ref updated is
+  // not tried again: its evidence is for a person to read.
+  const moved = lines.filter((line) => line.flag !== '!' && line.flag !== '=').map((line) => line.ref);
+  return {
+    result: refused,
+    refusal: {
       refs: changing.map((update) => update.ref),
       moved,
-      output: moved.length === 0 ? [] : outputLines(stdout, result.stderr),
-      pushed: moved.length === 0 ? {} : Object.fromEntries(updates.map((update) => [update.ref, update.next])),
-      remoteAfter: after === undefined ? {} : after === null ? null : Object.fromEntries(sent.map((ref) => [ref, after.get(ref) ?? null])),
-    });
-  }
-  return {
-    ok: false,
-    reason: stale ? 'stale' : 'rejected',
-    refs: rejected.map((line) => ({ ref: line.ref, message: line.summary })),
+      output: outputLines(stdout, result.stderr),
+      pushed,
+      remoteAfter: held(remote),
+      ownState: moved.length === 0 && (await onlyOwnState(git, updates, remote)),
+    },
   };
+}
+
+/**
+ * Whether the remote holds only this run's own state for every ref of a
+ * push: the value this run expected; or, where this working copy's own
+ * last push set that value, an earlier commit of it or no ref, as a remote
+ * answers for a moment from before that push. Anything else (a ref this run
+ * did not push moved back or deleted, a ref moved on), or a remote that could
+ * not be read, is another writer's.
+ */
+async function onlyOwnState(git: Git, updates: readonly RefUpdate[], remote: Map<string, Oid> | null): Promise<boolean> {
+  if (remote === null) return false;
+  for (const update of updates) {
+    const held = remote.get(update.ref) ?? null;
+    if (held === update.expected) continue;
+    if (update.expected === null || ownPush(git, update.ref) !== update.expected) return false;
+    if (held === null) continue;
+    // A commit this working copy never had is another writer's; asking about it fails.
+    if (!(await isAncestor(git, held, update.expected).catch(() => false))) return false;
+  }
+  return true;
 }
 
 function logRefusal(git: Git, refusal: RefusedPush): void {
@@ -615,6 +722,18 @@ export function readSupersededIds(git: Git, commit: Oid | null): Promise<Superse
 }
 
 /**
+ * Pages a run took to the top level of their place, out of the way of a deeper move, by id, with the parent each
+ * had: recorded before the move, so the next capture reads such a page, while it is still at the top level, as
+ * under that parent, never as moved by a person. The run that puts a page back drops its entry.
+ */
+export const PARKED_FILE = 'parked.json';
+export type ParkedPages = Map<string, string>;
+
+export function readParked(git: Git, commit: Oid | null): Promise<ParkedPages> {
+  return readStringMap(git, commit, PARKED_FILE);
+}
+
+/**
  * Parent documents of folders without a text, by repository folder path (no trailing slash). A folder with a
  * `README.md` (or a sibling `dir.md`) keeps its parent's id in `ids.json` under that file; one without gets a
  * parent whose text Linear alone holds, so its id lives here. Kept beside `ids.json`, never in it: every entry
@@ -788,9 +907,10 @@ export async function commitIds(
   parent: Oid | null,
   ids: IdMap,
   identity: CommitIdentity,
-  options: CommitStateOptions & { sign?: CommitSpec['sign']; reserved?: ReadonlyMap<string, string>; superseded?: ReadonlyMap<string, string>; written?: ReadonlyMap<string, string>; writtenMacs?: ReadonlyMap<string, string>; syncPushed?: PushedRecord; laneBases?: LaneBasesRecord | null; folders?: ReadonlyMap<string, FolderEntry> } = {},
+  options: CommitStateOptions & { sign?: CommitSpec['sign']; reserved?: ReadonlyMap<string, string>; superseded?: ReadonlyMap<string, string>; written?: ReadonlyMap<string, string>; writtenMacs?: ReadonlyMap<string, string>; syncPushed?: PushedRecord; laneBases?: LaneBasesRecord | null; folders?: ReadonlyMap<string, FolderEntry>; parked?: ReadonlyMap<string, string> } = {},
 ): Promise<Oid> {
   const folders = options.folders ?? await readFolders(git, parent);
+  const parked = options.parked ?? await readParked(git, parent);
   // Written only in the form `readFolders` reads back, so a later commit that keeps them does not fail.
   for (const [folder, entry] of folders) if (!isFolderPath(folder) || entry.id === '') throw new Error(message('state.invalid-entry', { file: FOLDERS_FILE }));
   checkUniqueDocumentIds(ids, folders);
@@ -802,6 +922,7 @@ export async function commitIds(
   if (options.superseded !== undefined && options.superseded.size > 0) files.set(SUPERSEDED_IDS_FILE, sorted(options.superseded));
   if (options.written !== undefined && options.written.size > 0) files.set(WRITTEN_FILE, sorted(options.written));
   if (options.writtenMacs !== undefined && options.writtenMacs.size > 0) files.set(WRITTEN_MACS_FILE, sorted(options.writtenMacs));
+  if (parked.size > 0) files.set(PARKED_FILE, sorted(parked));
   if (folders.size > 0) files.set(FOLDERS_FILE, Object.fromEntries([...folders.entries()].sort(([a], [b]) => compareStrings(a, b)).map(([folder, entry]) => [folder, { id: entry.id }])));
   const syncPushed = options.syncPushed ?? await readSyncPushed(git, parent);
   if (syncPushed !== undefined) files.set(SYNC_PUSHED_FILE, syncPushed.mac === undefined ? { head: syncPushed.head } : { head: syncPushed.head, mac: syncPushed.mac });

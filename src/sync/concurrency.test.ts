@@ -421,8 +421,13 @@ describe('sync: races inside a run', { timeout: 240_000, concurrency: CONCURRENC
     assert.equal(refused.code, INCOMPLETE_EXIT_CODE, refused.stderr);
     assert.equal(refused.report?.atomicPushRefused, true);
     assert.equal(refused.report?.partialRefUpdates, 0);
-    // The report keeps each refused push; one that git reports no ref updated in needs no output.
-    assert.deepEqual(refused.report?.refusedPushes.map((push) => ({ moved: push.moved, output: push.output, remoteAfter: push.remoteAfter })), [{ moved: [], output: [], remoteAfter: {} }]);
+    // The report keeps each refused push with git's output and the remote's refs; the other run's move is no own
+    // state of this run, so the push was not tried again.
+    const pushes = refused.report?.refusedPushes ?? [];
+    assert.deepEqual(pushes.map((push) => ({ moved: push.moved, ownState: push.ownState, retry: push.retry })), [{ moved: [], ownState: false, retry: undefined }]);
+    assert.ok((pushes[0]?.output.length ?? 0) > 0);
+    // Where the remote held each ref after the refusal: as the other run left it.
+    for (const [ref, oid] of Object.entries(pushes[0]?.remoteAfter ?? {})) assert.equal(oid, afterSecond[ref] ?? null, ref);
     assert.equal(refused.report?.exitStatus, 'warning');
     assert.equal(refused.report?.code, 'state-moved');
     assert.match(refused.summary, /A state ref moved while this run was writing, so it recorded nothing/);

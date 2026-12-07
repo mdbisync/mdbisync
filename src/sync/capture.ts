@@ -21,7 +21,7 @@ import { checkFileTargets, FileTargetsAddedError } from '../initial-sync/uploads
 import { type RunContext } from '../run/preflight.ts';
 import { containersOf } from '../run/capacity.ts';
 import { lineText } from '../run/output.ts';
-import { type CommitIdentity, type FolderIds, type IdEntry, type Git, GitLfsMissingError, lfsPush, lfsRemote, type StateConfig, type StateSnapshot, type Oid, commitTree, commitIds, commitUploads, pushAtomic, stateRef, listTree, parseLfsPointer, readIds, readReservedIds, readSupersededIds, readUploads, signIdsTrailers, signObservation, UPLOADS_REBUILDING } from '../state/index.ts';
+import { type CommitIdentity, type FolderIds, type IdEntry, type Git, GitLfsMissingError, lfsPush, lfsRemote, type StateConfig, type StateSnapshot, type Oid, commitTree, commitIds, commitUploads, pushAtomic, stateRef, listTree, parseLfsPointer, readIds, readParked, readReservedIds, readSupersededIds, readUploads, signIdsTrailers, signObservation, UPLOADS_REBUILDING } from '../state/index.ts';
 import { checkTitle, securityGate, type SecurityGate, type SecurityFinding } from './security.ts';
 import { MARKS, type ConflictNotices, markWritesLinear, noConflictNotices, reconcileDocumentMark, releasedHold, type BlockedFinding } from './marks.ts';
 import { captureCursorTrailer, matchesObservedBody, observedBlobs, observedDigest, observedFields, readCaptureCheckpoints, recordedTime, recordedTrailers, verifiedObservedDigest } from './recorded.ts';
@@ -140,6 +140,10 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
   await dropUnverifiedReleases(git, ids, context.pushedKey, fetched.tracked);
   const uploads = await readUploads(git, state.uploads, context.pushedKey);
   const reserved = await readReservedIds(git, state.ids);
+  // A page a run took to the top level out of the way of a deeper move and has not put back yet (it stopped) is
+  // still under its parent for git: the next write puts it back. Only while it is at the top level.
+  const parked = await readParked(git, state.ids);
+  const parentOf = (doc: LinearDocument): string | null => doc.parentId ?? parked.get(doc.id) ?? null;
   // Parents whose text is only the generated heading: a folder in git, no file.
   const folderIds = await readFolders(git, state.ids);
   const folderById = new Map([...folderIds].map(([folder, {id}]) => [id, folder]));
@@ -325,13 +329,15 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // Whether a parent's text is more than its generated heading, for the documents this run read.
     const readTexts = new Map<string, boolean>();
     let placement: (id: string) => NestedPlace | undefined = () => undefined;
+    /** The folder of each parent this run places, by folder: its `README.md` and a sibling `<folder>.md` are its text's. */
+    let parentFolders = new Map<string, string>();
     const place = (docs: Iterable<LinearDocument>) => {
       const nested = new Map<string, {id: string; title: string; parentId: string | null; zone: string}>();
       const byNestedId = new Map<string, LinearDocument>();
       for (const doc of docs) {
         const zone = folderFor(doc);
         if (zone === undefined || !live(doc) || retained.has(doc.id)) continue;
-        nested.set(doc.id, {id: doc.id, title: doc.title, parentId: doc.parentId, zone});
+        nested.set(doc.id, {id: doc.id, title: doc.title, parentId: parentOf(doc), zone});
         byNestedId.set(doc.id, doc);
       }
       placement = nestedPlaces({
@@ -345,17 +351,22 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
         // Nor a name a file of the record holds: no page could be put below a file.
         allowsFolder: (id, folder) => !mapping.zones.has(folder) && !recordFiles.has(pathKey(folder)) && !invalidZone(byNestedId.get(id)!, `${folder}/${ANNOTATION_FILE}`),
       });
+      parentFolders = new Map();
+      for (const id of nested.keys()) {
+        const at = placement(id);
+        if (at !== undefined && at.kind !== 'file') parentFolders.set(at.folder, id);
+      }
     };
     /** The titles of a document's live parents in its place, top first. */
     const ancestorTitles = (doc: LinearDocument): string[] => {
       const titles: string[] = [];
       const seen = new Set([doc.id]);
-      for (let parentId = doc.parentId; parentId !== null && !seen.has(parentId);) {
+      for (let parentId = parentOf(doc); parentId !== null && !seen.has(parentId);) {
         seen.add(parentId);
         const parent = work.get(parentId) ?? listed.get(parentId);
         if (parent === undefined || !live(parent) || placeKeyOf(parent) !== placeKeyOf(doc)) break;
         titles.unshift(parent.title);
-        parentId = parent.parentId;
+        parentId = parentOf(parent);
       }
       return titles;
     };
@@ -432,6 +443,13 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       // A parent folder's `README.md` is its parent's text, also while the parent has none: a page named `README` gets
       // another name.
       if (at?.kind === 'file' && at.folder !== folderFor(doc)) available.add(`${at.folder}/${ANNOTATION_FILE}`);
+      // Another parent's text names in this folder (its `README.md` and a sibling `<folder>.md`) are not this
+      // document's: a file there would read as that folder's text, and its pages would go under this document.
+      for (const [other, id] of parentFolders) {
+        if (id === doc.id || (posix.dirname(other) === '.' ? '' : posix.dirname(other)) !== folder) continue;
+        available.add(`${other}.md`);
+        available.add(`${other}/${ANNOTATION_FILE}`);
+      }
       // Keep Git-authored paths: moving a tracked `.github` file could disable a template.
       // An unsafe spelling only in earlier capture state must use the encoded title instead.
       const prior = old !== undefined && !mapping.files.has(old.path) && old.path.split('/').some((part) => part.toLowerCase() === '.github') ? undefined : old?.path;

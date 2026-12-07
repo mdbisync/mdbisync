@@ -150,22 +150,26 @@ export function mapFiles(
     const zone = nearestZone(zones, folderOf(entry.path));
     if (zone === undefined) continue;
     const folder = zoneFolder(zone);
-    byZone.set(folder, [...(byZone.get(folder) ?? []), entry.path.slice(folder === '' ? 0 : folder.length + 1)]);
+    const paths = byZone.get(folder) ?? [];
+    paths.push(entry.path.slice(folder === '' ? 0 : folder.length + 1));
+    byZone.set(folder, paths);
   }
   const nesting = new Map([...byZone].map(([folder, paths]) => [folder, nestZone(paths)] as const));
   const placed: MappedDocument[] = [];
   const displaced: LeftOutFile[] = [];
+  const displacedBy = new Map([...nesting].map(([folder, zone]) => [folder, new Map(zone.displaced.map((file) => [file.path, file.by]))] as const));
+  const textOf = new Map([...nesting].map(([folder, zone]) => [folder, new Map(zone.folders.flatMap((parent) => (parent.text === undefined ? [] : [[parent.text, parent] as const])))] as const));
   for (const document of mapped) {
     const folder = zoneFolder(nearestZone(zones, folderOf(document.path)) as Zone);
     const zone = nesting.get(folder) as ZoneNesting;
     const relative = document.path.slice(folder === '' ? 0 : folder.length + 1);
     const inZone = (path: string) => (folder === '' ? path : `${folder}/${path}`);
-    const by = zone.displaced.find((file) => file.path === relative)?.by;
+    const by = displacedBy.get(folder)?.get(relative);
     if (by !== undefined) {
       displaced.push({ path: document.path, oid: document.oid, rule: 'duplicate-title', title: document.title, place: document.place, collidesWith: [inZone(by)] });
       continue;
     }
-    const own = zone.documents.get(relative) ?? zone.folders.find((parent) => parent.text === relative) as Nesting;
+    const own = zone.documents.get(relative) ?? textOf.get(folder)?.get(relative) as Nesting;
     placed.push({ ...document, nesting: { parent: own.parent === null ? null : inZone(own.parent), title: own.title } });
   }
   const { documents, leftOut } = separateCollisions(placed);

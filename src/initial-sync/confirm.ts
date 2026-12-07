@@ -237,7 +237,12 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   /** The pages of folders without a text: a resumed run keeps those the stopped run made. */
   const folders: FolderIds = await readFolders(git, expected.ids);
   // A page already in Linear for a folder without a text keeps that folder; a recorded one stays as recorded.
+  /** Folder pages this run created: its own, though Linear's listing before the writes does not hold them. */
+  const madePages = new Map<string, LinearDocument>();
   for (const page of plan.pages ?? []) if (!folders.has(page.folder) && ![...folders.values()].some((entry) => entry.id === page.documentId)) folders.set(page.folder, { id: page.documentId });
+  // A page git now gives a file (a README added to its folder) is that file's document: its folder entry goes.
+  const filed = new Set(plan.overwrite.map((entry) => entry.documentId));
+  for (const [folder, entry] of folders) if (filed.has(entry.id)) folders.delete(folder);
   // Which links came from Linear, rebuilt by document identity before anything is uploaded, and kept in the ids recorded.
   const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, plan, 'git-to-linear');
   const withPlainFiles = (path: string, entry: IdEntry): IdEntry => {
@@ -751,8 +756,10 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         where: (place) => placeId(targets, place),
         textBody: async (path) => transformBody(transforms, path, splitFile(texts.get(path) as string).body),
         describe: describeLinearError,
+        listed: (id) => madePages.get(id) ?? [...listing.values()].flat().find((document) => document.id === id),
       });
       result.failed.push(...run.failed);
+      for (const path of run.held) result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
       // A move changes the document's update time, not its text: what the record keeps of it follows.
       for (const [path, document] of [...rememberedDocuments]) {
         const moved = run.moved.get(document.id);
@@ -802,6 +809,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     // Recorded once created: a run stopped before its record finds the page by its title path.
     const page = await linear.createDocument(placeId(targets, own.place), { id: newId(), title: own.title.normalize('NFC'), content: generatedHeading(own.title), ...(above === null ? {} : { parentDocumentId: above }) });
     createdPages.add(page.id);
+    madePages.set(page.id, page);
     folders.set(folder, { id: page.id });
     return page.id;
   }
@@ -866,7 +874,9 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         if (document === undefined || entry === undefined) return [];
         const where = placeId(targets, entry.place);
         const placed = 'projectId' in where ? document.projectId === where.projectId : document.projectId === null && document.teamId === where.teamId;
-        return placed && document.title.normalize('NFC') === entry.title.normalize('NFC') ? [[document.id, document.updatedAt] as const] : [];
+        // Its title under its folder's page, as the run wrote it (the whole title path at the top level).
+        const title = (nestingOf.get(path)?.title ?? entry.title).normalize('NFC');
+        return placed && document.title.normalize('NFC') === title ? [[document.id, document.updatedAt] as const] : [];
       }),
     );
     const idsCommit = await commitIds(git, expected.ids, finalIds, identity, {

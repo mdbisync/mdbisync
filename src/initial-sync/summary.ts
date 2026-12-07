@@ -1,4 +1,4 @@
-import { cell, nameCell, placeLabel } from '../run/summary.ts';
+import { OWN_STATE_REFUSED, cell, nameCell, placeLabel } from '../run/summary.ts';
 // The initial sync's job summary and its machine-readable form: paths,
 // places and rule names only, never document content.
 
@@ -73,13 +73,15 @@ export function renderDryRun(plan: InitialSyncPlan): string {
 }
 
 /** Markdown for the job summary of a confirmed run: counts, paths and rule names, never content. */
-export function renderConfirmed(plan: InitialSyncPlan, result: ConfirmedResult): string {
+export function renderConfirmed(plan: InitialSyncPlan, result: ConfirmedResult, ownStateOnly = false): string {
   const outcome = result.complete
     ? 'Linear now equals the tracked branch, and the sync state is recorded.'
     : result.code === 'container-cap'
       ? 'Nothing was written. Reduce planned additions or increase document-cap after checking the container limit.'
     : result.code === 'state-moved'
-      ? 'A state ref moved while this run was writing, so it recorded nothing more. Another run may be working on this repository; run initial sync again when it is done.'
+      ? ownStateOnly
+        ? `${OWN_STATE_REFUSED} so it recorded nothing more. Run initial sync again with the same inputs to go on; documents already written are skipped.`
+        : 'A state ref moved while this run was writing, so it recorded nothing more. Another run may be working on this repository; run initial sync again when it is done.'
       : 'The run stopped before it finished, so the sync state is not recorded yet. Run initial sync again with the same inputs to go on; documents already written are skipped.';
   const lines = [
     '## Initial sync from git to Linear',
@@ -160,13 +162,15 @@ export function renderReverseDryRun(plan: ReversePlan): string {
 }
 
 /** Markdown for the job summary of a confirmed run from Linear: counts, paths and rule names, never content. */
-export function renderReverseConfirmed(plan: ReversePlan, result: ReverseResult): string {
+export function renderReverseConfirmed(plan: ReversePlan, result: ReverseResult, ownStateOnly = false): string {
   const outcome = result.complete
     ? result.pullRequest === null
       ? `The tracked branch already equals Linear: no pull request is needed. The sync state is recorded.${result.closedPullRequest === undefined ? '' : ` Pull request #${result.closedPullRequest} of an earlier run had nothing left to carry and is closed.`}`
       : `The sync state is recorded and pull request #${result.pullRequest.number} ${result.pullRequest.opened ? 'is open' : 'was already open'}. A person reviews and merges it; the sync does not run until it is merged.`
     : result.code === 'state-moved'
-      ? 'A state ref moved while this run was working, so it recorded nothing more. Another run may be working on this repository; run initial sync again when it is done.'
+      ? ownStateOnly
+        ? `${OWN_STATE_REFUSED} so it recorded nothing more. Run initial sync again with the same inputs to go on; documents already taken are skipped.`
+        : 'A state ref moved while this run was working, so it recorded nothing more. Another run may be working on this repository; run initial sync again when it is done.'
       : result.code === 'pull-request-failed'
         ? `The sync state is recorded, but the pull request could not be opened (${result.pullRequestStatus === undefined ? 'GitHub could not be reached' : `GitHub answered HTTP ${result.pullRequestStatus}`}). Run initial sync again with the same inputs to open it.`
         : result.code === 'sync-branch-changed'

@@ -28,7 +28,7 @@ import { rm } from 'node:fs/promises';
 import { LinearReads } from '../linear/index.ts';
 import { type CycleResult, capture, renderSync, runSyncCycle } from '../sync/index.ts';
 import { type SecurityStep, answeringGate, readsFolder, stageNothing, stagingGate } from '../sync/staged.ts';
-import { type RefRole, type RefusedPush, movedRefs, refusedPushes } from '../state/index.ts';
+import { type RefRole, type RefusedPush, movedRefs, onlyOwnStateRefused, refusedPushes } from '../state/index.ts';
 import { type InitialSyncInputs, type RunInputs } from './inputs.ts';
 import { type Operation, type PreflightOptions, type PreflightOutcome, type RunContext, runPreflight } from './preflight.ts';
 import { message } from '../messages.ts';
@@ -47,7 +47,10 @@ export interface OperationOutcome extends PreflightOutcome {
   sync?: CycleResult;
   /** What a sync run's capture of Linear changes recorded. */
   captured?: CaptureResult;
-  /** Pushes refused because a ref had moved under this run: another run got there first. */
+  /**
+   * Pushes refused for their leases: a ref had moved under this run, or the remote answered from before this run's
+   * own last push (`ownState`, with how its further try ended).
+   */
   refusedPushes: readonly RefusedPush[];
   /** The staged security steps' first step: how many sets of files it staged for the hooks. */
   staged?: { sets: number };
@@ -151,7 +154,7 @@ async function runWithSecurity(
       const run = await confirmInitialSync(context, { config: inputs.state, documentCap: inputs.documentCap, transforms: transforms() });
       plan = toPlanReport(run.plan, 'git-to-linear', true);
       confirmed = run.result;
-      workSummary = renderConfirmed(run.plan, run.result);
+      workSummary = renderConfirmed(run.plan, run.result, onlyOwnStateRefused(options.git));
     } else {
       const planned = await planFromRepository(context, { remote: inputs.state.remote, cap: inputs.documentCap });
       plan = toPlanReport(planned, 'git-to-linear', false);
@@ -173,7 +176,7 @@ async function runWithSecurity(
       const run = await confirmLinearToGit(context, { config: inputs.state, github, ...gate });
       plan = toReversePlanReport(run.plan, true);
       reverse = run.result;
-      workSummary = renderReverseConfirmed(run.plan, run.result);
+      workSummary = renderReverseConfirmed(run.plan, run.result, onlyOwnStateRefused(options.git));
     } else {
       // A dry run writes nothing, but its summary and report name each new file after its title: the hooks read it first.
       if (security?.step === 'stage') {
@@ -215,7 +218,7 @@ async function runWithSecurity(
       transforms,
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
-    workSummary = renderSync(sync);
+    workSummary = renderSync(sync, onlyOwnStateRefused(options.git));
   };
 
   const refusePending = initialSync?.direction === 'git-to-linear' && initialSync.confirm;

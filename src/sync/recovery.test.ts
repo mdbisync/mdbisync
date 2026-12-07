@@ -569,6 +569,27 @@ describe('sync: lost state and deleted branches', () => {
     await assertQuiet();
   });
 
+  it('L5-13: a folder\'s page and its document trashed in Linear while the ids ref was lost are removed, not created again', async () => {
+    const before = await ids();
+    const documents = world.linear.documents.length;
+    const notes = world.linear.documents.find((document) => document.id === before['eng/backend/notes.md']?.id)!;
+    const page = world.linear.documents.find((document) => document.id === notes.parentDocumentId)!;
+    assert.ok(page !== undefined, 'the folder has a page');
+    await fixture.remote.run(['update-ref', '-d', STATE('ids')]);
+    for (const document of [page, notes]) {
+      document.trashed = true;
+      document.archivedAt = new Date().toISOString();
+      touch(document);
+    }
+
+    await settle();
+    assert.equal((await ids())['eng/backend/notes.md'], undefined);
+    assert.equal((await fixture.remote.run(['cat-file', '-e', 'refs/heads/main:eng/backend/notes.md'], { okCodes: [0, 128] })).code, 128, 'the file is removed');
+    assert.equal(world.linear.documents.length, documents, 'nothing is created');
+    await assertConverged();
+    await assertQuiet();
+  });
+
   it('L5-15: a lost linear ref: the sync refuses and asks for initial sync, which restores it', async () => {
     const documents = structuredClone(world.linear.documents);
     await fixture.remote.run(['update-ref', '-d', STATE('linear')]);

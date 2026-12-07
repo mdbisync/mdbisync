@@ -54,7 +54,8 @@ repository share a concurrency group in the supplied workflows
    Linear holds, the run reads the document again. If nobody changed it
    since step 1, the run writes the new text, renames or moves it, creates
    or trashes it. A document someone edited in the meantime is skipped this
-   run.
+   run, and so is a folder's page someone renamed, put under another page or
+   moved to another project or team: both are reported as `edited-in-linear`.
 5. **Record.** The run reads back what it wrote and commits Linear's answer
    to `refs/mdbisync/linear`, so the next run starts from what Linear
    really holds.
@@ -122,8 +123,17 @@ no commit.
 2. The push starts a run. Steps 3 to 5 write the change to Linear: a new
    text updates the document in place (Linear applies only the difference,
    so its comments and history stay); a renamed or moved file renames the
-   document or moves it to another project or team, as git's rename
-   detection finds it; a new or copied file creates a document; a removed
+   document or moves it under its new folder's page, or to another project
+   or team, as git's rename detection finds it. Linear holds five levels of
+   pages and refuses a move that would take any page below them, even for a
+   moment. So before a folder's page moves deeper (in its project or team or
+   to another, or as Linear restores it from the trash with its pages), the
+   pages that would end too deep go to the top level, and after it each goes
+   where git has it; the page of a folder git no longer has goes to the
+   trash. The run records each page it takes to the top level before it
+   moves it, so if it stops before the page is back, the next run reads the
+   page where git has it, not as moved in Linear, and puts it back. A new or
+   copied file creates a document; a removed
    file moves its document to Linear's trash, from which it can be
    restored. Images the file links are uploaded once and reused.
 3. The run records what Linear returned and opens no pull request: the

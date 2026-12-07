@@ -115,6 +115,17 @@ describe('capture of nested Linear documents', () => {
     assert.ok((await files()).includes('docs/guides/Install.md'));
   });
 
+  it('gives a document titled like another parent\'s folder its own name, never that folder\'s text', async () => {
+    add({ id: 'g', title: 'guides', content: '# guides\n' });
+    add({ id: 'c', title: 'Setup', content: 'Set it up.\n', parentDocumentId: 'g' });
+    add({ id: 'leaf', title: 'guides', content: 'A page of its own.\n' });
+    await run();
+    const path = (await idsOf()).get('leaf') as string;
+    assert.ok(path !== 'docs/guides.md' && path !== 'docs/guides/README.md' && path.startsWith('docs/guides~'), path);
+    assert.equal((await foldersOf()).get('g'), 'docs/guides');
+    assert.equal((await idsOf()).get('c'), 'docs/guides/Setup.md');
+  });
+
   it('keeps a parent\'s README while the hooks have not passed its folder name', async () => {
     add({ id: 'g', title: 'guides', content: '# guides\n\nMore.\n' });
     add({ id: 'c', title: 'Install', content: 'Install it.\n', parentDocumentId: 'g' });
