@@ -132,28 +132,27 @@ export function planPlacement(input: PlacementInput): Placement {
       removed: document.trashed || document.archivedAt !== null,
       asRecorded: input.unaccepted?.has(document.id) !== true && (captured === undefined || sameAsCaptured(document, captured.get(document.id))),
     }]));
-    // A folder capture named for a page whose title another parent there took first (`guides~<hash of its id>`) reads
-    // as that page's title: the page keeps it, and is not renamed to the folder's spelling.
-    nesting.folders = nesting.folders.map((parent) => {
-      const id = folders.get(parent.folder) ?? (parent.text === undefined ? undefined : ids.get(parent.text));
-      const page = id === undefined ? undefined : listed.get(id);
-      const name = parent.folder.slice(parent.folder.lastIndexOf('/') + 1);
-      return page !== undefined && page.title !== parent.title && name === suffixedFolder(titleFolder(page.title, folder === '' && parent.parent === null), page.id) ? { ...parent, title: page.title } : parent;
-    });
     const seenDocuments = new Map(input.listed(place).map((document) => [document.id, document]));
     const seen = (id: string) => {
       const document = seenDocuments.get(id);
       return document === undefined ? undefined : { seen: { title: document.title, parentId: document.parentId, projectId: document.projectId, teamId: document.teamId } };
     };
-    const elsewhere = new Set<string>();
+    const elsewhere = new Map<string, LinearDocument>();
     for (const other of input.zones.values()) {
       if (placeKey(placeOf(other)) === placeKey(place)) continue;
       for (const document of input.listed(placeOf(other))) {
         const before = input.captured?.get(document.id);
-        if (!document.trashed && document.archivedAt === null && input.unaccepted?.has(document.id) !== true && (before === undefined || sameAsCaptured(document, before))) elsewhere.add(document.id);
+        if (!document.trashed && document.archivedAt === null && input.unaccepted?.has(document.id) !== true && (before === undefined || sameAsCaptured(document, before))) elsewhere.set(document.id, document);
       }
     }
-    const plan = planZoneMigration({ nesting, zoneFolder: folder, ids, folders, listed, reservedIds: input.reservedIds, reservedTexts, movedFiles, elsewhere }, left, input.newId);
+    // A folder capture named for a page whose title another parent took first keeps that title even across places.
+    nesting.folders = nesting.folders.map((parent) => {
+      const id = folders.get(parent.folder) ?? (parent.text === undefined ? undefined : ids.get(parent.text));
+      const page = id === undefined ? undefined : listed.get(id) ?? elsewhere.get(id);
+      const name = parent.folder.slice(parent.folder.lastIndexOf('/') + 1);
+      return page !== undefined && page.title !== parent.title && name === suffixedFolder(titleFolder(page.title, folder === '' && parent.parent === null), page.id) ? { ...parent, title: page.title } : parent;
+    });
+    const plan = planZoneMigration({ nesting, zoneFolder: folder, ids, folders, listed, reservedIds: input.reservedIds, reservedTexts, movedFiles, elsewhere: new Set(elsewhere.keys()) }, left, input.newId);
     for (const [id, final] of plan.finals) finals.set(id, { ...final, path: inZone(final.path), place });
     left -= plan.steps.length;
     placement.plans.push(plan);
