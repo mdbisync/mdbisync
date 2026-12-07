@@ -1265,6 +1265,20 @@ describe('sync: the tracked branch to Linear', () => {
       await assertIdempotent();
     });
 
+    it('the generated page is kept when someone moves a page back under it, after the run moved that page away', async () => {
+      const { page, install } = await seed();
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      world.linear.beforeQuery = (operation, variables) => {
+        if (operation !== 'GetDocument' || variables.id !== page.id) return;
+        delete world.linear.beforeQuery;
+        install.parentDocumentId = page.id;
+      };
+      const { result, report } = await sync();
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'pages-remain' }]);
+      assert.deepEqual([page.trashed, install.trashed, install.archivedAt ?? null], [undefined, undefined, null]);
+    });
+
     it('a generated page renamed in Linear since the capture, its heading with it, stays, reported edited in Linear', async () => {
       const { page } = await seed();
       afterCapture(() => { page.title = 'Archive'; page.content = '# Archive\n'; touch(page); });

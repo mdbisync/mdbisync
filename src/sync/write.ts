@@ -1198,10 +1198,13 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       || [...parentsGiven].some(([child, parent]) => parent === id && !trashedIds.has(child));
   }
 
-  /** Whether a page is under a page now, as Linear lists them again; such a page holds its parent for the run. */
+  /**
+   * Whether a page is under a page now, as Linear lists them again; such a page holds its parent for the run. Linear's
+   * listed parent counts as well as the one this run gave: someone may have moved a page back since the run moved it.
+   */
   async function pagesArrived(id: string): Promise<boolean> {
     const listing = [...(await readContainerDocuments(context)).values()].flat();
-    if (!listing.some((document) => !document.trashed && document.archivedAt === null && !trashedIds.has(document.id) && givenParent(document.id, document.parentId) === id)) return false;
+    if (!listing.some((document) => !document.trashed && document.archivedAt === null && !trashedIds.has(document.id) && (document.parentId === id || givenParent(document.id, document.parentId) === id))) return false;
     pagesArrivedUnder.add(id);
     return true;
   }
