@@ -373,11 +373,26 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const entry = text === undefined || merge.result.has(text) ? undefined : ids.get(text) ?? ids.get(heldFrom.get(text) ?? '');
     if (entry !== undefined && !nextFolders.has(folder) && !keptFolders.has(folder)) leftOutTextPages.set(folder, { id: entry.id });
   }
-  // `reserved-ids.json` is not signed: an id that `ids.json` gives another file, or `folders.json` another folder's
-  // page, is not a reservation of this path, and a new id replaces it.
-  for (const [path, id] of [...reserved]) {
-    const folder = textFolders.get(path);
-    if ([...ids].some(([other, entry]) => other !== path && entry.id === id) || [...nextFolders, ...keptFolders].some(([other, entry]) => other !== folder && entry.id === id)) reserved.delete(path);
+  // `reserved-ids.json` is not signed: an id that `ids.json` gives another file, `folders.json` another folder's page,
+  // or the record reserves for more than one path, is not a reservation of this path, and a new id replaces it. Links
+  // to it still go to this path's new document, as before (see `superseded`): it may name the document an earlier run
+  // made for this path (its answer lost, then renamed in Linear) or the page that held its left-out text.
+  const heldReservations = new Map<string, string>();
+  {
+    const filed = new Map<string, string>();
+    for (const [path, entry] of ids) filed.set(entry.id, path);
+    const pages = new Map<string, string>();
+    for (const [folder, entry] of [...nextFolders, ...keptFolders]) pages.set(entry.id, folder);
+    const reservedFor = new Map<string, number>();
+    for (const id of reserved.values()) reservedFor.set(id, (reservedFor.get(id) ?? 0) + 1);
+    for (const [path, id] of [...reserved]) {
+      const file = filed.get(id);
+      const page = pages.get(id);
+      if ((file !== undefined && file !== path) || (page !== undefined && page !== textFolders.get(path)) || (reservedFor.get(id) ?? 0) > 1) {
+        reserved.delete(path);
+        heldReservations.set(path, id);
+      }
+    }
   }
   // A new folder text whose page an earlier run made with it, and stopped before recording: that page is the folder's,
   // and the text's write takes it over (its id was reserved for the text before the create).
@@ -654,7 +669,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     [...supersededBefore].map(([id, path]) => [id, movedTo.get(path) ?? path] as const)
       .filter(([id, path]) => resultFiles.has(path) && documentIds.has(path) && documentIds.get(path) !== id),
   );
-  for (const [path, id] of reserved) if (documentIds.has(path) && documentIds.get(path) !== id) superseded.set(id, path);
+  for (const [path, id] of [...reserved, ...heldReservations]) if (documentIds.has(path) && documentIds.get(path) !== id) superseded.set(id, path);
   /** Documents whose text links a path with a superseded id, with those paths: each is written with the new id. */
   const relinks = new Map<string, Set<string>>();
   // Without transforms no link is written in Linear's form, so there is nothing to relink.
@@ -1829,17 +1844,26 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   /** The pages git puts at the top level of their place: one parked there is where git has it, and is not parked. */
   function topInGit(): Set<string> {
     const top = new Set<string>();
+    // At the top level of git's place for it, in that place and with git's title as this run leaves it: a page whose
+    // move to another place, or whose rename, did not happen is still parked where it was.
+    const there = (id: string, place: Place, title: string) => {
+      const page = placed?.moved.get(id) ?? inPlaces.get(id);
+      if (page !== undefined && resolves(place) && inPlace(page, place) && page.title.normalize('NFC') === title.normalize('NFC')) top.add(id);
+    };
     for (const [path, file] of merge.result) {
       const id = documentIds.get(path);
-      if (id !== undefined && file.nesting.parent === null) top.add(id);
+      if (id !== undefined && file.nesting.parent === null) there(id, file.place, file.nesting.title);
     }
     for (const [zone, nesting] of merge.resultNesting) {
       for (const folder of nesting.folders) {
         if (folder.parent !== null) continue;
         const path = inZoneOf(zone, folder.folder);
         const text = folderTexts.get(path);
-        const id = text !== undefined && merge.result.has(text) ? documentIds.get(text) : nextFolders.get(path)?.id ?? keptFolders.get(path)?.id;
-        if (id !== undefined) top.add(id);
+        const id = text !== undefined && merge.result.has(text)
+          ? documentIds.get(text)
+          : (nextFolders.get(path) ?? keptFolders.get(path) ?? leftOutTextPages.get(path) ?? madeTextPages.get(path))?.id;
+        const owner = nearestZone(merge.resultZones, path);
+        if (id !== undefined && owner !== undefined) there(id, placeOf(owner), folder.title);
       }
     }
     return top;
@@ -1931,6 +1955,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const kept = (folder: string, reason: SkipReason) => {
       if (!result.skipped.some((entry) => entry.path === `${folder}/` && entry.reason === reason)) skip(`${folder}/`, reason);
     };
+    /** The pages parked as this run leaves them, with their parents: a parent's page is kept while one of them is live. */
+    const parkedPages = [...parkedNow()];
     for (const folder of gone) {
       const id = (nextFolders.get(folder) as { id: string }).id;
       /** Whether git still has the folder: its text's document took this page's place. */
@@ -1938,7 +1964,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const page = all.find((document) => document.id === id);
       // Pages this run trashed (deeper folders' pages first) no longer hold their parent: the listing predates them.
       // A page parked at the top level still holds its recorded parent: the next capture reads it there.
-      const parkedUnder = [...parkedNow().values()].includes(id);
+      const parkedUnder = parkedPages.some(([page, parent]) => parent === id && !trashedIds.has(page));
       if (page !== undefined && (parkedUnder || all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id)))) {
         if (replaced) kept(folder, 'pages-remain');
         continue;

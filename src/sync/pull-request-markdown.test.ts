@@ -156,6 +156,27 @@ describe('sync: names in pull request descriptions and the summary', () => {
     assert.equal(withUnverifiedNote(body, ['.github/workflows/build.yml']), body);
   });
 
+  it('fits the "does not merge" note into a description stored with CRLF, or one without lists to cut', () => {
+    const directory = 'field notes and reference material/'.repeat(10);
+    const rewriteNotes = Array.from({ length: 600 }, (_, index) => `- ${codePath(`${directory}Image ${index}.md`)}: image 1 of 1 (line 3).`);
+    const head = 'a'.repeat(40);
+    const workflow = ['.github/workflows/build.yml'];
+    const full = pullRequestBody(['notes/one.md'], null, { head, since: new Date('2026-02-01T00:00:00Z'), held: null, checks: [], rewriteNotes }).replaceAll('\n', '\r\n');
+    const body = withUnverifiedNote(full, workflow);
+    assert.ok(body.length <= 65_536, `Sync body is ${body.length} characters`);
+    const counts = body.split('\n').filter((line) => /^- and \d+ more\r?$/.test(line));
+    assert.equal(counts.length, 1, counts.join(' | '));
+    const shown = body.split('\n').filter((line) => line.startsWith('- `') && line.includes('Image ')).length;
+    assert.equal(counts[0], `- and ${rewriteNotes.length - shown} more\r`);
+
+    // A long text someone wrote, with no list lines: only the hidden notes stay, with the note.
+    // A comment over several lines is not kept: its opening line alone would hide the note after it.
+    const written = `<!--\nsomeone's draft\n-->\n${'A paragraph someone wrote. '.repeat(3_000)}\n\n<!-- head: sha=${head} since=2026-02-01T00:00:00.000Z -->\n`;
+    const kept = withUnverifiedNote(written, workflow);
+    assert.ok(kept.length <= 65_536, `Sync body is ${kept.length} characters`);
+    assert.equal(kept, `<!-- head: sha=${head} since=2026-02-01T00:00:00.000Z -->\n\n${unverifiedNote(workflow)}\n`);
+  });
+
   it('writes every name in the summary as one code span on its line', () => {
     const base: PullRequestResult = { needed: true, pullRequest: null, branchMoved: false, checks: null, merged: null, paths: [], marked: [], decided: [] };
     const lines = renderPullRequest({
