@@ -2484,6 +2484,64 @@ describe('sync: the tracked branch to Linear', () => {
       await settled();
     });
 
+    it('a page left parked by a refused depth detour keeps its old folder\'s README document until it is placed', async () => {
+      await commit({ 'eng/notes/p/README.md': file('p'), 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf('eng/notes/p/topics');
+      const p = await documentOf('eng/notes/p/README.md');
+      const x = await pageOf('eng/notes/x');
+      assert.equal(topics.parentDocumentId, p.id);
+      // Git deletes `p`'s README with the move: its document goes through the trash of a file, not a folder's page.
+      await commit({ 'eng/notes/p/README.md': null }, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      const refused = await sync();
+      fetchOverride = undefined;
+      assert.equal(refused.result.exitCode, INCOMPLETE_EXIT_CODE, refused.result.stderr);
+      assert.equal(topics.parentDocumentId ?? null, null);
+      assert.equal(p.trashed, undefined, 'the parked page\'s parent was trashed');
+      const parked = async () => JSON.parse(await show('refs/mdbisync/ids:parked.json').catch(() => '{}')) as Record<string, string>;
+      assert.deepEqual(await parked(), { [topics.id]: p.id });
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      assert.deepEqual(await parked(), {});
+      assert.equal(topics.parentDocumentId, x.id);
+      assert.equal(p.trashed, true);
+      await settled();
+    });
+
+    it('a parked page someone trashes in Linear no longer keeps its old folder\'s README document', async () => {
+      await commit({ 'eng/notes/p/README.md': file('p'), 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf('eng/notes/p/topics');
+      const p = await documentOf('eng/notes/p/README.md');
+      await commit({ 'eng/notes/p/README.md': null }, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      assert.equal((await sync()).result.exitCode, INCOMPLETE_EXIT_CODE);
+      fetchOverride = undefined;
+      assert.equal(p.trashed, undefined);
+      // Trashed at the top level: it holds no parent any more, and git's deleted README goes too.
+      topics.trashed = true;
+      touch(topics);
+      for (let run = 0; run < 3 && p.trashed !== true; run += 1) assert.notEqual((await sync()).result.exitCode, 1);
+      assert.equal(p.trashed, true, 'the README document of a gone folder stayed for a trashed parked page');
+      await settled();
+    });
+
     it('a parked page whose folder git then moves to the top level is not parked any more', async () => {
       await commit({ 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/p/three.md': file('three'), 'eng/notes/x/two.md': file('two') });
       assert.equal((await sync()).result.exitCode, 0);

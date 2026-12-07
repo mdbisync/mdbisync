@@ -750,6 +750,22 @@ describe('sync: pull request checks', () => {
     assert.equal(await rev('refs/heads/main'), h.start);
   });
 
+  it('reports a setup error when the checks a head must pass do not fit in the description', async () => {
+    const path = 'eng/notes/plan.md';
+    await editInLinear(path, '# Plan\n\nFirst edit.\n');
+    await sync();
+    // A person pushes; a 256-job matrix with long names runs on that head, so the head the sync pushes on top expects it.
+    const person = await editRef(SYNC_BRANCH, path, '# Plan\n\nFirst edit, reviewed.\n', 'Review');
+    checksOn(person, Array.from({ length: 256 }, (_, index) => ({ name: `${'build and test on every platform '.repeat(7)}${index}`, status: index === 0 ? 'in_progress' as const : 'completed' as const, conclusion: 'success' as const })));
+    await editInLinear('combined/guide.md', '# Guide\n\nLater edit.\n');
+    const run = await sync();
+    assert.equal(run.result.exitCode, SETUP_FAILED_EXIT_CODE, run.result.stderr);
+    assert.equal(run.report.pullRequest?.code, 'description-too-long');
+    assert.match(run.result.stderr, /setup error \(description-too-long\)/);
+    assert.equal(run.report.pullRequest?.merged, null);
+    assert.ok((h.world.github.pullRequests[0]?.body ?? '').length <= 65_536);
+  });
+
   it('stops expecting a configured check once it is removed from the configuration', async () => {
     await editInLinear('eng/notes/plan.md', '# Plan\n\nReady.\n');
     await sync({ MDBISYNC_REQUIRED_CHECKS: 'tset @ actions' });

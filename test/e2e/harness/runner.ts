@@ -28,7 +28,7 @@ import { LinearWorld, editorClient, type Project, type Team } from './linear-wor
 import { acquireLock, LockTimeoutError, registerRun, type Lock } from './locks.ts';
 import { OwnershipLedger, readOwnership, type WriteObserver } from './ownership.ts';
 import { retryGitHubCleanup } from './cleanup-retry.ts';
-import { blockedBySetupStop, classify, EnvBlockedError, NotImplementedError, ProductError, type CheckOutcome, type ScenarioResult } from './results.ts';
+import { blockedBySetupStop, classify, EnvBlockedError, ProductError, SetupInitialSyncError, type CheckOutcome, type ScenarioResult } from './results.ts';
 import { finishPersonClone } from './person-git.ts';
 import { assertCurrentCorpus } from './corpus-drift.ts';
 import { CorpusMissingError, hookEnv, installHooks, Sandbox } from './sandbox.ts';
@@ -56,6 +56,23 @@ export function setupTimeoutMs(slice: Scenario['slice']): number {
 }
 /** How long a setup past its deadline gets to stop before cleanup runs anyway. */
 export const SETUP_STOP_MS = 2 * 60_000;
+
+const SETUP_INITIAL_SYNC_PHASE = 'initial sync';
+const SETUP_VERIFY_INITIAL_SYNC_PHASE = 'verify initial sync';
+
+/** The deadline fails the gate when it interrupts setup's initial sync. */
+export function setupDeadlineError(phase: string, timeoutMs: number, creditedMs: number, engine: RunContext['engine']): EnvBlockedError {
+  const reason = `setup did not finish within ${timeoutMs / 60_000} minutes (last phase: ${phase}${creditedMs >= 60_000 ? `; not counted: ${Math.round(creditedMs / 60_000)} minutes waiting for held team zones` : ''})`;
+  if (phase === SETUP_VERIFY_INITIAL_SYNC_PHASE) return new SetupInitialSyncError(reason);
+  if (phase === SETUP_INITIAL_SYNC_PHASE) {
+    // The step can still be reading a post-run snapshot after the engine has succeeded.
+    const run = engine.setupInitialSyncIndex === undefined ? undefined : engine.results[engine.setupInitialSyncIndex];
+    if (run === undefined || run.timedOut || run.signal !== null || run.exitCode !== 0 || run.report?.['ok'] !== true) {
+      return new SetupInitialSyncError(reason);
+    }
+  }
+  return new EnvBlockedError(reason);
+}
 
 /** Census must succeed and leave room for every planned team-zone document. */
 export async function requireZoneCapacity(world: Pick<LinearWorld, 'zoneUsage'>, teamId: string, planned: number): Promise<{ active: number; trashed: number }> {
@@ -411,19 +428,30 @@ export async function setupState(ctx: RunContext, live: LiveWorld, tools: Fixtur
   await prepareFixtures(ctx, live, 'beforeSync', tools);
   if (state === 'linear-seeded') await seedLinear(ctx, live);
   if (state === 'converged' || state === 'conflicted') {
+    ctx.phase(SETUP_INITIAL_SYNC_PHASE);
     const before = ctx.engine.results.length;
+    ctx.engine.setupInitialSyncIndex = before;
     try {
       await tools.runStep(ctx, { kind: 'run', action: 'initial-sync', args: { direction: 'git-to-linear', confirm: true } });
     } catch (error) {
-      // The step stops on a recorded run that timed out (or on a snapshot around it): that run's failure is setup's.
-      // A command not implemented yet and a cancelled run keep their own result; an environment stop (a full disk)
-      // keeps its reason, with the run's diagnostics.
-      if (error instanceof NotImplementedError || ctx.signal.aborted || ctx.engine.results.length === before) throw error;
-      if (error instanceof EnvBlockedError) throw new EnvBlockedError(`${error.message}; ${setupRunDiagnostics(live, ctx.engine.results.at(-1)!)}`);
-      await requireSetupSync(live, ctx.names, ctx.engine.results.slice(before));
+      // The setup deadline accounts for an aborted step. For a recorded run,
+      // check whether the sync itself failed before propagating a step error.
+      if (ctx.signal.aborted) throw error;
+      const runs = ctx.engine.results.slice(before);
+      const run = runs.at(-1);
+      if (run === undefined) throw new SetupInitialSyncError(error instanceof Error ? error.message : String(error));
+      if (error instanceof EnvBlockedError && run.exitCode !== 0) {
+        throw new SetupInitialSyncError(`${error.message}; ${setupRunDiagnostics(live, run)}`);
+      }
+      ctx.phase(SETUP_VERIFY_INITIAL_SYNC_PHASE);
+      await requireSetupSync(live, ctx.names, runs);
       throw error;
+    } finally {
+      delete ctx.engine.setupInitialSyncIndex;
     }
+    ctx.phase(SETUP_VERIFY_INITIAL_SYNC_PHASE);
     await requireSetupSync(live, ctx.names, ctx.engine.results.slice(before));
+    ctx.phase('setup after initial sync');
     await prepareFixtures(ctx, live, 'afterSync', tools);
   }
   if (state === 'conflicted') await openSetupConflict(ctx, tools);
@@ -451,7 +479,7 @@ export async function requireSetupSync(live: LiveWorld, names: RunNames, runs: r
   });
   if (failure === null) return;
   const reason = unreadable === undefined ? `setup's initial sync did not succeed: ${failure}` : `setup could not read the run's state refs after its initial sync (${unreadable})`;
-  throw new EnvBlockedError(`${reason}; ${setupStderr(live, runs.at(-1))}`);
+  throw new SetupInitialSyncError(`${reason}; ${setupStderr(live, runs.at(-1))}`);
 }
 
 /** The end of a setup engine run's stderr, masked, for a reason that stops setup. */
@@ -1071,8 +1099,7 @@ async function runScenarioCounted(scenario: Scenario, deps: RunnerDeps, runId: s
       const deadline = new SetupDeadline(timeoutMs);
       const setup = setupLive(ctx, deps, grant.app.name ?? appName, locks, deadline, grant);
       try {
-        await deadline.race(setup, () =>
-          new EnvBlockedError(`setup did not finish within ${timeoutMs / 60_000} minutes (last phase: ${phase()}${deadline.creditedMs >= 60_000 ? `; not counted: ${Math.round(deadline.creditedMs / 60_000)} minutes waiting for held team zones` : ''})`));
+        await deadline.race(setup, () => setupDeadlineError(phase(), timeoutMs, deadline.creditedMs, ctx.engine));
       } catch (late) {
         abort.abort();
         setupStuck = !(await settlesWithin(setup, SETUP_STOP_MS));

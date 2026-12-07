@@ -78,6 +78,8 @@ export interface RunContext {
   checkpoints: CheckpointControl;
   engine: {
     results: EngineResult[];
+    /** The result slot for setup's initial sync while its step is running. */
+    setupInitialSyncIndex?: number;
     /** How many of `results` the setup made; `runs.N` in assertions counts from the scenario's first own run. */
     setupRuns: number;
     pending?: RunningEngine;
