@@ -71,8 +71,9 @@ run, a dry run that screens new paths needs pre-commit on
 `PATH`; the workflow template installs it.
 
 Read the **Remove** table carefully. If a file there should stay, create its
-document in Linear, titled with the file's path below its mapped folder
-without `.md`, and run the dry run again.
+document in Linear under pages titled as its folders below the mapped
+folder, with the file name without `.md` as its title
+([file names for titles](#file-names-for-titles)), and run the dry run again.
 
 ## Step 2: confirmed run
 
@@ -133,19 +134,20 @@ says so.
 
 ### File names for titles
 
-A document's title is its path below the mapped folder: the document
-`guides/install` in a project mapped to `notes/` becomes
-`notes/guides/install.md`. A document under another page goes in that
-page's folder: `install` under the page `guides` becomes
-`notes/guides/install.md` too, and the text of the page `guides` becomes
-that folder's `notes/guides/README.md`. A page whose text is only its title
+A document's title is its file name below the mapped folder, and a document
+under another page goes in that page's folder: in a project mapped to
+`notes/`, `install` under the page `guides` becomes
+`notes/guides/install.md`, and the text of the page `guides` becomes that
+folder's `notes/guides/README.md`. A `/` in a title is part of the name: the
+top-level document `guides/install` becomes `notes/guides%2Finstall.md`. A page whose text is only its title
 as a heading keeps no file: its folder holds its pages. Pages are placed by
 the rule the sync uses afterwards, so the first sync after the import moves
 nothing ([folder mapping](usage.md#folder-mapping)). When git already holds the
 file `notes/guides.md` or the folder `notes/guides/`, the page keeps it. The
 dry run reads no texts, so it does not count a `README.md` of a folder git
 already holds among the new files. Of two pages with one title, the second
-gets a suffixed folder, and its pages go in it. A folder's `README.md` and
+gets a suffixed folder, and its pages go in it; so does a page whose
+folder name is a file git holds. A folder's `README.md` and
 the file beside it (`notes/guides.md`) are its page's alone: another
 document of that name, a page titled `README` under it included, gets a
 suffixed name. A new page under a page that changed during the run waits

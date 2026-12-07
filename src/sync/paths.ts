@@ -163,10 +163,6 @@ export function titleNamesFile(folder: string, title: string, id: string, path: 
     || documentPath(folder, title, id, occupied, path, undefined, tail) === path;
 }
 
-/**
- * Never overwrite an existing file, directory, or case-insensitive alias. `tail`: the document is at the fifth level
- * (see `titleFile`).
- */
 /** Whether `name` is exactly how `encode` writes another title, so a capture reads it as that title. */
 function encodesAnother(name: string, encode: (title: string) => string, atRoot: boolean): boolean {
   let decoded: string;
@@ -181,6 +177,10 @@ function encodesAnother(name: string, encode: (title: string) => string, atRoot:
   return encoded === name || (atRoot && rootName(encoded) === name);
 }
 
+/**
+ * Never overwrite an existing file, directory, or case-insensitive alias. `tail`: the document is at the fifth level
+ * (see `titleFile`).
+ */
 export function documentPath(folder: string, documentTitle: string, id: string, occupied: ReadonlySet<string>, previous?: string, invalid: (path: string) => boolean = () => false, tail = false): string {
   const title = fileTitle(documentTitle);
   const conflicts = conflictsIn(folder, occupied, invalid);

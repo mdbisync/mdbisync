@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { LINEAR_FACTS, type LinearDocument } from '../linear/index.ts';
 import { type Place, type RepositoryMapping, candidateFiles, collectAnnotations, mapFiles, resolveZones } from '../mapping/index.ts';
 import { type TreeEntry } from '../state/objects.ts';
-import { type PlaceDocuments, annotatedPlaces, leaveOutAtWrite, newFolderPages, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
+import { type PlaceDocuments, SEGMENT, annotatedPlaces, leaveOutAtWrite, newFolderPages, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
 import { renderDryRun, toPlanReport } from './summary.ts';
 import { planLinearToGit } from './reverse.ts';
 import { rebuildIds } from '../sync/rebuild.ts';
@@ -350,6 +350,8 @@ describe('planInitialSync: nested title paths', () => {
     assert.ok(plan.leftOut.some((entry) => entry.path === 'eng/0/A.md'));
     assert.ok(plan.create.some((entry) => entry.path === 'eng/A.md'));
     assert.equal([...plan.overwrite, ...plan.trash, ...plan.leftOut].some((entry) => entry.documentId === 'child'), false);
+    // The confirmed run keeps it for its file: reserved, and under its folder's page.
+    assert.deepEqual(plan.waitingForLeftOut, [{ path: 'eng/0/A.md', documentId: 'child' }]);
   });
 
   it('a resumed plan counts a file whose recorded document it adopts as no new document', () => {
@@ -399,6 +401,98 @@ describe('planInitialSync: nested title paths', () => {
     assert.equal(plan.trash.some((entry) => entry.documentId === 'older'), false);
   });
 
+  it('a resumed plan gives no file the waiting document of a file deleted since the stop', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['eng/0/A.md', 'child']]) });
+    assert.ok(plan.create.some((entry) => entry.path === 'eng/A.md'));
+    assert.equal([...plan.overwrite, ...plan.trash, ...plan.leftOut, ...(plan.parents ?? [])].some((entry) => entry.documentId === 'child'), false);
+    assert.equal(plan.adopted, undefined);
+  });
+
+  it('a resumed plan gives no file the waiting document of a deleted file in another folder of the same place', () => {
+    // `eng` and `eng2` both map to the team ENG; the deleted file was in `eng2`.
+    const tree = mapTree({ ...ENG_ZONE, 'eng2/README.md': '---\nlinear-team: ENG\n---\n\n# Second\n', 'eng2/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['eng2/0/A.md', 'child']]) });
+    assert.ok(plan.create.some((entry) => entry.path === 'eng/A.md'));
+    assert.equal([...plan.overwrite, ...plan.trash, ...plan.leftOut].some((entry) => entry.documentId === 'child'), false);
+  });
+
+  it('a resumed plan gives the waiting document of a file renamed since the stop to the renamed file', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/B.md': '# Child\n', 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const input = { mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }], resumedIds: new Map([['eng/0/A.md', 'child']]) };
+    const plan = planInitialSync({ ...input, resumedRenames: new Map([['eng/0/A.md', 'eng/0/B.md']]) });
+    assert.deepEqual(plan.adopted, [{ path: 'eng/0/B.md', documentId: 'child', from: 'eng/0/A.md' }]);
+    assert.equal([...plan.overwrite, ...plan.trash].some((entry) => entry.documentId === 'child'), false);
+    // Without the rename known (the stopped run's commit is gone), it is no file's, and given to none.
+    const moved = planInitialSync(input);
+    assert.equal(moved.adopted, undefined);
+    assert.equal(moved.overwrite.some((entry) => entry.documentId === 'child'), false);
+  });
+
+  // As the stopped run created the waiting document: titled `A` at the top level of ENG, for `eng/0/A.md`.
+  const CREATED = new Map([['child', { title: `0${SEGMENT}A`, place: ENG }]]);
+
+  it('a resumed plan gives a waiting document to its file renamed twice, the second time after a resume recorded it', () => {
+    // `A.md` was renamed to `B.md`, a resume recorded the still-waiting `A` under `B.md` and stopped; then `B.md` became `C.md`.
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/C.md': '# Child\n', 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['eng/0/B.md', 'child']]), resumedRenames: new Map([['eng/0/B.md', 'eng/0/C.md']]), resumedCreated: CREATED });
+    assert.deepEqual(plan.adopted, [{ path: 'eng/0/C.md', documentId: 'child', from: 'eng/0/B.md' }]);
+    assert.equal(plan.overwrite.some((entry) => entry.documentId === 'child'), false);
+  });
+
+  it('a resumed plan gives a waiting document to its file renamed back to the name it was created for', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['eng/0/B.md', 'child']]), resumedRenames: new Map([['eng/0/B.md', 'eng/0/A.md']]), resumedCreated: CREATED });
+    assert.deepEqual(plan.adopted, [{ path: 'eng/0/A.md', documentId: 'child', from: 'eng/0/B.md' }]);
+    assert.equal(plan.overwrite.some((entry) => entry.documentId === 'child'), false);
+  });
+
+  it('a resumed plan gives no file the waiting document of a renamed file deleted after a resume recorded it', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['eng/0/B.md', 'child']]), resumedCreated: CREATED });
+    assert.ok(plan.create.some((entry) => entry.path === 'eng/A.md'));
+    assert.equal([...plan.overwrite, ...plan.trash].some((entry) => entry.documentId === 'child'), false);
+  });
+
+  it('a resumed plan gives no file the waiting document of a deleted file whose zone went too', () => {
+    // `ops` mapped to ENG as well; it is gone, with its file. `eng/A.md` has the waiting document's title.
+    const tree = mapTree({ ...ENG_ZONE, 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['ops/0/A.md', 'child']]), resumedCreated: CREATED });
+    assert.equal([...plan.overwrite, ...plan.trash].some((entry) => entry.documentId === 'child'), false);
+  });
+
+  it('a resumed plan matches by title the document of a file that sat at the top of a zone gone since', () => {
+    // Created for `ops/A.md`, at the top of its zone: in place, not waiting. `eng/A.md` takes it by its title.
+    const tree = mapTree({ ...ENG_ZONE, 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('top', 'A')] }],
+      resumedIds: new Map([['ops/A.md', 'top']]), resumedCreated: new Map([['top', { title: 'A', place: ENG }]]) });
+    assert.deepEqual(plan.overwrite.map((entry) => [entry.path, entry.documentId]), [['eng/A.md', 'top']]);
+  });
+
+  it('a resumed plan keeps a waiting document in the project it was created in when the project folder moved', () => {
+    // The project folder moved out from under `eng`; the file's old path now lies in the team. The document waits in
+    // the project, where a new top-level file `B.md` with its title must not take it.
+    const NOTES: Place = { kind: 'project', team: 'ENG', project: 'Notes' };
+    const tree = mapTree({ ...ENG_ZONE, 'notes/README.md': '---\nlinear-team: ENG\nlinear-project: Notes\n---\n\n# Notes\n', 'notes/A.md': '# A\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [] }, { place: NOTES, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['eng/notes/0/A.md', 'child']]), resumedCreated: new Map([['child', { title: `0${SEGMENT}A`, place: NOTES }]]) });
+    assert.equal([...plan.overwrite, ...plan.trash].some((entry) => entry.documentId === 'child'), false);
+  });
+
+  it('a resumed plan gives a renamed file its waiting document over an unused id recorded for the new path', () => {
+    // `B.md` had an id recorded and was deleted before its create; `A.md` was renamed onto it since.
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/B.md': '# Child\n', 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['eng/0/A.md', 'child'], ['eng/0/B.md', 'unused']]), resumedRenames: new Map([['eng/0/A.md', 'eng/0/B.md']]), resumedCreated: CREATED });
+    assert.deepEqual(plan.adopted, [{ path: 'eng/0/B.md', documentId: 'child', from: 'eng/0/A.md' }]);
+  });
+
   it('a resumed plan checks the links of an adopted file as those of a file with a document', () => {
     const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n' });
     const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }], resumedIds: new Map([['eng/0/A.md', 'child']]) });
@@ -416,6 +510,16 @@ describe('planInitialSync: nested title paths', () => {
       { path: 'eng/guides/README.md', rule: 'upload-too-large', files: ['eng/guides/logo.bin'] },
     ]);
     assert.deepEqual(newFolderPages(tree.mapping, predicted).map((page) => page.folder), ['eng/guides']);
+  });
+
+  it('a folder whose left-out README matched a page that changed during the read plans a new page, and counts it', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/guide/README.md': '# Guide\n', 'eng/guide/child.md': '# Child\n' });
+    const guide = listed('guide', 'guide');
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [guide] }],
+      changed: new Map([['guide', { ...guide, content: 'Edited.' }]]) });
+    assert.equal(plan.leftOut.find((entry) => entry.path === 'eng/guide/README.md')?.documentId, 'guide');
+    assert.deepEqual(plan.newPages?.map((page) => page.folder), ['eng/guide']);
+    assert.equal(plannedAdditions(plan).length, plan.create.length + 1);
   });
 
   it('a page whose pages git does not have goes to the trash with them', () => {
