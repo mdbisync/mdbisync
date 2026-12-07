@@ -51,6 +51,8 @@ export interface LinearDocument {
   color: string | null;
   /** Present when the query asked for content. */
   content?: string | null;
+  /** Present when the query checked for live child pages. */
+  hasLiveChildren?: boolean;
   /** Needed to comment on the document. */
   documentContentId: string | null;
   projectId: string | null;
@@ -284,17 +286,25 @@ export class LinearClient {
    * body is not counted toward the run's body budget: one document at a
    * time, bounded by Linear's content limit and the per-answer limit, read
    * by the write step just before it writes that document.
+   * Trash callers can check for a live child in the same request.
    */
-  async getDocument(id: string, { withContent = false }: { withContent?: boolean } = {}): Promise<LinearDocument | null> {
+  async getDocument(id: string, { withContent = false, withLiveChildren = false }: { withContent?: boolean; withLiveChildren?: boolean } = {}): Promise<LinearDocument | null> {
     try {
-      const data = await this.transport.query<{ document: RawDocument | null }>(
+      const data = await this.transport.query<{ document: RawDocument | null; children?: { nodes: { id: string }[] } }>(
         'GetDocument',
-        `query GetDocument($id: String!, $withContent: Boolean!) {
+        `query GetDocument($id: String!, $withContent: Boolean!${withLiveChildren ? ', $childParents: [ID!]!' : ''}) {
           document(id: $id) { ${DOCUMENT_FIELDS} }
+          ${withLiveChildren ? 'children: documents(first: 1, includeArchived: false, filter: { parentDocument: { id: { in: $childParents } } }) { nodes { id } }' : ''}
         }`,
-        { id, withContent },
+        { id, withContent, ...(withLiveChildren ? { childParents: [id] } : {}) },
       );
-      return data.document === null ? null : toDocument(data.document);
+      if (data.document === null) return null;
+      const document = toDocument(data.document);
+      if (withLiveChildren) {
+        if (!Array.isArray(data.children?.nodes)) throw new LinearError('GetDocument', message('linear.missing-child-check'));
+        document.hasLiveChildren = data.children.nodes.length > 0;
+      }
+      return document;
     } catch (error) {
       if (error instanceof LinearGraphQLError && error.notFound) return null;
       throw error;

@@ -647,7 +647,14 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
     // `document(id:)`: trashed and archived documents too; an unknown id is a GraphQL error, as in Linear.
     const document = world.linear.documents.find((d) => d.id === variables.id && world.linear.blankAnswer?.(d) !== true);
     if (document === undefined) return json(200, { errors: [{ message: 'Entity not found: Document', extensions: { code: 'INPUT_ERROR' } }], data: null });
-    return json(200, { data: { document: documentNode(document, variables.withContent === true) } });
+    const childParents = variables.childParents as string[] | undefined;
+    const child = childParents === undefined ? undefined : world.linear.documents.find((d) =>
+      d.parentDocumentId !== undefined && childParents.includes(d.parentDocumentId) &&
+      d.trashed !== true && d.archivedAt === undefined && d.unlisted !== true);
+    return json(200, { data: {
+      document: documentNode(document, variables.withContent === true),
+      ...(childParents === undefined ? {} : { children: { nodes: child === undefined ? [] : [{ id: child.id }] } }),
+    } });
   }
   return json(400, { errors: [{ message: `unknown operation ${operationName}`, extensions: { code: 'INPUT_ERROR' } }] });
 }

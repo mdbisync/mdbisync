@@ -17,7 +17,7 @@
 
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
 import { MAX_LEVELS, type Nesting, type ZoneNesting, childFolder, folderTitle, generatedHeading, levelUnder } from '../mapping/nesting.ts';
-import { documentPath, isUntitled, keptPath } from './paths.ts';
+import { titleNamesFile } from './paths.ts';
 
 /** The most updates and creates one run's pass makes; the rest waits for the next run. */
 export const MIGRATION_STEPS_PER_RUN = 500;
@@ -151,10 +151,8 @@ interface Resolved {
 export function planZoneMigration(input: ZoneMigrationInput, limit: number, newId: () => string): ZoneMigrationPlan {
   const zone = input.zoneFolder;
   const inZone = (path: string) => zone === '' ? path : path === '' ? zone : `${zone}/${path}`;
-  const namesFile = (file: string, nesting: Nesting, title: string, id: string) => {
-    const path = inZone(file);
-    return documentPath(inZone(nesting.parent ?? ''), title, id, new Set(), path, undefined, atTail(nesting)) === path;
-  };
+  const namesFile = (file: string, nesting: Nesting, title: string, id: string) =>
+    titleNamesFile(inZone(nesting.parent ?? ''), title, id, inZone(file), atTail(nesting));
   const plan: ZoneMigrationPlan = { steps: [], reserve: new Map(), reserveTexts: new Map(), remaining: 0, blocked: [], deferred: [], finals: new Map() };
   /** Folders whose parent document is known for this run; a missing folder waits or is blocked. */
   const parents = new Map<string, Resolved>();
@@ -201,10 +199,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
       return title === file && (zone !== '' || folderTitle(file, true) === folderTitle(file));
     };
     let title = document.title;
-    // A file whose title was cleared in Linear keeps its file where it still can (as capture does), so its empty
-    // title stays too, wherever the document moves.
-    const keptUntitled = !isFolder && isUntitled(title) && keptPath(inZone(nesting.parent ?? ''), new Set(), inZone(file)) === inZone(file);
-    if (!keptUntitled && !names(title)) title = nesting.title;
+    if (!names(title)) title = nesting.title;
     // A parent that exists takes its pages by id even while its own correction waits; only a parent still to be
     // created (cut by the limit, or below one that is) holds them back.
     const parentId = parent === null ? null : parent === 'waiting' ? undefined : parent.id;
