@@ -544,19 +544,22 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    * The flag stays, so a later Linear edit meets git's text as a conflict again, never as an edit of it.
    */
   const leftOutOver = new Set<string>();
-  for (const {from, to} of heldOver) {
-    nextIds.set(to, nextIds.get(from)!);
-    nextIds.delete(from);
-    leftOutOver.add(to);
-  }
-  /** Records such an update as done; the record holds git's text at its new path, so its id follows a rename there. */
-  const keepOver = (change: KeepChange) => {
-    if (change.from !== change.to) {
-      nextIds.set(change.to, nextIds.get(change.from)!);
-      nextIds.delete(change.from);
+  /**
+   * Those git renamed (with their folder): the id follows to the new path, which a merge record holds. A partial
+   * record keeps neither move nor text (see `record`), so the id goes back where the tip has the file.
+   */
+  const renamedOver: Array<{ from: string; to: string }> = [];
+  const moveOver = (from: string, to: string) => {
+    if (from !== to) {
+      nextIds.set(to, nextIds.get(from)!);
+      nextIds.delete(from);
+      renamedOver.push({ from, to });
     }
-    leftOutOver.add(change.to);
+    leftOutOver.add(to);
   };
+  for (const {from, to} of heldOver) moveOver(from, to);
+  /** Records such an update as done; the record holds git's text at its new path, so its id follows a rename there. */
+  const keepOver = (change: KeepChange) => moveOver(change.from, change.to);
   const overLeftOutKept = (change: DocumentChange): boolean => change.kind === 'keep' && change.content && nextIds.get(change.from)?.overLeftOut === true;
   /**
    * Whether a change left out at write counts as done (see `leftOutNew`). A file over the upload limit or an
@@ -1742,7 +1745,16 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     // Linear holds a left-out file as the tip has it. A partial record keeps the merge base, so recording the
     // merge result's version would make it an edit (or addition) of Linear's side, and its fix in git a conflict
     // with it in the next run. A held rename's new path is left out or in conflict, so it stays as the tip has it.
-    if (!merged) for (const path of [...merge.leftOut.map((entry) => entry.path), ...leftOutNew.map((change) => change.path), ...[...leftOutOver].filter((path) => !heldOver.some(({to}) => to === path))]) keepTip(path);
+    if (!merged) for (const path of [...merge.leftOut.map((entry) => entry.path), ...leftOutNew.map((change) => change.path), ...leftOutOver]) keepTip(path);
+    // A README taken over a left-out one that git renamed keeps its old path and id in a partial record, as the tip
+    // has them: the next run sees the rename again.
+    if (!merged) for (const {from, to} of renamedOver) {
+      keepTip(from);
+      const entry = nextIds.get(to);
+      if (entry === undefined || nextIds.has(from)) continue;
+      nextIds.set(from, entry);
+      nextIds.delete(to);
+    }
     const tipBlobs = await readBlobs(git, [...fromTip].flatMap((path) => (linearFiles.has(path) ? [linearFiles.get(path) as Oid] : [])));
     for (const path of fromTip) {
       const oid = linearFiles.get(path);
