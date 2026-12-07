@@ -1853,15 +1853,15 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   /** The pages git puts at the top level of their place: one parked there is where git has it, and is not parked. */
   function topInGit(): Set<string> {
     const top = new Set<string>();
-    // At the top level of git's place for it, in that place and with git's title as this run leaves it: a page whose
-    // move to another place, or whose rename, did not happen is still parked where it was.
-    const there = (id: string, place: Place, title: string) => {
+    // At the top level of git's place for it, in that place and with a title that names git's file or folder as this
+    // run leaves it: a page whose move to another place, or whose rename, did not happen is still parked where it was.
+    const there = (id: string, place: Place, named: (page: LinearDocument) => boolean) => {
       const page = placed?.moved.get(id) ?? inPlaces.get(id);
-      if (page !== undefined && resolves(place) && inPlace(page, place) && page.title.normalize('NFC') === title.normalize('NFC')) top.add(id);
+      if (page !== undefined && resolves(place) && inPlace(page, place) && named(page)) top.add(id);
     };
     for (const [path, file] of merge.result) {
       const id = documentIds.get(path);
-      if (id !== undefined && file.nesting.parent === null) there(id, file.place, file.nesting.title);
+      if (id !== undefined && file.nesting.parent === null) there(id, file.place, (page) => titleNamesDestination(page, file));
     }
     for (const [zone, nesting] of merge.resultNesting) {
       for (const folder of nesting.folders) {
@@ -1872,7 +1872,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           ? documentIds.get(text)
           : (nextFolders.get(path) ?? keptFolders.get(path) ?? leftOutTextPages.get(path) ?? madeTextPages.get(path))?.id;
         const owner = nearestZone(merge.resultZones, path);
-        if (id !== undefined && owner !== undefined) there(id, placeOf(owner), folder.title);
+        if (id !== undefined && owner !== undefined) there(id, placeOf(owner), (page) => titleNamesFolder(path, page));
       }
     }
     return top;
@@ -2033,7 +2033,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
 
   /** Whether a document already has the parent and title its file gives it, as the placement pass leaves it. */
   function placedAsFile(document: LinearDocument, file: SideFile): boolean {
-    return document.parentId === parentIdOf(file.nesting.parent, documentIds) && document.title.normalize('NFC') === file.nesting.title.normalize('NFC');
+    // A title that names the file is its title: a capture-suffixed folder's page keeps its Linear title.
+    return document.parentId === parentIdOf(file.nesting.parent, documentIds) && (document.title.normalize('NFC') === file.nesting.title.normalize('NFC') || titleNamesDestination(document, file));
   }
 
   /** Ids of the merge result's files whose documents stay in their place: the documents the placement pass places. */

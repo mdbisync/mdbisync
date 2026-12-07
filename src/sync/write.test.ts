@@ -2590,6 +2590,57 @@ describe('sync: the tracked branch to Linear', () => {
       await settled();
     });
 
+    it('a parked page of a collision-suffixed folder git moves to the top level is not parked any more', async () => {
+      await commit({ 'eng/notes/p/guides/one.md': file('First guide'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const p = await pageOf('eng/notes/p');
+      const now = new Date().toISOString();
+      const page = { id: 'other-guide', title: 'guides', projectId: p.projectId as string, parentDocumentId: p.id, createdAt: now, updatedAt: now, content: file('Other guide') };
+      world.linear.documents.push(page, { id: 'other-guide-child', title: 'details', projectId: p.projectId as string, parentDocumentId: page.id, createdAt: now, updatedAt: now, content: file('Details') });
+      await settle();
+      const path = Object.entries(await ids()).find(([, entry]) => entry.id === page.id)?.[0];
+      assert.ok(path !== undefined);
+      assert.match(path, /^eng\/notes\/p\/guides~[0-9a-f]{12}\/README\.md$/);
+      const name = posix.basename(posix.dirname(path));
+      await commit({}, [[`eng/notes/p/${name}`, `eng/notes/x/${name}`]]);
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === page.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+        }
+        return request(input, init);
+      };
+      assert.equal((await sync()).result.exitCode, INCOMPLETE_EXIT_CODE);
+      fetchOverride = undefined;
+      assert.deepEqual(JSON.parse(await show('refs/mdbisync/ids:parked.json')), { [page.id]: p.id });
+      await commit({}, [[`eng/notes/x/${name}`, `eng/notes/${name}`]]);
+      const top = await sync();
+      assert.equal(top.result.exitCode, 0, top.result.stderr);
+      assert.deepEqual([page.title, page.parentDocumentId ?? null], ['guides', null]);
+      assert.equal(await show('refs/mdbisync/ids:parked.json').catch(() => null), null);
+      const next = await sync();
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+    });
+
+    it('a collision-suffixed folder moved to another folder in its place is recorded there, and its page keeps its title', async () => {
+      await commit({ 'eng/notes/p/guides/one.md': file('First guide'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const p = await pageOf('eng/notes/p');
+      const now = new Date().toISOString();
+      const page = { id: 'other-guide', title: 'guides', projectId: p.projectId as string, parentDocumentId: p.id, createdAt: now, updatedAt: now, content: file('Other guide') };
+      world.linear.documents.push(page, { id: 'other-guide-child', title: 'details', projectId: p.projectId as string, parentDocumentId: page.id, createdAt: now, updatedAt: now, content: file('Details') });
+      await settle();
+      const path = Object.entries(await ids()).find(([, entry]) => entry.id === page.id)?.[0] as string;
+      const name = posix.basename(posix.dirname(path));
+      await commit({}, [[`eng/notes/p/${name}`, `eng/notes/x/${name}`]]);
+      const moved = await sync();
+      assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+      assert.equal((await ids())[`eng/notes/x/${name}/README.md`]?.id, page.id, JSON.stringify(moved.report.sync?.skipped));
+      const next = await sync();
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+    });
+
     it('a parked page\'s old parent is trashed in the run that trashes the parked page', async () => {
       const { topics, p } = await parkTopics({});
       await commit({ 'eng/notes/x/topics/one.md': null });
