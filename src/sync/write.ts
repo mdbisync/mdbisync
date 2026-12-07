@@ -1150,6 +1150,13 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     return name === encoded || name === suffixedFolder(encoded, document.id);
   }
 
+  function titleNamesDestination(document: LinearDocument, file: SideFile): boolean {
+    const ownFolder = textFolders.get(file.path);
+    if (ownFolder !== undefined) return titleNamesFolder(ownFolder, document);
+    const { folder, tail } = fileTitleLocation(file);
+    return titleNamesFile(folder, document.title, document.id, file.path, tail);
+  }
+
   /**
    * Whether a document holds a version of its file: title, project or team,
    * and text in Linear's form. When the text cannot be put in Linear's form
@@ -1325,12 +1332,16 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       waitingForPages.add(change);
       return skip(change.path, 'pages-remain');
     }
-    const document = await linear.getDocument(change.id, { withContent: true, withLiveChildren: true });
+    const folderText = tipTexts.has(change.path);
+    const document = await linear.getDocument(change.id, { withContent: true, withLiveChildren: !folderText });
     const rereadAt = performance.now();
     if (document !== null && !document.trashed && document.archivedAt === null) {
       if (movedSinceCapture(document) || !(await unchangedSinceCapture(document, change.path))) return skip(change.path, 'edited-in-linear');
+      // Check folder texts after the comparison so children attached during it still hold their parent.
+      const checked = folderText ? await linear.getDocument(change.id, { withLiveChildren: true }) : document;
+      if (checked === null || checked.trashed || checked.archivedAt !== null || !sameAsCaptured(checked, document)) return skip(change.path, 'edited-in-linear');
       // Linear archives pages when their parent is trashed, even if they arrived after the run's listing.
-      if (document.hasLiveChildren) {
+      if (checked.hasLiveChildren) {
         pagesArrivedUnder.add(change.id);
         waitingForPages.add(change);
         return skip(change.path, 'pages-remain');
@@ -1355,8 +1366,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     if (change.content) patch.content = await transformBody(transforms, change.to, splitFile(textOf(file)).body);
     // A plain file git renamed or moved gets its parent here. A folder's page is the placement pass's to move
     // within its place.
-    const ownFolder = textFolders.get(change.to);
-    const folderPage = ownFolder !== undefined;
+    const folderPage = textFolders.has(change.to);
     const changesPosition = change.place || (!folderPage && (change.title || change.parent));
     if (changesPosition) {
       const parentId = parentIdOf(file.nesting.parent, documentIds);
@@ -1369,13 +1379,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const rereadAt = performance.now();
     if (document === null || document.trashed || document.archivedAt !== null) return skip(change.to, 'missing-in-linear');
     if (movedSinceCapture(document)) return skip(change.to, 'edited-in-linear');
-    if (changesPosition) {
-      const { folder, tail } = fileTitleLocation(file);
-      const namesDestination = ownFolder === undefined
-        ? titleNamesFile(folder, document.title, document.id, file.path, tail)
-        : titleNamesFolder(ownFolder, document);
-      if (change.title || !namesDestination) patch.title = file.nesting.title.normalize('NFC');
-    }
+    const renamed = change.title && posix.basename(change.from) !== posix.basename(change.to);
+    if (changesPosition && (renamed || !titleNamesDestination(document, file))) patch.title = file.nesting.title.normalize('NFC');
     // A renamed or moved file whose document the pass has not placed: the record keeps the old path until it is, so
     // the next capture does not read the old title back as a rename.
     if (folderPage && !change.place && (change.title || change.parent) && !placedAsFile(document, file)) return skip(change.to, 'parent-waiting');
@@ -2038,7 +2043,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     };
     for (const [path, file] of merge.result) {
       const id = documentIds.get(path);
-      const title = file.nesting.title.normalize('NFC');
+      const page = id === undefined ? undefined : now.get(id);
+      const title = page !== undefined && titleNamesDestination(page, file) ? page.title : file.nesting.title.normalize('NFC');
       const parentId = id === undefined || !settled(id, title) ? undefined : parentIdOf(file.nesting.parent, documentIds);
       if (id !== undefined && parentId !== undefined) ends.set(id, { parentId, title, path });
     }

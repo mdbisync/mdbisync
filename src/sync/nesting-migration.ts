@@ -17,7 +17,7 @@
 
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
 import { MAX_LEVELS, type Nesting, type ZoneNesting, childFolder, folderTitle, generatedHeading, levelUnder } from '../mapping/nesting.ts';
-import { documentPath, titleNamesFile } from './paths.ts';
+import { titleNamesFile } from './paths.ts';
 
 /** The most updates and creates one run's pass makes; the rest waits for the next run. */
 export const MIGRATION_STEPS_PER_RUN = 500;
@@ -151,10 +151,8 @@ interface Resolved {
 export function planZoneMigration(input: ZoneMigrationInput, limit: number, newId: () => string): ZoneMigrationPlan {
   const zone = input.zoneFolder;
   const inZone = (path: string) => zone === '' ? path : path === '' ? zone : `${zone}/${path}`;
-  const namesFile = (file: string, nesting: Nesting, title: string, id: string) => {
-    const path = inZone(file);
-    return documentPath(inZone(nesting.parent ?? ''), title, id, new Set(), path, undefined, atTail(nesting)) === path;
-  };
+  const namesFile = (file: string, nesting: Nesting, title: string, id: string) =>
+    titleNamesFile(inZone(nesting.parent ?? ''), title, id, inZone(file), atTail(nesting));
   const plan: ZoneMigrationPlan = { steps: [], reserve: new Map(), reserveTexts: new Map(), remaining: 0, blocked: [], deferred: [], finals: new Map() };
   /** Folders whose parent document is known for this run; a missing folder waits or is blocked. */
   const parents = new Map<string, Resolved>();
@@ -194,7 +192,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     }
     // A file's title names it as file names encode titles; a folder's names it as one folder name, `/` included.
     const names = (title: string) => {
-      if (!isFolder) return titleNamesFile(inZone(nesting.parent ?? ''), title, id, inZone(file), atTail(nesting));
+      if (!isFolder) return namesFile(file, nesting, title, id);
       if (childFolder(nesting.parent, title, zone === '') === file) return true;
       if (title.includes('/')) return false;
       if (nesting.parent !== null) return `${nesting.parent}/${title}` === file;
