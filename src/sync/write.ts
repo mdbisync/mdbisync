@@ -1242,10 +1242,13 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       || [...parentsGiven].some(([child, parent]) => parent === id && !trashedIds.has(child));
   }
 
-  /** Whether a page is under a page now, as Linear lists them again; such a page holds its parent for the run. */
+  /**
+   * Whether a page is under a page now, as Linear lists them again; such a page holds its parent for the run. Linear's
+   * listed parent counts as well as the one this run gave: someone may have moved a page back since the run moved it.
+   */
   async function pagesArrived(id: string): Promise<boolean> {
     const listing = [...(await readContainerDocuments(context)).values()].flat();
-    if (!listing.some((document) => !document.trashed && document.archivedAt === null && !trashedIds.has(document.id) && givenParent(document.id, document.parentId) === id)) return false;
+    if (!listing.some((document) => !document.trashed && document.archivedAt === null && !trashedIds.has(document.id) && (document.parentId === id || givenParent(document.id, document.parentId) === id))) return false;
     pagesArrivedUnder.add(id);
     return true;
   }
@@ -1811,28 +1814,61 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   }
 
   /**
-   * The pages of folders git removed, deepest first, once nothing is left under them: each is trashed and leaves
-   * `folders.json`. A page that still has pages (one a person added in Linear) stays, and so does its entry.
+   * The document of a folder's text that Linear already has, when it is not the folder's recorded page: git renamed a
+   * file of the folder (or moved one into it) to its text, so that document is the folder's page now, and the pass
+   * placed the folder's pages under it.
+   */
+  function textPageOf(folder: string): string | undefined {
+    const text = resultFolders.get(folder);
+    if (text === undefined || !merge.result.has(text) || creates.some((change) => change.path === text)) return undefined;
+    const id = documentIds.get(text);
+    return id !== undefined && id !== nextFolders.get(folder)?.id && pageExists(id) ? id : undefined;
+  }
+
+  /**
+   * The pages of folders git removed, and of folders whose text's document took their place (`textPageOf`), deepest
+   * first, once nothing is left under them: each is trashed and leaves `folders.json`. A page that still has pages
+   * (one a person added in Linear) stays, and so does its entry.
    */
   async function removeGoneFolders(): Promise<void> {
-    const gone = [...nextFolders.keys()].filter((folder) => !resultFolders.has(folder)).sort((a, b) => b.split('/').length - a.split('/').length || compare(a, b));
+    const gone = [...nextFolders.keys()].filter((folder) => !resultFolders.has(folder) || textPageOf(folder) !== undefined)
+      .sort((a, b) => b.split('/').length - a.split('/').length || compare(a, b));
     if (gone.length === 0) return;
     const listing = await readContainerDocuments(context);
     const all = [...listing.values()].flat();
+    /** Reports a kept page once a run, though the cleanup may pass over it again. */
+    const kept = (folder: string, reason: SkipReason) => {
+      if (!result.skipped.some((entry) => entry.path === `${folder}/` && entry.reason === reason)) skip(`${folder}/`, reason);
+    };
     for (const folder of gone) {
       const id = (nextFolders.get(folder) as { id: string }).id;
+      /** Whether git still has the folder: its text's document took this page's place. */
+      const replaced = resultFolders.has(folder);
       const page = all.find((document) => document.id === id);
       // Pages this run trashed (deeper folders' pages first) no longer hold their parent: the listing predates them.
-      if (page !== undefined && all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id))) continue;
+      if (page !== undefined && all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id))) {
+        if (replaced) kept(folder, 'pages-remain');
+        continue;
+      }
       if (page !== undefined && !page.trashed && page.archivedAt === null) {
-        // A page someone wrote in since it was made is kept: the next capture takes its text in as the folder's README.
+        // A page someone wrote in since it was made is kept. The next capture takes its text in: as the folder's README
+        // when the folder is gone, or as the README of a suffixed folder of its own when the folder has its text.
         const read = await linear.getDocument(id, { withContent: true });
         if (read !== null && !read.trashed && read.archivedAt === null) {
-          if (!isGeneratedHeading(read.title, read.content ?? '')) continue;
+          if (!isGeneratedHeading(read.title, read.content ?? '')) {
+            if (replaced) kept(folder, 'edited-in-linear');
+            continue;
+          }
           // Renamed or moved since capture or since the listing (out of the synchronized places too): the page and
-          // its entry stay for the next capture.
-          if (options.unacceptedIds?.has(id) === true || movedSinceCapture(read) || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
-            skip(`${folder}/`, 'edited-in-linear');
+          // its entry stay for the next capture. A rename with its heading along still reads as a generated page.
+          const seen = placed?.moved.get(id) ?? options.captured?.get(id);
+          if (options.unacceptedIds?.has(id) === true || movedSinceCapture(read) || (seen !== undefined && read.title !== seen.title) || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
+            kept(folder, 'edited-in-linear');
+            continue;
+          }
+          // A page someone put under it since the listing would go with it (Linear archives a trashed page's pages).
+          if (replaced && await pagesArrived(id)) {
+            kept(folder, 'pages-remain');
             continue;
           }
           await linear.trashDocument(id);
