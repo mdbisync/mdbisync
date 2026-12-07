@@ -764,6 +764,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         textBody: async (path) => transformBody(transforms, path, splitFile(texts.get(path) as string).body),
         describe: describeLinearError,
         listed: (id) => madePages.get(id) ?? [...listing.values()].flat().find((document) => document.id === id),
+        // Nothing to park: the record below takes each page where the pass left it (`run.moved`), the top level too.
+        park: async () => {},
       });
       result.failed.push(...run.failed);
       for (const path of run.held) result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });

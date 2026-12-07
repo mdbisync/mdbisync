@@ -746,6 +746,11 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           describe: describeLinearError,
           listed: (id) => inPlaces.get(id) ?? leftBehind.get(id),
           captured: (id) => options.captured?.get(id),
+          park: async (id) => {
+            if (nextParked.has(id)) return;
+            park(id);
+            if (nextParked.has(id)) await pushIds();
+          },
         }, run);
       } finally {
         // A stop inside the pass still reports what it did and what failed.

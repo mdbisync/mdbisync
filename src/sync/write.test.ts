@@ -2093,6 +2093,44 @@ describe('sync: the tracked branch to Linear', () => {
       await settled();
     });
 
+    it('a run stopped inside the depth detour of a folder page\'s move does not read it as moved; the next puts it back', async () => {
+      await commit({ 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/p/three.md': file('three'), 'eng/notes/x/two.md': file('two') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const topics = await pageOf('eng/notes/p/topics');
+      const p = await pageOf('eng/notes/p');
+      const x = await pageOf('eng/notes/x');
+      await commit({}, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      // Linear refuses the move under `x` for depth, takes the page to the top level, and the run stops at the move
+      // back under `x`.
+      const request = fakeFetch(world);
+      let moves = 0;
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
+        if (body?.operationName === 'UpdateDocument' && body.variables?.id === topics.id && typeof body.variables.input?.parentDocumentId === 'string') {
+          moves += 1;
+          if (moves === 1) return new Response(JSON.stringify({ errors: [{ message: 'Page depth exceeded', extensions: { code: 'INPUT_ERROR' } }], data: null }), { status: 200 });
+          if (moves === 2) return new Response(JSON.stringify({ errors: [{ message: 'Limited', extensions: { code: 'RATELIMITED' } }] }), { status: 429, headers: { 'retry-after': '120' } });
+        }
+        return request(input, init);
+      };
+      const stopped = await sync();
+      fetchOverride = undefined;
+      assert.equal(stopped.result.exitCode, INCOMPLETE_EXIT_CODE, stopped.result.stderr);
+      assert.equal(moves, 2);
+      assert.equal(topics.parentDocumentId ?? null, null);
+      const parked = async () => JSON.parse(await show('refs/mdbisync/ids:parked.json').catch(() => '{}')) as Record<string, string>;
+      assert.deepEqual(await parked(), { [topics.id]: p.id });
+      // The next capture reads it where it was, not at the top level; the run puts it where git has it.
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual(next.report.sync?.failed ?? [], []);
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      assert.deepEqual(await parked(), {});
+      assert.equal(topics.parentDocumentId, x.id);
+      assert.ok(await show('refs/heads/main:eng/notes/x/topics/one.md'));
+      await settled();
+    });
+
     it('a run stopped at a folder page\'s rename keeps the folder\'s record at the old folder', async () => {
       await commit({ 'eng/notes/topics/one.md': file('one') });
       assert.equal((await sync()).result.exitCode, 0);
