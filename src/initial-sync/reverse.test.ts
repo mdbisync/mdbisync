@@ -329,6 +329,29 @@ describe('initial sync from Linear to the tracked branch', () => {
     assert.equal(report.writtenCount, 0);
   });
 
+  for (const authored of [true, false]) {
+    it(authored ? 'imports the text of a folder\'s page as the folder\'s README' : 'keeps a folder\'s page that holds only its heading as the folder\'s page, without a file', async () => {
+      const world = fakeWorld();
+      const backend = doc('doc-backend', 'backend', { teamId: 'team-eng' }, authored ? `# Backend\n\nWhat the backend notes cover. ${CANARY}` : '# backend\n');
+      const notes = { ...doc('doc-backend-notes', 'notes', { teamId: 'team-eng' }, `# Notes\n\n${CANARY}`), parentDocumentId: 'doc-backend' };
+      world.linear.documents = [...linearDocuments(), backend, notes];
+      const { result } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      const head = 'refs/mdbisync/linear';
+      const ids = await readIds();
+      assert.equal(ids['eng/backend/notes.md'], 'doc-backend-notes');
+      const folders = JSON.parse(await show('refs/mdbisync/ids:folders.json').catch(() => '{}')) as Record<string, { id: string }>;
+      if (authored) {
+        assert.equal(await show(`${head}:eng/backend/README.md`), `# Backend\n\nWhat the backend notes cover. ${CANARY}`);
+        assert.equal(ids['eng/backend/README.md'], 'doc-backend');
+        assert.equal(folders['eng/backend'], undefined);
+      } else {
+        assert.ok(!(await files(head)).includes('eng/backend/README.md'));
+        assert.equal(folders['eng/backend']?.id, 'doc-backend');
+      }
+    });
+  }
+
   it('L1R-02: the sync refuses to run, writing nothing, until a person merges the pull request', async () => {
     const world = fakeWorld();
     world.linear.documents = linearDocuments();

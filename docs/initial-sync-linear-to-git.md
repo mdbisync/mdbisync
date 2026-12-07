@@ -135,7 +135,11 @@ A document's title is its path below the mapped folder: the document
 `notes/guides/install.md`. A document under another page goes in that
 page's folder: `install` under the page `guides` becomes
 `notes/guides/install.md` too, and the page `guides` becomes
-`notes/guides.md`. Characters a file name cannot hold are
+`notes/guides.md`. When git already holds a folder `notes/guides/` without a
+`README.md`, the page `guides` is that folder's page instead: its text
+becomes `notes/guides/README.md`, and a page that holds only its title as a
+heading keeps no file. The dry run reads no texts, so it does not count such
+a `README.md` among the new files. Characters a file name cannot hold are
 percent-encoded (`Q3: plans?` becomes `Q3%3A plans%3F.md`), and a name that
 would land on another file gets a short suffix made from the document's id.
 The title in Linear stays as it is. The full rule, the same one the sync uses

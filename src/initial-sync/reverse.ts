@@ -27,8 +27,9 @@ import { checkPushScope, codePath } from '../sync/head-check.ts';
 import { posix } from 'node:path';
 import { fixLinearText, joinFile, linkedFileCheck, splitFile } from '../format/index.ts';
 import { MarkdownLimitError, linearMarkersAsText, markdownBaseline } from '../format/markdown.ts';
-import { LinearError } from '../linear/index.ts';
-import { folderOf, nearestZone } from '../mapping/annotations.ts';
+import { LinearError, type LinearDocument } from '../linear/index.ts';
+import { ANNOTATION_FILE, folderOf, nearestZone } from '../mapping/annotations.ts';
+import { isGeneratedHeading } from '../mapping/nesting.ts';
 import { type MappedDocument, type Place, type RepositoryMapping, loadMapping } from '../mapping/index.ts';
 import {
   type GitHubRepository,
@@ -132,6 +133,8 @@ export interface ReversePlan {
 export interface ReversePlanInput extends PlanInput {
   /** Every path of the tracked tree, so a new file never lands on an existing one. */
   treePaths: ReadonlySet<string>;
+  /** The documents as read with their text, by id: absent in the dry run, which lists them without it. */
+  read?: ReadonlyMap<string, LinearDocument>;
 }
 
 /**
@@ -145,11 +148,25 @@ export interface ReversePlanInput extends PlanInput {
 export function planLinearToGit(input: ReversePlanInput): ReversePlan {
   const plan = planInitialSync(input);
   const annotations = new Set(input.mapping.annotations.map((annotation) => annotation.readme));
-  const result: ReversePlan = { overwrite: plan.overwrite.map(entryOf), create: [], remove: [], kept: [], leftOut: [...plan.leftOut], pages: plan.pages ?? [] };
+  const result: ReversePlan = { overwrite: plan.overwrite.map(entryOf), create: [], remove: [], kept: [], leftOut: [...plan.leftOut], pages: [] };
   const folders = new Map(annotatedPlaces(input.mapping.zones).map(({ place, folder }) => [placeKey(place), folder]));
   const invalid = (place: Place) => (candidate: string) => !landsInPlace(input.mapping, candidate, place);
 
   const folderOfPlace = (place: Place) => folders.get(placeKey(place)) ?? '';
+  // A folder's page that holds a text of its own becomes the folder's README; one that holds only its generated
+  // heading keeps no file. A listing holds no text (the dry run's): its pages are planned as pages.
+  const listedWith = new Map(input.places.flatMap(({ place, documents }) => documents.map((document) => [document.id, { document, place }] as const)));
+  for (const page of plan.pages ?? []) {
+    const found = listedWith.get(page.documentId);
+    const content = input.read?.get(page.documentId)?.content;
+    if (found === undefined || typeof content !== 'string' || isGeneratedHeading(found.document.title, content)) {
+      result.pages.push(page);
+      continue;
+    }
+    const path = `${page.folder}/${ANNOTATION_FILE}`;
+    const folder = folderOfPlace(found.place);
+    result.create.push({ path, title: posix.relative(folder, page.folder), place: found.place, documentId: page.documentId, fileTitle: posix.relative(folder, path).slice(0, -'.md'.length) });
+  }
   const plainPath = (title: string, place: Place) => titleFile(folderOfPlace(place), title);
   const named = new Map<string, string>();
 
@@ -411,7 +428,7 @@ async function confirmWithGate(context: RunContext, options: ReverseOptions, gat
     return read.content ?? '';
   };
   const treePaths = new Set((await listTree(git, fetched.tracked)).map((entry) => entry.path));
-  const plan = planLinearToGit({ ...input, treePaths });
+  const plan = planLinearToGit({ ...input, treePaths, read: documents });
   // Which links came from Linear (a Linear member's path image, repaired into a plain link), rebuilt by document
   // identity as the initial sync from git does, before the progress commits replace the ids. The record keeps
   // them, so no later write uploads such a file.
