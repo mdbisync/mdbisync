@@ -81,7 +81,7 @@ const suffixed = (folder: string, id: string): string => `${folder}~${createHash
 const readsAsTitlePath = (recorded: string, title: string): boolean => {
   const path = titlePath(fileTitle(title));
   // Only names a folder of pages may have: never `assets`, `.git` or one the folder encoding changes.
-  return title.includes('/') && recorded.endsWith(`/${path}`) && path.split('/').every((part) => childFolder(null, part) === part);
+  return title.includes('/') && (recorded === path || recorded.endsWith(`/${path}`)) && path.split('/').every((part) => childFolder(null, part) === part);
 };
 const segmentCount = (folder: string): number => folder === '' ? 0 : folder.split('/').length;
 

@@ -154,6 +154,15 @@ describe('nestedPlaces', () => {
     assert.deepEqual(at('n'), {kind: 'file', folder: 'docs/.github'});
   });
 
+  it('keeps a title path of an earlier version as folders in the repository root zone too', () => {
+    const at = place({
+      docs: [{id: 'p', title: 'briefs/equipment', parentId: null, zone: ''}, {id: 'c', title: 'Checklist', parentId: 'p', zone: ''}],
+      paths: {p: 'briefs/equipment.md', c: 'Checklist.md'}, record: ['briefs/equipment.md', 'Checklist.md'],
+    });
+    assert.deepEqual(at('p'), {kind: 'text', folder: 'briefs/equipment', path: 'briefs/equipment/README.md'});
+    assert.deepEqual(at('c'), {kind: 'file', folder: 'briefs/equipment'});
+  });
+
   it('keeps a title path of an earlier version as folders when the document gets a page', () => {
     const at = place({
       docs: [{id: 'p', title: 'briefs/equipment', parentId: null}, {id: 'c', title: 'Checklist', parentId: 'p'}],
