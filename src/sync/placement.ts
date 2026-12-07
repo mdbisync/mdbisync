@@ -7,11 +7,12 @@
 import { createHash } from 'node:crypto';
 import { type LinearClient, type LinearDocument, type DocumentPatch, type DocumentPlace } from '../linear/client.ts';
 import { LinearError, LinearGraphQLError, LinearStoppedError } from '../linear/errors.ts';
-import { type Place, type Zone, type ZoneNesting, childFolder, generatedHeading, isGeneratedHeading, placeOf, zoneFolder } from '../mapping/index.ts';
+import { type Place, type Zone, type ZoneNesting, generatedHeading, isGeneratedHeading, placeOf, zoneFolder } from '../mapping/index.ts';
 import { message } from '../messages.ts';
 import { type FolderIds } from '../state/index.ts';
 import { PageTree } from './depth.ts';
 import { type Final, MIGRATION_STEPS_PER_RUN, type MigrationCounts, type MigrationStep, type ZoneMigrationPlan, migrationCounts, planZoneMigration } from './nesting-migration.ts';
+import { titleFolder } from './paths.ts';
 
 export interface PlacementInput {
   /** The merge result's zones, by annotated folder, and their nesting, by zone folder. */
@@ -123,7 +124,7 @@ export function planPlacement(input: PlacementInput): Placement {
       const id = folders.get(parent.folder) ?? (parent.text === undefined ? undefined : ids.get(parent.text));
       const page = id === undefined ? undefined : listed.get(id);
       const name = parent.folder.slice(parent.folder.lastIndexOf('/') + 1);
-      return page !== undefined && page.title !== parent.title && name === suffixedFolder(childFolder(null, page.title), page.id) ? { ...parent, title: page.title } : parent;
+      return page !== undefined && page.title !== parent.title && name === suffixedFolder(titleFolder(page.title, folder === '' && parent.parent === null), page.id) ? { ...parent, title: page.title } : parent;
     });
     const seenDocuments = new Map(input.listed(place).map((document) => [document.id, document]));
     const seen = (id: string) => {
@@ -138,7 +139,7 @@ export function planPlacement(input: PlacementInput): Placement {
         if (!document.trashed && document.archivedAt === null && input.unaccepted?.has(document.id) !== true && (before === undefined || sameAsCaptured(document, before))) elsewhere.add(document.id);
       }
     }
-    const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds, reservedTexts, movedFiles, elsewhere }, left, input.newId);
+    const plan = planZoneMigration({ nesting, zoneFolder: folder, ids, folders, listed, reservedIds: input.reservedIds, reservedTexts, movedFiles, elsewhere }, left, input.newId);
     for (const [id, final] of plan.finals) finals.set(id, { ...final, path: inZone(final.path), place });
     left -= plan.steps.length;
     placement.plans.push(plan);

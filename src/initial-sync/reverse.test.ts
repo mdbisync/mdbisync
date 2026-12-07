@@ -277,6 +277,72 @@ describe('initial sync from Linear to the tracked branch', () => {
     return edited;
   };
 
+  for (const zone of ['', 'eng']) {
+    const label = zone === '' ? 'the repository root' : 'a subfolder zone';
+    const inZone = (path: string) => zone === '' ? path : `${zone}/${path}`;
+    const annotation = '---\nlinear-team: ENG\n---\n\n# Engineering\n';
+    const place = { teamId: 'team-eng' };
+    const seedZone = async (files: Record<string, string>) => {
+      const main = await fixture.remote.text(['rev-parse', 'refs/heads/main']);
+      const changes = new Map(Object.entries({
+        '.pre-commit-config.yaml': PRE_COMMIT,
+        [inZone('README.md')]: annotation,
+        ...Object.fromEntries(Object.entries(files).map(([path, text]) => [inZone(path), text])),
+      }));
+      const tip = await commitTree(fixture.remote, {
+        parents: [main], base: null, changes, message: 'Set up the zone',
+        identity: { name: 'A person', email: 'person@example.com' },
+      });
+      await fixture.remote.run(['update-ref', 'refs/heads/main', tip, main]);
+    };
+
+    it(`round-trips leading dashes through git in ${label}`, async () => {
+      await seedZone({});
+      const world = fakeWorld();
+      const parent = doc('doc-notes', '-notes', place, '# Notes\n\nMeeting notes.\n');
+      world.linear.documents = [
+        doc('doc-readme', 'README', place, '# Engineering\n'),
+        doc('doc-draft', '-draft', place, '# Draft\n'),
+        parent,
+        { ...doc('doc-agenda', 'agenda', place, '# Agenda\n'), parentDocumentId: parent.id },
+      ];
+      const dash = zone === '' ? '%2D' : '-';
+      const draft = inZone(`${dash}draft.md`);
+      const notes = inZone(`${dash}notes/README.md`);
+      const agenda = inZone(`${dash}notes/agenda.md`);
+      const { result } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      const ids = await readIds();
+      assert.deepEqual([ids[draft], ids[notes], ids[agenda]], ['doc-draft', 'doc-notes', 'doc-agenda']);
+      await merge(world);
+      await editInGit(world, { [draft]: '# Revised draft\n', [notes]: '# Revised notes\n' });
+      assert.match(world.linear.documents.find(({ id }) => id === 'doc-draft')?.content ?? '', /Revised draft/);
+      assert.match(world.linear.documents.find(({ id }) => id === 'doc-notes')?.content ?? '', /Revised notes/);
+      const restarted = await run(world, { MDBISYNC_DIRECTION: 'git-to-linear' });
+      assert.equal(restarted.result.exitCode, 0, restarted.result.stderr);
+      assert.deepEqual(await readIds(), ids);
+    });
+
+    it(`reads leading %2D on initial sync from git in ${label}`, async () => {
+      await seedZone({
+        '%2Ddraft.md': '# Draft\n',
+        '%2Dnotes/README.md': '# Notes\n\nMeeting notes.\n',
+        '%2Dnotes/%2Dagenda.md': '# Agenda\n',
+      });
+      const world = fakeWorld();
+      const { result } = await run(world, { MDBISYNC_DIRECTION: 'git-to-linear' });
+      assert.equal(result.exitCode, 0, result.stderr);
+      const ids = await readIds();
+      const at = (path: string) => world.linear.documents.find(({ id }) => id === ids[inZone(path)]);
+      const prefix = zone === '' ? '-' : '%2D';
+      assert.deepEqual(
+        [at('%2Ddraft.md')?.title, at('%2Dnotes/README.md')?.title, at('%2Dnotes/%2Dagenda.md')?.title],
+        [`${prefix}draft`, `${prefix}notes`, '%2Dagenda'],
+      );
+      assert.equal(at('%2Dnotes/%2Dagenda.md')?.parentDocumentId, ids[inZone('%2Dnotes/README.md')]);
+    });
+  }
+
   it('L1R-01: a dry run lists the files to overwrite, create and remove, and writes nothing', async () => {
     const world = fakeWorld();
     world.linear.documents = linearDocuments();

@@ -16,7 +16,7 @@
 
 import { message } from '../messages.ts';
 import { isGitDirectoryName } from '../state/objects.ts';
-import { tailTitle, titleFolder, titlePath } from '../sync/paths.ts';
+import { rootName, tailTitle, titleFolder, titlePath } from '../sync/paths.ts';
 import { ANNOTATION_FILE } from './annotations.ts';
 import { isMarkdownPath } from './mapping.ts';
 
@@ -80,10 +80,11 @@ export function levelUnder(parent: string | null): number {
 }
 
 /** Where a parent folder's document sits: under its own parent folder, titled with its name. */
-export function folderNesting(folder: string): Nesting {
+export function folderNesting(folder: string, rootZone = false): Nesting {
   if (!isParentFolder(folder)) throw new Error(message('mapping.not-parent-folder', { folder }));
   const parts = segments(folder);
-  const title = folderTitle(parts.pop() as string);
+  const name = parts.pop() as string;
+  const title = folderTitle(name, rootZone && parts.length === 0);
   return { parent: parentOf(parts), title };
 }
 
@@ -91,16 +92,16 @@ export function folderNesting(folder: string): Nesting {
  * A folder's page title: the title whose folder (`childFolder`) is that name, so a capture names the folder as git
  * does. `%2Egithub` is titled `.github`; a name no title is written as keeps its spelling.
  */
-export function folderTitle(name: string): string {
-  return decodedName(name, titleFolder);
+export function folderTitle(name: string, atRoot = false): string {
+  return decodedName(name, (title) => titleFolder(title, atRoot));
 }
 
 /**
  * A file's document title: the title whose file name (`titlePath`) is that name, so `ops%2Frunbook` is titled
  * `ops/runbook` and `Q3%3A goals` is `Q3: goals`. Any other name is the title as it is.
  */
-export function fileNameTitle(name: string): string {
-  return decodedName(name, titlePath);
+export function fileNameTitle(name: string, atRoot = false): string {
+  return decodedName(name, (title) => atRoot ? rootName(titlePath(title)) : titlePath(title));
 }
 
 /** The title `encode` gives `name` back for; a title with a control character keeps its encoded spelling. */
@@ -121,14 +122,14 @@ function decodedName(name: string, encode: (title: string) => string): string {
  * folder's text and gets the folder's place. A sibling `dir.md` that is a folder's text needs the whole zone:
  * see `nestZone`.
  */
-export function nestingOf(path: string): Nesting {
+export function nestingOf(path: string, rootZone = false): Nesting {
   if (!isMarkdownPath(path)) throw new Error(message('mapping.not-markdown-path', { path }));
   const parts = segments(path);
   const name = parts.pop() as string;
-  if (name === ANNOTATION_FILE && isParentFolder(parts.join('/'))) return folderNesting(parts.join('/'));
+  if (name === ANNOTATION_FILE && isParentFolder(parts.join('/'))) return folderNesting(parts.join('/'), rootZone);
   const file = name.slice(0, -EXTENSION.length);
-  if (parts.length < PARENT_DEPTH) return { parent: parentOf(parts), title: fileNameTitle(file) };
-  return { parent: parts.slice(0, PARENT_DEPTH).join('/'), title: tailTitle([...parts.slice(PARENT_DEPTH), file].map(fileNameTitle)) };
+  if (parts.length < PARENT_DEPTH) return { parent: parentOf(parts), title: fileNameTitle(file, rootZone && parts.length === 0) };
+  return { parent: parts.slice(0, PARENT_DEPTH).join('/'), title: tailTitle([...parts.slice(PARENT_DEPTH), file].map((name) => fileNameTitle(name))) };
 }
 
 /** The parent folders a file lies in: its first four folders. */
@@ -152,7 +153,7 @@ function byDepthThenPath(a: string, b: string): number {
  * A file whose title equals a folder's under the same parent is displaced too: the folder holds files and stays.
  * Collisions between files are the caller's, as for every document title.
  */
-export function nestZone(paths: Iterable<string>): ZoneNesting {
+export function nestZone(paths: Iterable<string>, rootZone = false): ZoneNesting {
   const files = [...new Set(paths)].filter(isMarkdownPath);
   const folderSet = new Set(files.flatMap(foldersOf));
   const texts = new Map<string, string>();
@@ -189,7 +190,7 @@ export function nestZone(paths: Iterable<string>): ZoneNesting {
       continue;
     }
     const text = texts.get(folder);
-    const parent: ParentFolder = { folder, ...folderNesting(folder), ...(text === undefined ? {} : { text }) };
+    const parent: ParentFolder = { folder, ...folderNesting(folder, rootZone), ...(text === undefined ? {} : { text }) };
     const taken = folderKeys.get(placeKey(parent));
     if (taken !== undefined) {
       shadowed.set(folder, taken);
@@ -211,7 +212,7 @@ export function nestZone(paths: Iterable<string>): ZoneNesting {
       displaced.push({ path, by });
       continue;
     }
-    const nesting = nestingOf(path);
+    const nesting = nestingOf(path, rootZone);
     const folder = folderKeys.get(placeKey(nesting));
     if (folder === undefined) documents.set(path, nesting);
     else displaced.push({ path, by: folder });
@@ -245,12 +246,11 @@ export function asFolderText(path: string): string {
 
 /**
  * The folder of the parent document titled `title` under `parent`, for a parent read from Linear. The whole title
- * is one folder name, `/` included, encoded as file names from titles are. At the top of a zone the name never
- * starts with `-`, which command-line tools read as an option when the zone is the repository root.
+ * is one folder name, `/` included, encoded as file names from titles are.
  */
-export function childFolder(parent: string | null, title: string): string {
+export function childFolder(parent: string | null, title: string, rootZone = false): string {
+  if (parent === null) return titleFolder(title, rootZone);
   const name = titleFolder(title);
-  if (parent === null) return name.startsWith('-') ? `%2D${name.slice(1)}` : name;
   const folder = `${parent}/${name}`;
   if (!isParentFolder(folder)) throw new Error(message('mapping.no-deeper-parent', { folder: parent }));
   return folder;

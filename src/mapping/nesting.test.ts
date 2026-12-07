@@ -217,7 +217,8 @@ describe('folder texts', () => {
     assert.equal(childFolder('a', 'q: why?'), 'a/q%3A why%3F');
     assert.equal(childFolder('a', 'assets'), 'a/%61ssets');
     assert.equal(childFolder(null, ''), 'Untitled');
-    assert.equal(childFolder(null, '-x'), '%2Dx');
+    assert.equal(childFolder(null, '-x', true), '%2Dx');
+    assert.equal(childFolder(null, '-x'), '-x');
     assert.throws(() => childFolder('a/b/c/d', 'e'));
   });
 

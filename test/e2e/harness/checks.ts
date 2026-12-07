@@ -1162,7 +1162,7 @@ export const INVARIANT_CHECKS: Record<InvariantId, Check> = {
       let nesting = zones.get(zone);
       if (nesting === undefined) {
         const paths = [...s.files.keys()].filter((file) => file.endsWith('.md') && owningFolder(file, folders)?.folder === zone);
-        nesting = nestZone(paths.map((file) => titleOf(file, zone) + '.md'));
+        nesting = nestZone(paths.map((file) => titleOf(file, zone) + '.md'), zone === '');
         zones.set(zone, nesting);
       }
       const relative = `${titleOf(path, zone)}.md`;

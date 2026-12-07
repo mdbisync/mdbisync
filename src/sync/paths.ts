@@ -88,9 +88,10 @@ function titleNames(title: string, tail: boolean): string {
  * One file name for a whole title, `/` included: the folder a parent document's pages go to. `assets` is escaped
  * too, since no document sits in an `assets` folder.
  */
-export function titleFolder(title: string): string {
+export function titleFolder(title: string, atRoot = false): string {
   const name = safeName(fileTitle(title).normalize('NFC'), UNSAFE_IN_NAME);
-  return name === ASSETS_FOLDER ? escapeFirst(name) : name;
+  if (name === ASSETS_FOLDER) return escapeFirst(name);
+  return atRoot ? rootName(name) : name;
 }
 
 const UNSAFE_IN_NAME = /[%\\/\u0000-\u001f\u007f:*?"<>|]/g;
@@ -107,11 +108,12 @@ function safeName(part: string, unsafe: RegExp): string {
   return shorten(safe, part);
 }
 
-/**
- * A name in the folder. Command-line tools, pre-commit among them, read a path that starts with `-` as an
- * option, so a name at the repository root never starts with one; a folder's own name is the mapping's.
- */
-function inFolder(folder: string, name: string): string { return folder === '' && name.startsWith('-') ? `%2D${name.slice(1)}` : posix.join(folder, name); }
+/** A path at the repository root must not start with a command-line option prefix. */
+export function rootName(name: string): string { return name.startsWith('-') ? escapeFirst(name) : name; }
+
+function inFolder(folder: string, name: string): string {
+  return posix.join(folder, folder === '' ? rootName(name) : name);
+}
 
 /** The name a document with an empty title gets: Linear keeps a new document untitled until one is typed. */
 export const UNTITLED = 'Untitled';
@@ -159,14 +161,16 @@ export function keptPath(folder: string, occupied: ReadonlySet<string>, previous
  * (see `titleFile`).
  */
 /** Whether `name` is exactly how `encode` writes another title, so a capture reads it as that title. */
-function encodesAnother(name: string, encode: (title: string) => string): boolean {
+function encodesAnother(name: string, encode: (title: string) => string, atRoot: boolean): boolean {
   let decoded: string;
   try {
     decoded = decodeURIComponent(name);
   } catch {
     return false;
   }
-  return decoded !== name && !/[\u0000-\u001f\u007f]/.test(decoded) && encode(decoded) === name;
+  if (decoded === name || /[\u0000-\u001f\u007f]/.test(decoded)) return false;
+  const encoded = encode(decoded);
+  return (atRoot ? rootName(encoded) : encoded) === name;
 }
 
 export function documentPath(folder: string, documentTitle: string, id: string, occupied: ReadonlySet<string>, previous?: string, invalid: (path: string) => boolean = () => false, tail = false): string {
@@ -178,7 +182,8 @@ export function documentPath(folder: string, documentTitle: string, id: string, 
   const names = tail ? tailNames(title.normalize('NFC')) : [title];
   // A name that is the encoding of another title reads as that title: `ops%2Frunbook` is not the raw spelling of the
   // title `ops%2Frunbook`.
-  const readsAsItself = names.every((name, index) => !name.includes('/') && !encodesAnother(name, index === names.length - 1 ? titlePath : titleFolder));
+  const readsAsItself = names.every((name, index) => !name.includes('/')
+    && !encodesAnother(name, index === names.length - 1 ? titlePath : titleFolder, folder === '' && index === 0));
   const raw = readsAsItself ? `${folder === '' ? '' : `${folder}/`}${names.join('/')}.md` : undefined;
   if (raw !== undefined && previous === raw && !conflicts(previous) && !unsafe(folder, previous)) return previous;
   const suffix = createHash('sha256').update(id).digest('hex').slice(0, 12);

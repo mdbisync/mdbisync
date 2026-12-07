@@ -405,15 +405,17 @@ async function screenNewTitles(
   const keptPages: PageEntry[] = [];
   for (const page of [...(plan.pages ?? [])].sort((a, b) => compare(a.folder, b.folder))) {
     const above = [...refused.keys()].find((folder) => page.folder.startsWith(`${folder}/`));
-    const findings = above !== undefined ? undefined : await checkTitle(gate, `${page.folder}/${ANNOTATION_FILE}`, page.folder.split('/').map(folderTitle).join('\n'));
+    const zone = nearestZone(context.mapping.zones, page.folder);
+    const zoneFolder = zone?.projectFolder ?? zone?.teamFolder;
+    const rootZone = zoneFolder === '';
+    const findings = above !== undefined ? undefined : await checkTitle(gate, `${page.folder}/${ANNOTATION_FILE}`, page.folder.split('/').map((name, index) => folderTitle(name, rootZone && index === 0)).join('\n'));
     if (findings?.length === 0) {
       keptPages.push(page);
       continue;
     }
     const rule = above !== undefined ? refused.get(above) as TitleLeftOutRule : findings === null ? 'security-unchecked' : 'security-hook';
     refused.set(page.folder, rule);
-    const zone = nearestZone(context.mapping.zones, page.folder);
-    const path = documentPath(zone === undefined ? '' : zone.projectFolder ?? zone.teamFolder, page.documentId, page.documentId, occupied);
+    const path = documentPath(zoneFolder ?? '', page.documentId, page.documentId, occupied);
     occupied.add(path);
     held.push({ path, rule, documentId: page.documentId });
   }

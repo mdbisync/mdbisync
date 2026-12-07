@@ -288,11 +288,13 @@ by one rule, the same in the initial sync and in the sync:
 - `.`, `..`, `.git`, `.github` (case-insensitive) and
   names Windows reserves (`CON`, `NUL`, `COM1`, …) get their first character
   encoded (`%2E%2E`, `%43ON`); spaces at the start of a name are kept;
-- when the team or project folder is the repository root itself, a `-` at
-  the start of the title is encoded (`-draft` becomes `%2Ddraft.md`), so no file path reads as a
-  command-line option; a file already there under such a name moves to the
-  encoded one. The security check refuses any other path that starts with
-  `-`, such as one in a mapped folder whose own name starts with `-`;
+- directly at the repository root, a leading `-` is written as `%2D` in
+  document file names and page folder names (`%2Ddraft.md` and `%2Dnotes/`
+  read as `-draft` and `-notes` in Linear). Below the repository root, a
+  leading `%2D` in a file or folder name stays literal. A root file with an
+  unencoded leading `-` moves to its encoded name. The security check
+  refuses paths that still start with `-`, such as one in a mapped folder
+  whose own name starts with `-`;
 - a name longer than 180 bytes is cut to 40 characters plus `~` and 16
   characters of its SHA-256 hash;
 - a name that would land on another file (also one differing only in letter

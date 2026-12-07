@@ -13,9 +13,9 @@ describe('the nesting oracle', () => {
   it('places files with the product mapping: folders as parents, a README as its folder, a deep rest in the title', () => {
     const files = new Set(['docs/README.md', 'docs/plans/README.md', 'docs/plans/q3/notes.md', 'docs/a/b/c/d/e/f/deep.md']);
     assert.equal(expectedPageOf('docs/README.md', folders, files), null);
-    assert.deepEqual(expectedPageOf('docs/plans/README.md', folders, files), { chain: [], title: 'plans', folderText: true });
-    assert.deepEqual(expectedPageOf('docs/plans/q3/notes.md', folders, files), { chain: ['plans', 'q3'], title: 'notes', folderText: false });
-    assert.deepEqual(expectedPageOf('docs/a/b/c/d/e/f/deep.md', folders, files), { chain: ['a', 'b', 'c', 'd'], title: 'e › f › deep', folderText: false });
+    assert.deepEqual(expectedPageOf('docs/plans/README.md', folders, files), { chain: [], title: 'plans', folder: 'plans' });
+    assert.deepEqual(expectedPageOf('docs/plans/q3/notes.md', folders, files), { chain: ['plans', 'q3'], title: 'notes' });
+    assert.deepEqual(expectedPageOf('docs/a/b/c/d/e/f/deep.md', folders, files), { chain: ['a', 'b', 'c', 'd'], title: 'e › f › deep' });
     assert.equal(expectedPageOf('elsewhere/x.md', folders, files), null);
   });
 
@@ -51,12 +51,17 @@ describe('the nesting oracle', () => {
     ]);
   });
 
-  it('matches a parent by the folder name the product gives its title', () => {
-    const files = new Set(['docs/README.md', 'docs/%2Ddraft/README.md', 'docs/%2Ddraft/notes.md']);
-    const map = ids({ 'docs/%2Ddraft/README.md': 'draft', 'docs/%2Ddraft/notes.md': 'notes' });
-    const tree = new Map([page('draft', '-draft', null), page('notes', 'notes', 'draft')].map((node) => [node.id, node]));
-    assert.deepEqual(nestingProblems(files, map, tree, folders, expectedPageOf, isFolderHeading), []);
-  });
+  for (const [zone, title] of [['', '-draft'], ['docs', '%2Ddraft']] as const) {
+    it(`matches a parent in ${zone || 'the root'} with the title ${title}`, () => {
+      const prefix = zone === '' ? '' : `${zone}/`;
+      const readme = `${prefix}%2Ddraft/README.md`;
+      const notes = `${prefix}%2Ddraft/notes.md`;
+      const files = new Set([`${prefix}README.md`, readme, notes]);
+      const map = ids({ [readme]: 'draft', [notes]: 'notes' });
+      const tree = new Map([page('draft', title, null), page('notes', 'notes', 'draft')].map((node) => [node.id, node]));
+      assert.deepEqual(nestingProblems(files, map, tree, [{ ...folders[0]!, folder: zone }], expectedPageOf, isFolderHeading), []);
+    });
+  }
 
   it('reports ids that lost their live document, and READMEs the sync added', () => {
     const tree = new Map([page('a', 'a', null), { ...page('b', 'b', null), trashed: true }].map((node) => [node.id, node]));
