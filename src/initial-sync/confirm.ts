@@ -237,12 +237,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const sources = await readPlanSources(context, { withContent: true });
   // A resumed run keeps the stopped run's documents by the ids it recorded, as the dry run plans it.
   const plan = planInitialSync({ ...sources.input, ...(await resumedIds(context)) });
-  plan.capacity = assessCapacity(context, sources.containers, plannedAdditions(plan), options.documentCap);
   const texts = sources.input.texts;
   /** The pages of folders without a text: a resumed run keeps those the stopped run made. */
   const folders: FolderIds = await readFolders(git, expected.ids);
-  // A page already in Linear for a folder without a text keeps that folder; a recorded one stays as recorded while
-  // Linear lists it live.
+  // A page already in Linear for a folder without a text keeps that folder; a recorded one stays as recorded while it
+  // is live in its folder's place by the latest read (`livePage`).
   /** Folder pages this run created: its own, though Linear's listing before the writes does not hold them. */
   const madePages = new Map<string, LinearDocument>();
   // A folder whose text is left out is a folder without a text for the run: the page that text matched is its page,
@@ -260,13 +259,16 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     }
   }
   /**
-   * Whether a page is live in its folder's team or project as the plan listed it. A folder the mapping no longer holds
-   * is judged by the whole listing.
+   * Whether a page is live in its folder's team or project: listed there by the plan and, when the read after the
+   * listing returned it changed (`PlanInput.changed`), still live in that same place by that read. A folder the
+   * mapping no longer holds is judged by the whole listing.
    */
   const livePage = (folder: string, id: string) => {
     const place = folderPlaces.get(folder);
     const listed = place === undefined ? sources.documents.get(id) : sources.containers.get(containerKey(context, place))?.find((document) => document.id === id);
-    return listed !== undefined && !listed.trashed && listed.archivedAt === null;
+    const now = sources.input.changed?.has(id) === true ? sources.input.changed.get(id) : listed;
+    return listed !== undefined && now != null && !now.trashed && now.archivedAt === null
+      && now.projectId === listed.projectId && now.teamId === listed.teamId;
   };
   /** A page the run newly takes as a folder's: live there, and not changed since the plan listed it (`PlanInput.changed`). */
   const usablePage = (folder: string, id: string) => livePage(folder, id) && sources.input.changed?.has(id) !== true;
@@ -294,6 +296,10 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   // A page git now gives a file (a README added to its folder) is that file's document: its folder entry goes.
   const filed = new Set(plan.overwrite.map((entry) => entry.documentId));
   for (const [folder, entry] of folders) if (filed.has(entry.id)) folders.delete(folder);
+  // A folder that keeps a page (one recorded, or one the plan matched) gets no new one: the preview and the count show
+  // the pages the run makes.
+  plan.newPages = (plan.newPages ?? []).filter((page) => !folders.has(page.folder));
+  plan.capacity = assessCapacity(context, sources.containers, plannedAdditions(plan), options.documentCap);
   // Which links came from Linear, rebuilt by document identity before anything is uploaded, and kept in the ids recorded.
   const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, provenancePlan(plan), 'git-to-linear');
   const withPlainFiles = (path: string, entry: IdEntry): IdEntry => {
@@ -931,12 +937,9 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
       const above = await parentIdOf(text);
       return above !== undefined && written.parentId === above ? written.id : undefined;
     }
-    // A recorded page this run created, or one Linear listed live; another is a later run's to sort out.
+    // A recorded page this run created, or one live in the folder's place; another is a later run's to sort out.
     const recorded = folders.get(folder);
-    if (recorded !== undefined) {
-      const listed = sources.documents.get(recorded.id);
-      return createdPages.has(recorded.id) || (listed !== undefined && !listed.trashed && listed.archivedAt === null) ? recorded.id : undefined;
-    }
+    if (recorded !== undefined) return createdPages.has(recorded.id) || livePage(folder, recorded.id) ? recorded.id : undefined;
     const own = parentFolders.get(folder);
     if (own === undefined) return undefined;
     const above = own.parent === null ? null : await pageOf(own.parent);

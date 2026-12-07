@@ -411,7 +411,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   if (plan.parents !== undefined) plan.parents = byPath(plan.parents);
   plan.leftOut = byPath([...leftOut.values()]);
   pages.sort((a, b) => compare(a.folder, b.folder));
-  plan.newPages = newFolderPages(mapping, plan);
+  plan.newPages = newFolderPages(mapping, plan, changed);
   return plan;
 }
 
@@ -432,9 +432,11 @@ export function plannedAdditions(plan: InitialSyncPlan): Array<{ place: Place }>
 
 /**
  * The folders a run gives a new page, as the writer makes them: while a file the plan writes lies below one, when its
- * text is not written (none, or left out) and no page in Linear is kept for it or matched by its left-out text.
+ * text is not written (none, or left out) and no page in Linear is kept for it or matched by its left-out text. A page
+ * that changed between the listing and the read (`PlanInput.changed`) is not one the writer takes, so its folder gets
+ * a new page.
  */
-export function newFolderPages(mapping: RepositoryMapping, plan: Pick<InitialSyncPlan, 'create' | 'overwrite' | 'leftOut' | 'pages'>): Array<{ folder: string; place: Place }> {
+export function newFolderPages(mapping: RepositoryMapping, plan: Pick<InitialSyncPlan, 'create' | 'overwrite' | 'leftOut' | 'pages'>, changed: PlanInput['changed'] = new Map()): Array<{ folder: string; place: Place }> {
   const kept = new Set((plan.pages ?? []).map((page) => page.folder));
   const written = new Set([...plan.create, ...plan.overwrite].map((entry) => entry.path));
   const leftOut = new Map(plan.leftOut.map((entry) => [entry.path, entry]));
@@ -445,7 +447,8 @@ export function newFolderPages(mapping: RepositoryMapping, plan: Pick<InitialSyn
       const folder = inZone(parent.folder);
       const text = parent.text === undefined ? undefined : inZone(parent.text);
       if (kept.has(folder) || ![...written].some((path) => path.startsWith(`${folder}/`))) continue;
-      if (text === undefined || (!written.has(text) && leftOut.get(text)?.documentId === undefined)) pages.push({ folder, place });
+      const matched = text === undefined ? undefined : leftOut.get(text)?.documentId;
+      if (text === undefined || (!written.has(text) && (matched === undefined || changed.has(matched)))) pages.push({ folder, place });
     }
   }
   return pages.sort((a, b) => compare(a.folder, b.folder));

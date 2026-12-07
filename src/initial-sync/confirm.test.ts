@@ -15,7 +15,7 @@ import { runPreflight } from '../run/preflight.ts';
 import { Git, type IdEntry, NEUTRAL_IDENTITY, commitIds, readIds as readIdMap, readWrittenHashes, readWrittenMacs } from '../state/index.ts';
 import { observedDigest } from '../sync/recorded.ts';
 import { type LinearDocument, LinearClient, LinearResponseLimitError } from '../linear/index.ts';
-import { type FakeWorld, GITHUB_API, LINEAR_API, fakeFetch, fakeWorld, touch, virtualCheckClock } from '../setup/test-helpers.ts';
+import { type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, fakeFetch, fakeWorld, touch, virtualCheckClock } from '../setup/test-helpers.ts';
 import { type Fixture, createFixture } from '../state/test-helpers.ts';
 import { type ConfirmedResult, FINAL_IDS_MESSAGE, PROGRESS_MESSAGE, confirmInitialSync, holdsBody } from './confirm.ts';
 import { type BodyTransform, LeaveOutError } from './transform.ts';
@@ -155,6 +155,82 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.equal(page?.title, 'guide');
     assert.equal(guide.content, `Guide in Linear. ${CANARY}`);
   });
+
+  it('plans and counts the new page of a folder whose left-out README matched a page edited before the run read it', async () => {
+    await fixture.seed({
+      'eng/guide/README.md': `# Guide\n\nWater is wet.[^1] ${CANARY}\n\n[^1]: A note.`,
+      'eng/guide/child.md': `# Child\n\n${CANARY}`,
+    });
+    const world = fakeWorld();
+    world.linear.documents = [{ id: 'doc-guide', title: 'guide', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z', content: `Guide in Linear. ${CANARY}` }];
+    const guide = world.linear.documents[0]!;
+    world.linear.beforeQuery = (operation) => {
+      if (operation !== 'GetDocuments') return;
+      delete world.linear.beforeQuery;
+      guide.content = `Guide edited. ${CANARY}`;
+      touch(guide);
+    };
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.ok(report.initialSync?.createdPages.includes('eng/guide'), 'no replacement page for eng/guide');
+    assert.ok(report.summary?.plan.folderPages.includes('eng/guide'), 'the plan does not show the replacement page');
+    const eng = report.summary?.capacity.find((entry) => entry.place.kind === 'team' && entry.place.team === 'ENG');
+    const made = live(world).filter((d) => d.teamId === 'team-eng' && d.id !== 'doc-guide' && d.createdAt > '2026-01-01T00:00:01Z').length;
+    assert.equal(eng?.planned, made, 'the capacity check does not count every new document');
+  });
+
+  it('plans no new page for a folder whose recorded page a left-out README matched and a person edited before the run read it', async () => {
+    const world = fakeWorld();
+    assert.equal((await run(world)).result.exitCode, 0);
+    const recorded = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/backend']?.id;
+    const page = world.linear.documents.find((d) => d.id === recorded)!;
+    await fixture.seed({
+      'eng/backend/README.md': `# Backend\n\nWater is wet.[^1] ${CANARY}\n\n[^1]: A note.`,
+      'eng/backend/later.md': `# Later\n\n${CANARY}`,
+    });
+    world.linear.beforeQuery = (operation) => {
+      if (operation !== 'GetDocuments') return;
+      delete world.linear.beforeQuery;
+      page.content = `Edited. ${CANARY}`;
+      touch(page);
+    };
+    const before = world.linear.documents.length;
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.initialSync?.createdPages, []);
+    assert.equal(report.summary?.plan.folderPages.includes('eng/backend'), false, 'the plan shows a page the run does not make');
+    const laterId = (await readIds())['eng/backend/later.md']?.id;
+    assert.equal(world.linear.documents.find((d) => d.id === laterId)?.parentDocumentId, recorded);
+    const eng = report.summary?.capacity.find((entry) => entry.place.kind === 'team' && entry.place.team === 'ENG');
+    assert.equal(eng?.planned, world.linear.documents.length - before, 'the capacity check counts a page the run does not make');
+  });
+
+  for (const [change, apply] of [
+    ['moved to another project', (page: FakeDocument) => { delete page.teamId; page.projectId = 'project-api'; }],
+    ['trashed', (page: FakeDocument) => { page.trashed = true; }],
+  ] as const) {
+    it(`gives a new file a new folder page when the recorded one was ${change} before the run read it`, async () => {
+      const world = fakeWorld();
+      assert.equal((await run(world)).result.exitCode, 0);
+      const recorded = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/backend']?.id;
+      const page = world.linear.documents.find((d) => d.id === recorded)!;
+      await fixture.seed({ 'eng/backend/later.md': `# Later\n\n${CANARY}` });
+      world.linear.beforeQuery = (operation) => {
+        if (operation !== 'GetDocuments') return;
+        delete world.linear.beforeQuery;
+        apply(page);
+        touch(page);
+      };
+      const { result, report } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.initialSync?.failed, []);
+      const laterId = (await readIds())['eng/backend/later.md']?.id;
+      const parent = world.linear.documents.find((d) => d.id === world.linear.documents.find((d) => d.id === laterId)?.parentDocumentId);
+      assert.notEqual(parent?.id, recorded);
+      assert.equal(parent?.teamId, 'team-eng');
+      assert.equal(parent?.trashed, undefined);
+    });
+  }
 
   it('puts a folder\'s documents under the page its README matched when the run leaves that README out while writing', async () => {
     await fixture.seed({ 'eng/guide/README.md': `# Guide\n\n${CANARY}`, 'eng/guide/child.md': `# Child\n\n${CANARY}` });
