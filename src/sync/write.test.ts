@@ -1201,6 +1201,57 @@ describe('sync: the tracked branch to Linear', () => {
       await assertIdempotent();
     });
 
+    it('a refused move of a page under the README\'s document is retried; git sees no rename', async () => {
+      const { page, overview, install } = await seed();
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      let refused = false;
+      world.linear.writes.reject = (operation, variables) => {
+        if (refused || operation !== 'UpdateDocument' || variables.id !== install.id) return false;
+        refused = true;
+        return true;
+      };
+      const once = await sync();
+      delete world.linear.writes.reject;
+      assert.ok(refused);
+      assert.notEqual(once.report.complete, true);
+      assert.deepEqual([install.parentDocumentId, page.trashed], [page.id, undefined]);
+      await settleRuns();
+      await assertOnePage(page, overview);
+      assert.equal(install.parentDocumentId, overview.id);
+      assert.deepEqual(world.github.pullRequests, []);
+      assert.equal((await documentOf('eng/notes/guides/install.md')).id, install.id);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+
+    it('the generated page is kept when someone puts a page under it while the run reads it', async () => {
+      const { page } = await seed();
+      await commit({ 'eng/notes/other.md': `# Other\n\nElsewhere. ${CANARY}\n` }, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      world.linear.beforeQuery = (operation, variables) => {
+        if (operation !== 'GetDocument' || variables.id !== page.id) return;
+        delete world.linear.beforeQuery;
+        const other = live().find((document) => document.title === 'other');
+        assert.ok(other !== undefined);
+        other.parentDocumentId = page.id;
+      };
+      const { result, report } = await sync();
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'pages-remain' }]);
+      assert.equal(page.trashed, undefined);
+      assert.equal((await folderPages())['eng/notes/guides']?.id, page.id);
+    });
+
+    it('a generated page renamed in Linear since the capture, its heading with it, stays, reported edited in Linear', async () => {
+      const { page } = await seed();
+      afterCapture(() => { page.title = 'Archive'; page.content = '# Archive\n'; touch(page); });
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      const { result, report } = await sync();
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'edited-in-linear' }]);
+      assert.equal(page.trashed, undefined);
+    });
+
     it('a generated page someone wrote in since it was made stays, reported edited in Linear', async () => {
       const { page, overview, install } = await seed();
       afterCapture(() => { page.content = `# guides\n\nNotes typed in Linear. ${CANARY}`; touch(page); });

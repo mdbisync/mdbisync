@@ -1673,8 +1673,15 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           }
           // Renamed or moved since capture or since the listing (out of the synchronized places too): the page and
           // its entry stay for the next capture.
-          if (options.unacceptedIds?.has(id) === true || movedSinceCapture(read) || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
+          const captured = options.captured?.get(id);
+          const renamed = captured !== undefined && placed?.done.has(id) !== true && read.title !== captured.title;
+          if (options.unacceptedIds?.has(id) === true || movedSinceCapture(read) || renamed || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
             skip(`${folder}/`, 'edited-in-linear');
+            continue;
+          }
+          // A page someone put under it since the listing would go with it (Linear archives a trashed page's pages).
+          if (await pagesArrived(id)) {
+            skip(`${folder}/`, 'pages-remain');
             continue;
           }
           await linear.trashDocument(id);

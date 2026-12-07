@@ -121,6 +121,13 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       || (readsAsTitlePath(recorded, doc.title) && recorded === join(parent, titlePath(fileTitle(doc.title)))));
     let folder = keeps ? recorded! : join(doc.zone, childFolder(under, doc.title));
     const owner = ownerOf(pathKey(folder));
+    // A page the folders store names where git now has the folder's text, read as the folder's README: git renamed a
+    // file to that text, and the writer has yet to move the folder's pages under it and trash this page. Its pages
+    // stay in the folder (no git rename) while it holds only its heading; one someone wrote in gets a folder of its own.
+    if (keeps && owner !== undefined && owner !== id && inputs.recordedFolder(id) === recorded && inputs.hasText(id) !== true && textOwners.get(pathKey(recorded!)) === owner) {
+      folders.set(id, recorded!);
+      return recorded!;
+    }
     if (owner !== undefined && owner !== id) folder = suffixed(folder, id);
     const allowed = segmentCount(relative(doc.zone, folder)) <= 4 && inputs.allowsFolder?.(id, folder) !== false && (ownerOf(pathKey(folder)) ?? id) === id;
     folders.set(id, allowed ? folder : null);
@@ -167,9 +174,14 @@ export function nestedPlaces(inputs: NestingInputs): (id: string) => NestedPlace
       return {id: doc.id, rank: !kept ? 2 : inputs.recordedFolder(doc.id) === undefined ? 0 : 1};
     })
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  /** Recorded folder texts that keep their folders, by folder key: the documents that hold them. */
+  const textOwners = new Map<string, string>();
   for (const {id, rank} of order) {
     const key = pathKey(recordedFolderOf(documents.get(id)!) ?? '');
-    if (rank < 2 && !reserved.has(key)) reserved.set(key, id);
+    if (rank < 2 && !reserved.has(key)) {
+      reserved.set(key, id);
+      if (rank === 0) textOwners.set(key, id);
+    }
   }
   for (const {id} of order) folderOf(id);
 
