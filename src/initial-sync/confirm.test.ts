@@ -1060,6 +1060,36 @@ describe('confirmed initial sync from git to Linear', () => {
       });
     }
 
+    it('keeps a renamed child\'s document across a second stop before it is moved and retitled', async () => {
+      await fixture.seed(NESTED);
+      const world = fakeWorld();
+      const stopAfter = async (documents: number) => {
+        const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: String(documents) };
+        Object.assign(process.env, hooks);
+        try {
+          assert.equal((await run(world)).report.code, 'stopped');
+        } finally {
+          for (const name of Object.keys(hooks)) delete process.env[name];
+        }
+      };
+      await stopAfter(2);
+      const child = (await readIds())['eng/0/A.md']?.id as string;
+      await fixture.seed({ 'eng/0/B.md': body('eng/0/A.md') }, { remove: ['eng/0/A.md'] });
+      // The resumed run takes the renamed file's document in (it holds the text), writes one more and stops, before the
+      // placement pass moves and retitles the document.
+      await stopAfter(1);
+      assert.deepEqual([(await readIds())['eng/0/B.md']?.id, world.linear.documents.find((d) => d.id === child)?.title], [child, 'A']);
+
+      const { result } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      const ids = await readIds();
+      const zero = world.linear.documents.find((d) => d.id === ids['eng/0/README.md']?.id);
+      const document = world.linear.documents.find((d) => d.id === child);
+      assert.deepEqual([ids['eng/0/B.md']?.id, document?.title, document?.parentDocumentId, document?.content], [child, 'B', zero?.id, body('eng/0/A.md')]);
+      const root = world.linear.documents.find((d) => d.id === ids['eng/A.md']?.id);
+      assert.deepEqual([root?.id === child, root?.content], [false, body('eng/A.md')]);
+    });
+
     it('keeps the child\'s document out of another file when the child\'s file is left out on resume', async () => {
       await fixture.seed(NESTED);
       const world = fakeWorld();

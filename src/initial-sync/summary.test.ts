@@ -89,6 +89,8 @@ describe('initial-sync summaries show paths that hold markup as their own text',
   });
 });
 
+const DIRECTION = 'git-to-linear' as const;
+
 describe('initial-sync summaries report the documents a resumed run keeps apart from new ones', () => {
   const plan: InitialSyncPlan = {
     create: [{ path: 'eng/0/A.md', title: 'A', place: ENG }, { path: 'eng/A.md', title: 'A', place: ENG }],
@@ -108,6 +110,18 @@ describe('initial-sync summaries report the documents a resumed run keeps apart 
     const report = toPlanReport(plan, 'git-to-linear', false).plan;
     assert.deepEqual([report.create, report.adopt], [['eng/A.md'], ['eng/0/A.md']]);
     assert.equal('adopt' in toPlanReport({ ...plan, adopted: [] }, 'git-to-linear', false).plan, false);
+  });
+
+  it('plan report: an adopted file the dry run leaves out at the write is no adoption', () => {
+    const report = toPlanReport({ ...plan, create: plan.create.filter((entry) => entry.path !== 'eng/0/A.md') }, DIRECTION, false).plan;
+    assert.deepEqual([report.create, 'adopt' in report], [['eng/A.md'], false]);
+  });
+
+  it('dry run and plan report: count the documents kept for files left out now', () => {
+    const leftOut: InitialSyncPlan = { create: [], overwrite: [], trash: [], leftOut: [{ path: 'eng/0/A.md', rules: ['footnote'], lines: [] }],
+      waitingForLeftOut: [{ path: 'eng/0/A.md', documentId: 'child' }] };
+    assert.match(renderDryRun(leftOut), /^- keep 1 document an unfinished run created for a file left out now, for that file;$/m);
+    assert.deepEqual(toPlanReport(leftOut, DIRECTION, false).plan.keepForLeftOut, ['eng/0/A.md']);
   });
 });
 

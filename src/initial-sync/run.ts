@@ -5,7 +5,7 @@
 import { assessCapacity, containerKey, readContainerDocuments } from '../run/capacity.ts';
 import { type LinearDocument } from '../linear/index.ts';
 import { type RunContext } from '../run/preflight.ts';
-import { readBlobs, readIds, readInitialSyncProgress, readUploads } from '../state/index.ts';
+import { parseInitialSyncProgress, readBlobs, readIds, readInitialSyncProgress, readUploads } from '../state/index.ts';
 import { type InitialSyncPlan, type PlaceDocuments, type PlanInput, annotatedPlaces, leaveOutAtWrite, newFolderPages, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
 import { predictUploadLeaveOuts } from './uploads.ts';
 import { readPlainLinkProvenance } from './provenance.ts';
@@ -94,10 +94,20 @@ export async function resumedIds(context: RunContext): Promise<Pick<PlanInput, '
   const progress = await readInitialSyncProgress(git, fetched.state.ids);
   if (progress === null) return {};
   const ids = new Map([...(await readIds(git, fetched.state.ids))].map(([path, entry]) => [path, entry.id]));
-  if (progress.tracked === null || progress.tracked === fetched.tracked) return { resumedIds: ids };
-  // A file renamed onto a path the stopped run recorded too keeps that path's own document.
-  // Without the stopped run's commit (the branch was rewritten), no rename is known: its documents stay as they are.
-  const found = await renamesBetween(git, progress.tracked, fetched.tracked).catch(() => new Map<string, string>());
-  const renames = new Map([...found].filter(([, renamed]) => !ids.has(renamed)));
+  // Each run of the unfinished sync recorded the commit it wrote from: a path recorded by an earlier one may have been
+  // renamed since that commit, also when a later run stopped before it took the rename in.
+  const messages = (await git.text(['log', '--format=%B%x00', fetched.state.ids as string])).split('\0\n');
+  const tracked = new Set<string>();
+  for (const message of messages) {
+    const recorded = parseInitialSyncProgress(message.replace(/\0$/, ''));
+    if (recorded === null) break;
+    if (recorded.tracked !== null && recorded.tracked !== fetched.tracked) tracked.add(recorded.tracked);
+  }
+  const renames = new Map<string, string>();
+  for (const from of tracked) {
+    // Without that commit (the branch was rewritten), no rename since it is known: its documents stay as they are.
+    if ((await git.objectInfo(from))?.type !== 'commit') continue;
+    for (const [old, renamed] of await renamesBetween(git, from, fetched.tracked)) if (!renames.has(old)) renames.set(old, renamed);
+  }
   return { resumedIds: ids, ...(renames.size === 0 ? {} : { resumedRenames: renames }) };
 }

@@ -121,8 +121,9 @@ export interface PlanInput {
    */
   resumedIds?: ReadonlyMap<string, string>;
   /**
-   * Files git renamed since the unfinished run's tracked commit, old path to new: a document it recorded for the old
-   * path, waiting at the top level, is the renamed file's. One recorded for a file gone since stays as it is.
+   * Files git renamed since the tracked commits of the unfinished sync's runs, old path to new: a document recorded for
+   * the old path, waiting at the top level, is the renamed file's, unless the new path has a recorded document of its
+   * own. One recorded for a file gone since stays as it is.
    */
   resumedRenames?: ReadonlyMap<string, string>;
 }
@@ -237,17 +238,38 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   // Its place and title path are those of the path the stopped run wrote it for: where it waits. Its file is that path
   // now (`resumedRenames` follows a file git renamed since), absent when the file is gone.
   const mappedFiles = new Map([...mapping.documents, ...mapping.leftOut, ...mapping.unsynced].map((file) => [file.path, file]));
-  const zonePlaces = annotatedPlaces(mapping.zones).sort((a, b) => b.folder.length - a.folder.length);
-  const placeOf = (path: string) => (mappedFiles.get(path)?.place
-    ?? zonePlaces.find(({ folder }) => folder === '' || path.startsWith(`${folder}/`))?.place);
-  const recordedOwners = new Map<string, { recorded: string; file?: string; place: Place; title?: string }>();
+  // Each zone folder with its place, deepest first: a place may take more than one folder.
+  const zoneList = [...mapping.zones.values()].map((zone) => ({
+    folder: zoneFolder(zone),
+    place: (zone.project !== undefined ? { kind: 'project', team: zone.team, project: zone.project } : { kind: 'team', team: zone.team }) as Place,
+  })).sort((a, b) => b.folder.length - a.folder.length);
+  const zoneOf = (path: string) => zoneList.find(({ folder }) => folder === '' || path.startsWith(`${folder}/`));
+  // A path the mapping no longer holds (deleted or renamed since) takes its title path from its own zone folder.
+  const titleOf = (path: string) => {
+    const zone = zoneOf(path);
+    return titlePaths.get(path) ?? (zone !== undefined && isMarkdownPath(path) ? pathTitleChain(zone.folder, path).join(SEGMENT) : undefined);
+  };
+  const recordedPaths = new Set(input.resumedIds?.keys() ?? []);
+  // A file renamed onto a path recorded too keeps that path's own document. A recorded path's earlier names: paths git
+  // renamed to it that the record no longer holds (an earlier resume took the rename in, then stopped before it moved
+  // and retitled the document).
+  // Renamed again since, the recorded path and its earlier name end up at the same path.
+  const earlierNames = new Map<string, string[]>();
+  for (const [old, renamed] of input.resumedRenames ?? []) {
+    if (recordedPaths.has(old)) continue;
+    for (const path of recordedPaths) {
+      if (path === renamed || input.resumedRenames?.get(path) === renamed) earlierNames.set(path, [...(earlierNames.get(path) ?? []), old]);
+    }
+  }
+  // Its place is undefined when no zone holds its path now (its annotation went too): it is held in any place.
+  const recordedOwners = new Map<string, { recorded: string; file?: string; place?: Place; titles: string[] }>();
   for (const [path, id] of input.resumedIds ?? []) {
-    const place = placeOf(path);
-    if (place === undefined) continue;
-    const now = input.resumedRenames?.get(path) ?? path;
+    const place = mappedFiles.get(path)?.place ?? zoneOf(path)?.place;
+    const renamed = input.resumedRenames?.get(path);
+    const now = renamed !== undefined && !recordedPaths.has(renamed) ? renamed : path;
     const file = mappedFiles.get(now);
-    const title = nestedTitle(place, path);
-    recordedOwners.set(id, { recorded: path, ...(file === undefined ? {} : { file: now }), place, ...(title === undefined ? {} : { title }) });
+    const titles = [path, ...(earlierNames.get(path) ?? [])].flatMap((name) => titleOf(name) ?? (place === undefined && isMarkdownPath(name) ? [pathTitleChain('', name).join(SEGMENT)] : []));
+    recordedOwners.set(id, { recorded: path, ...(file === undefined ? {} : { file: now }), ...(place === undefined ? {} : { place }), titles });
   }
   /**
    * Whether a listed document recorded for a file waits for that file's folder's page: at the top level of the file's
@@ -256,9 +278,11 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
    */
   const waiting = (place: Place, document: LinearDocument, titlePath: string) => {
     const owner = recordedOwners.get(document.id);
-    if (owner === undefined || placeKey(owner.place) !== placeKey(place) || titlePath.includes(SEGMENT)) return false;
-    const own = owner.title?.split(SEGMENT);
-    return own !== undefined && own.length > 1 && document.title.normalize('NFC') === (own.at(-1) as string).normalize('NFC');
+    if (owner === undefined || (owner.place !== undefined && placeKey(owner.place) !== placeKey(place)) || titlePath.includes(SEGMENT)) return false;
+    return owner.titles.some((title) => {
+      const own = title.split(SEGMENT);
+      return own.length > 1 && document.title.normalize('NFC') === (own.at(-1) as string).normalize('NFC');
+    });
   };
   // A changed document that waits for its file's folder's page leaves out only that file (below), not the files of the
   // title it holds at the top level.
@@ -448,14 +472,18 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
  * as an overwritten file has, so its links are checked the same way.
  */
 export function provenancePlan(plan: InitialSyncPlan): { create: CreateEntry[]; overwrite: Array<{ path: string; documentId: string }> } {
+  return { create: newDocuments(plan), overwrite: [...plan.overwrite, ...(plan.adopted ?? [])] };
+}
+
+/** The files a run creates a document for: those it plans to create but for those whose document it adopts. */
+export function newDocuments(plan: Pick<InitialSyncPlan, 'create' | 'adopted'>): CreateEntry[] {
   const adopted = new Set((plan.adopted ?? []).map((entry) => entry.path));
-  return { create: plan.create.filter((entry) => !adopted.has(entry.path)), overwrite: [...plan.overwrite, ...(plan.adopted ?? [])] };
+  return plan.create.filter((entry) => !adopted.has(entry.path));
 }
 
 /** What a confirmed run adds to its containers: the files it creates, but for those it adopts, and the new pages. */
 export function plannedAdditions(plan: InitialSyncPlan): Array<{ place: Place }> {
-  const adopted = new Set((plan.adopted ?? []).map((entry) => entry.path));
-  return [...plan.create.filter((entry) => !adopted.has(entry.path)), ...(plan.newPages ?? [])];
+  return [...newDocuments(plan), ...(plan.newPages ?? [])];
 }
 
 /**

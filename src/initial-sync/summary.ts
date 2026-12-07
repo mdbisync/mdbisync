@@ -5,7 +5,7 @@ import { OWN_STATE_REFUSED, cell, nameCell, placeLabel } from '../run/summary.ts
 import { type ContainerCapacity, renderCapacity } from '../run/capacity.ts';
 import { describeStop } from '../linear/index.ts';
 import { type ConfirmedResult } from './confirm.ts';
-import { type InitialSyncPlan, type LeftOutEntry } from './plan.ts';
+import { type InitialSyncPlan, type LeftOutEntry, newDocuments } from './plan.ts';
 import { type ReversePlan, type ReverseResult } from './reverse.ts';
 import type { Direction } from '../state/index.ts';
 
@@ -24,6 +24,11 @@ export interface PlanReport {
      * created nor counted as new. Present only when there are any.
      */
     adopt?: string[];
+    /**
+     * Left-out files whose document an unfinished initial sync to Linear created: a resumed run keeps it beside the
+     * file, with its id reserved for it. Present only when there are any.
+     */
+    keepForLeftOut?: string[];
     overwrite: string[];
     trash: string[];
     /** Files an initial sync from Linear would remove from the tracked branch. */
@@ -42,7 +47,8 @@ export interface PlanReport {
 
 export function toPlanReport(plan: InitialSyncPlan, direction: Direction, confirm: boolean): PlanReport {
   const paths = (entries: Array<{ path: string }>) => entries.map((entry) => entry.path);
-  const adopt = paths(plan.adopted ?? []).sort(compare);
+  const adopt = paths(stillAdopted(plan)).sort(compare);
+  const keepForLeftOut = paths(plan.waitingForLeftOut ?? []).sort(compare);
   return {
     capacity: plan.capacity ?? [],
     direction,
@@ -50,6 +56,7 @@ export function toPlanReport(plan: InitialSyncPlan, direction: Direction, confir
     plan: {
       create: paths(newDocuments(plan)),
       ...(adopt.length === 0 ? {} : { adopt }),
+      ...(keepForLeftOut.length === 0 ? {} : { keepForLeftOut }),
       overwrite: paths(plan.overwrite),
       trash: paths(plan.trash),
       remove: [],
@@ -62,10 +69,10 @@ export function toPlanReport(plan: InitialSyncPlan, direction: Direction, confir
   };
 }
 
-/** The files a run creates a document for: those it plans to create but for those it adopts. */
-function newDocuments(plan: InitialSyncPlan): InitialSyncPlan['create'] {
-  const adopted = new Set((plan.adopted ?? []).map((entry) => entry.path));
-  return plan.create.filter((entry) => !adopted.has(entry.path));
+/** The files whose document a resumed run adopts and still writes: not those it now leaves out at the write. */
+function stillAdopted(plan: InitialSyncPlan): NonNullable<InitialSyncPlan['adopted']> {
+  const created = new Set(plan.create.map((entry) => entry.path));
+  return (plan.adopted ?? []).filter((entry) => created.has(entry.path));
 }
 
 /** Markdown for the job summary of a dry run. */
@@ -76,7 +83,8 @@ export function renderDryRun(plan: InitialSyncPlan): string {
     'Nothing was written. Run again with `confirm` set to `true` to make Linear equal to the tracked branch:',
     '',
     `- create ${count(newDocuments(plan).length, 'document')}${folderPages(plan.newPages?.length ?? 0)};`,
-    ...((plan.adopted ?? []).length === 0 ? [] : [`- keep ${count((plan.adopted ?? []).length, 'document')} an unfinished run created for its file, by its id;`]),
+    ...(stillAdopted(plan).length === 0 ? [] : [`- keep ${count(stillAdopted(plan).length, 'document')} an unfinished run created for its file, by its id;`]),
+    ...((plan.waitingForLeftOut ?? []).length === 0 ? [] : [`- keep ${count((plan.waitingForLeftOut ?? []).length, 'document')} an unfinished run created for a file left out now, for that file;`]),
     `- overwrite ${count(plan.overwrite.length, 'document')} with the file's text (same document, comments kept);`,
     `- move ${count(plan.trash.length, 'document')} without a file to Linear's trash, from which they can be restored;`,
     `- leave out ${count(plan.leftOut.length, 'file')}, which stay in git only until they are fixed.`,

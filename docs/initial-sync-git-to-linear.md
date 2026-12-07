@@ -274,7 +274,8 @@ states, never content) and the job summary beside it as `summary.md`. Its
 `summary.plan` lists the paths to create, overwrite and move to trash
 (`folderPages` the folders that get a page; `adopt`, when a run resumes, the
 files whose document the unfinished run created and this run keeps instead
-of creating one),
+of creating one; `keepForLeftOut` the files left out now whose document it
+keeps for them),
 `summary.leftOutFiles` the left-out files with their rules (for a title
 collision, `collidesWith` names up to three of the other files and
 `collidesWithMore` counts the rest), and `initialSync` the confirmed run's
@@ -301,8 +302,8 @@ of creating it twice, and records `linear` once everything is written.
 A document an earlier run created for a file stays that file's while it
 waits at the top level for its folder's page, even when another file there
 has its title. When git renamed that file since (a move git detects as a
-rename, also with small edits), the document goes with the renamed file and
-takes its title; when the file was deleted, or changed so much that git sees
+rename, also with small edits) within the same team or project, the document
+goes with the renamed file and takes its title; when the file was deleted, or changed so much that git sees
 a new file, the document stays where it is and no other file takes it.
 A folder page an earlier run created that is no longer live in the team or
 project (trashed, archived or moved away) is replaced: by a live page that

@@ -349,6 +349,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   /** Each remembered document, as Linear returned it or listed it. */
   const rememberedDocuments = new Map<string, LinearDocument>();
   const remember = (path: string, document: LinearDocument) => {
+    // Written under a path git renamed it to: the old path no longer holds it.
+    if (recordedFor(path) !== path) ids.delete(recordedFor(path));
     const before = previous.get(path);
     const saved = before?.id === document.id ? before.saved : undefined;
     ids.set(path, withPlainFiles(path, { id: document.id, observedDigest: observedDigest(document), ...(saved === undefined ? {} : {saved}) }));
@@ -540,12 +542,15 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const kept = createdElsewhere.get(entry.path)?.id;
     documentIds.set(entry.path, kept ?? (chosen !== undefined && !taken.has(chosen) ? chosen : newId()));
     // A path that keeps its recorded id keeps the stopped run's receipt in every progress commit until it is written.
+    // A file git renamed since keeps its document under the old path, with the stopped run's receipt, until it is
+    // written: a run that stops before then leaves the next one the same rename to find.
+    if (recordedFor(entry.path) !== entry.path) continue;
     if (ids.get(entry.path)?.id !== documentIds.get(entry.path)) ids.set(entry.path, withPlainFiles(entry.path, { id: documentIds.get(entry.path) as string }));
   }
   // A document the stopped run recorded for one file that the plan gives another file or a folder (a person renamed it
   // to that title) is no longer the first file's: each id stays on one path in every progress commit.
   const planned = new Map<string, string>([...(plan.pages ?? []).map((entry) => [entry.documentId, ''] as const),
-    ...[...plan.overwrite, ...(plan.adopted ?? [])].map((entry) => [entry.documentId, entry.path] as const)]);
+    ...[...plan.overwrite, ...(plan.adopted ?? []).filter((entry) => entry.from === undefined)].map((entry) => [entry.documentId, entry.path] as const)]);
   for (const [path, entry] of ids) {
     const owner = planned.get(entry.id);
     if (owner !== undefined && owner !== path) ids.delete(path);
@@ -852,15 +857,18 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
       const title = rememberedDocuments.get(path)?.title.normalize('NFC');
       return title !== undefined && title === nested.get(path);
     };
-    // So is the waiting document of a file git renamed since the stop: it still has the title the stopped run gave it
-    // (the plan adopts no other), and takes its renamed file's title as it moves.
-    const renamedAway = (path: string) => adoptedIds.has(path) && recordedFor(path) !== path;
+    // So is a waiting document the plan adopts: it has the title the stopped run gave it, also one of a file git
+    // renamed since (the plan adopts no other), and takes its file's title as it moves.
     const synced = new Set([...result.created, ...result.overwritten, ...result.unchanged, ...result.skippedCompleted]
-      .filter((path) => asGiven(path) || renamedAway(path)));
+      .filter((path) => asGiven(path) || adoptedIds.has(path)));
     // A document an unfinished run left waiting for a file this run leaves out goes under its folder's page too, where
-    // the first sync takes it in at the file's path (its id stays reserved for it). Not a folder's text: its folder gets
-    // a page of its own.
-    const waitingLeftOut = new Map((plan.waitingForLeftOut ?? []).filter(({ path }) => nested.has(path) && !textFolders.has(path))
+    // the first sync takes it in beside the file (its id stays reserved for it); no folder gets a page for it alone,
+    // and it is not retitled (the file's title may be what is left out). Not a folder's text: its folder gets a page of
+    // its own. Only a file the zone's nesting holds (one that fails a lint rule): a colliding or not-text file has no
+    // title path there, and its document keeps its reserved id where it waits.
+    const listedNow = new Map([...sources.containers.values()].flat().map((document) => [document.id, document]));
+    const waitingLeftOut = new Map((plan.waitingForLeftOut ?? []).filter(({ path, documentId }) => !textFolders.has(path)
+      && nested.has(path) && listedNow.get(documentId)?.title.normalize('NFC') === nested.get(path))
       .map(({ path, documentId }) => [path, documentId]));
     try {
       // Linear's listing before the writes, with each document as this run's write or read left it: no second listing.
@@ -879,7 +887,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         ids: new Map([...[...ids].filter(([path]) => synced.has(path)).map(([path, entry]) => [path, entry.id] as const), ...waitingLeftOut]),
         folders,
         // A folder text this run left out (too long, a refused upload) gets a page with only its heading.
-        synchronized: new Set([...synced, ...waitingLeftOut.keys()]),
+        synchronized: synced,
         listed: (place) => listing.get(containerKey(context, place)) ?? [],
         reservedIds: new Set(),
         newId,
