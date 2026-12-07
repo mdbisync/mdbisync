@@ -24,7 +24,7 @@ import { type ContainerCapacity, assessCapacity, capacityBlocked, containerKey, 
 import { createPendingProjects } from '../setup/linear.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { documentPath, isUntitled, keptPath } from './paths.ts';
+import { documentPath, isUntitled, keptPath, titleNamesFile } from './paths.ts';
 import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
 import { type DocumentPatch, type LinearClient, type LinearDocument, DocumentTooLongError, LinearCreateEditedError, LinearError, LinearStoppedError, describeLinearError, lengthRefusal } from '../linear/index.ts';
@@ -1137,6 +1137,19 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     });
   }
 
+  function fileTitleLocation(file: SideFile): { folder: string; tail: boolean } {
+    const zone = file.path.slice(0, -(file.title.length + '.md'.length)).replace(/\/$/, '');
+    const parent = file.nesting.parent;
+    return { folder: parent ?? zone, tail: levelUnder(parent === null ? null : parent.slice(zone === '' ? 0 : zone.length + 1)) === MAX_LEVELS };
+  }
+
+  /** Whether a folder's name encodes the title or is the document's collision-suffixed name. */
+  function titleNamesFolder(folder: string, document: LinearDocument): boolean {
+    const name = posix.basename(folder);
+    const encoded = childFolder(null, document.title);
+    return name === encoded || name === suffixedFolder(encoded, document.id);
+  }
+
   /**
    * Whether a document holds a version of its file: title, project or team,
    * and text in Linear's form. When the text cannot be put in Linear's form
@@ -1146,14 +1159,11 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   async function holdsVersion(held: LinearDocument, file: SideFile, text: string, through: readonly BodyTransform[], entry?: IdEntry): Promise<boolean> {
     const document = withCurrentIds(held);
     // Capture can encode a title or assign a stable collision suffix.
-    const zone = file.path.slice(0, -(file.title.length + '.md'.length)).replace(/\/$/, '');
-    const folder = file.nesting.parent ?? zone;
-    const tail = levelUnder(file.nesting.parent === null ? null : file.nesting.parent.slice(zone === '' ? 0 : zone.length + 1)) === MAX_LEVELS;
+    const { folder, tail } = fileTitleLocation(file);
     const occupied = new Set([...linearFiles.keys()].filter((path) => path !== file.path));
     const named = (at: string) => documentPath(at, document.title, document.id, occupied, file.path, undefined, tail) === file.path;
     // A folder's text the result has, or one it removes: the tip's.
     const ownFolder = textFolders.get(file.path) ?? tipTexts.get(file.path);
-    const folderText = ownFolder !== undefined;
     // A document the placement pass moved this run was as the capture read it when the pass planned the move: its
     // new title and parent are the pass's, not an edit. Its text is still compared below.
     const movedByPass = placed?.done.has(document.id) === true;
@@ -1164,13 +1174,10 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         const capturedTitle = options.captured?.get(document.id)?.title;
         if (capturedTitle === undefined || !isUntitled(capturedTitle)) return false;
         if (!named(folder) && keptPath(folder, occupied, file.path) !== file.path) return false;
-      } else if (folderText) {
+      } else if (ownFolder !== undefined) {
         // A folder's page names the folder as folder names encode titles, or as capture names a folder whose title
         // another page under the same parent took first (`guides~<hash of its id>`).
-        const own = ownFolder as string;
-        const name = own.slice(own.lastIndexOf('/') + 1);
-        const encoded = childFolder(null, document.title);
-        if (name !== encoded && name !== suffixedFolder(encoded, document.id)) return false;
+        if (!titleNamesFolder(ownFolder, document)) return false;
       } else if (!named(folder)) return false;
     }
     // Moved to another project or team in Linear: that move is the capture's to take in. A place the setup no longer
@@ -1346,13 +1353,14 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     /** The digest of a rename or move that kept the recorded text, at its new update time. */
     let refreshed: Pick<IdEntry, 'observedDigest' | 'observedMac'> | undefined;
     if (change.content) patch.content = await transformBody(transforms, change.to, splitFile(textOf(file)).body);
-    // A plain file git renamed or moved gets its title and parent here, with its text; a move to another place goes
-    // under the parent there. A folder's page is the placement pass's to move.
-    const folderPage = textFolders.has(change.to);
-    if (change.place || (!folderPage && (change.title || change.parent))) {
+    // A plain file git renamed or moved gets its parent here. A folder's page is the placement pass's to move
+    // within its place.
+    const ownFolder = textFolders.get(change.to);
+    const folderPage = ownFolder !== undefined;
+    const changesPosition = change.place || (!folderPage && (change.title || change.parent));
+    if (changesPosition) {
       const parentId = parentIdOf(file.nesting.parent, documentIds);
       if (parentId === undefined) return skip(change.to, 'parent-waiting');
-      patch.title = file.nesting.title.normalize('NFC');
       // A rename in its folder sends the parent too, so the document is where its file is.
       if (change.place) Object.assign(patch, parentId === null ? { ...placePatch(file.place), parentDocumentId: null } : { parentDocumentId: parentId });
       else patch.parentDocumentId = parentId;
@@ -1361,6 +1369,13 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const rereadAt = performance.now();
     if (document === null || document.trashed || document.archivedAt !== null) return skip(change.to, 'missing-in-linear');
     if (movedSinceCapture(document)) return skip(change.to, 'edited-in-linear');
+    if (changesPosition) {
+      const { folder, tail } = fileTitleLocation(file);
+      const namesDestination = ownFolder === undefined
+        ? titleNamesFile(folder, document.title, document.id, file.path, tail)
+        : titleNamesFolder(ownFolder, document);
+      if (change.title || !namesDestination) patch.title = file.nesting.title.normalize('NFC');
+    }
     // A renamed or moved file whose document the pass has not placed: the record keeps the old path until it is, so
     // the next capture does not read the old title back as a rename.
     if (folderPage && !change.place && (change.title || change.parent) && !placedAsFile(document, file)) return skip(change.to, 'parent-waiting');

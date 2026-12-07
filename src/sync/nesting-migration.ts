@@ -17,7 +17,7 @@
 
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
 import { MAX_LEVELS, type Nesting, type ZoneNesting, childFolder, generatedHeading, levelUnder } from '../mapping/nesting.ts';
-import { documentPath, isUntitled, keptPath } from './paths.ts';
+import { documentPath, titleNamesFile } from './paths.ts';
 
 /** The most updates and creates one run's pass makes; the rest waits for the next run. */
 export const MIGRATION_STEPS_PER_RUN = 500;
@@ -186,13 +186,10 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     }
     // A file's title names it as file names encode titles; a folder's names it as one folder name, `/` included.
     const names = !isFolder
-      ? (title: string) => documentPath(nesting.parent ?? '', title, id, new Set(), file, undefined, atTail(nesting)) === file
+      ? (title: string) => titleNamesFile(nesting.parent ?? '', title, id, file, atTail(nesting))
       : (title: string) => childFolder(nesting.parent, title) === file || (!title.includes('/') && (nesting.parent === null ? title : `${nesting.parent}/${title}`) === file);
     let title = document.title;
-    // A file whose title was cleared in Linear keeps its file where it still can (as capture does), so its empty
-    // title stays too, wherever the document moves.
-    const keptUntitled = !isFolder && isUntitled(title) && keptPath(nesting.parent ?? '', new Set(), file) === file;
-    if (!keptUntitled && !names(title)) title = nesting.title;
+    if (!names(title)) title = nesting.title;
     // A parent that exists takes its pages by id even while its own correction waits; only a parent still to be
     // created (cut by the limit, or below one that is) holds them back.
     const parentId = parent === null ? null : parent === 'waiting' ? undefined : parent.id;

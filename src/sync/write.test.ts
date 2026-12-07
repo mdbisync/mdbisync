@@ -1642,6 +1642,36 @@ describe('sync: the tracked branch to Linear', () => {
       };
     };
 
+    for (const title of ['Notes', '']) {
+      it(`a plain git move keeps ${title === '' ? 'an empty Linear title' : 'the Linear title behind a collision suffix'}`, async () => {
+        const originalPath = 'eng/notes/Notes.md';
+        await commit({ [originalPath]: file('Notes') });
+        assert.equal((await sync()).result.exitCode, 0);
+        const original = await documentOf(originalPath);
+        assert.ok(original.projectId !== undefined);
+        const now = new Date().toISOString();
+        const document = { id: 'moved-page', title, projectId: original.projectId, createdAt: now, updatedAt: now, content: file('Review notes') };
+        world.linear.documents.push(document);
+        await settle();
+        const from = Object.entries(await ids()).find(([, entry]) => entry.id === document.id)?.[0];
+        assert.ok(from !== undefined);
+        assert.match(from, title === '' ? /^eng\/notes\/Untitled\.md$/ : /^eng\/notes\/Notes~[0-9a-f]{12}\.md$/);
+        const to = `${title === '' ? 'combined' : 'eng/notes/archive'}/${posix.basename(from)}`;
+        const before = await show(`refs/heads/main:${from}`);
+
+        await commit({}, [[from, to]]);
+        const moved = await sync();
+        assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+        assert.equal(document.title, title);
+        assert.equal((await ids())[to]?.id, document.id);
+        const relocated = await documentOf(to);
+        if (title === '') assert.equal(relocated.projectId, (await documentOf('combined/guide.md')).projectId);
+        else assert.equal(relocated.parentDocumentId, (await pageOf('eng/notes/archive')).id);
+        await settle();
+        assert.equal(await show(`refs/heads/main:${to}`), before);
+      });
+    }
+
     it('a folder page moved out of the synchronized projects is never moved back in: its files wait', async () => {
       await commit({ 'eng/notes/topics/one.md': file('one') });
       assert.equal((await sync()).result.exitCode, 0);

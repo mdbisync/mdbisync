@@ -305,7 +305,9 @@ by one rule, the same in the initial sync and in the sync:
 The other way, a file or folder name that is exactly the encoding of a title
 gets that title in Linear (`Q3%3A plans%3F.md` is titled `Q3: plans?`); any
 other name is the title as it is. The `ids` state ref ties the file to its
-document, so the sync does not rename the document after its file name.
+document. Moving the file to another folder, project, or team keeps the
+Linear title when it still names the file, including names with collision
+suffixes and files for untitled documents.
 
 Linear keeps a new document's title empty until one is typed. A document
 whose title is empty or only white space gets the file `Untitled.md` in its
