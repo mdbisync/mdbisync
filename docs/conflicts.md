@@ -343,6 +343,10 @@ project or team that no synchronized folder maps. A move between folders,
 projects or teams is a rename. A change of line endings or of the Unicode
 form of a file name is neither an edit nor a rename.
 
+If git moves a folder while its text page is trashed in Linear, the sync
+restores that page with its archived pages. A following run moves the
+restored tree to match git.
+
 | Git | Linear | Result | Run summary |
 | --- | --- | --- | --- |
 | deleted | edited or renamed | The document stays as Linear has it. Its file comes back on the tracked branch through the sync pull request. | `edit-wins-delete` |
