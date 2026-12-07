@@ -316,7 +316,7 @@ this time:
 
 | Code | Meaning |
 | --- | --- |
-| `edited-in-linear` | Changed in Linear since it was read; the next run takes that change in and writes again. |
+| `edited-in-linear` | Changed in Linear since it was read; the next run takes that change in and writes again. For a folder (`<folder>` or `<folder>/`), its page was renamed, put under another page, or moved to another project or team since the run read it: the run does not move, rename or trash it, and the folder's files wait until the next capture takes that change in. |
 | `capture-blocked` | Capture reported a finding; its document stays live in Linear. |
 | `missing-in-linear` | Not found in Linear, or in its trash; the next run takes that in. |
 | `conflict` | Changed on both sides in a way git cannot merge; it is written when the conflict is resolved. |

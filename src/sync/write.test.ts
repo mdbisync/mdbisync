@@ -1116,7 +1116,103 @@ describe('sync: the tracked branch to Linear', () => {
       assert.equal(page.projectId, other);
       assert.equal(page.parentDocumentId ?? null, null);
       assert.equal(held.report.complete, false);
-      assert.deepEqual(held.report.sync?.skipped, [{ path: 'eng/notes/archive/topics/one.md', reason: 'parent-waiting' }]);
+      assert.deepEqual(held.report.sync?.skipped, [{ path: 'eng/notes/archive/topics', reason: 'edited-in-linear' }, { path: 'eng/notes/archive/topics/one.md', reason: 'parent-waiting' }]);
+    });
+
+    it('a folder page renamed in Linear after capture keeps its title when git moves its folder to another project', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      const projectId = page.projectId;
+      await commit({}, [['eng/notes/topics', 'combined/topics']]);
+      afterCapture(() => {
+        page.title = 'Subjects';
+        page.content = '# Subjects\n';
+        touch(page);
+      });
+      const held = await sync();
+      assert.equal(page.title, 'Subjects');
+      assert.equal(page.projectId, projectId);
+      assert.equal(held.report.complete, false);
+      assert.deepEqual(held.report.sync?.skipped, [{ path: 'combined/topics', reason: 'edited-in-linear' }, { path: 'combined/topics/one.md', reason: 'parent-waiting' }]);
+    });
+
+    it('a folder page moved out of the synchronized projects after the run listed it is not pulled back when git moves its folder', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      await commit({}, [['eng/notes/topics', 'combined/topics']]);
+      afterCapture(() => {
+        world.linear.beforeQuery = (operation, variables) => {
+          if (operation !== 'GetDocument' || variables.id !== page.id) return;
+          delete world.linear.beforeQuery;
+          page.projectId = 'project-archive';
+          touch(page);
+        };
+      });
+      const held = await sync();
+      delete world.linear.beforeQuery;
+      assert.equal(page.projectId, 'project-archive');
+      assert.equal(page.title, 'topics');
+      assert.equal(held.report.complete, false);
+      assert.deepEqual(held.report.sync?.skipped, [{ path: 'combined/topics', reason: 'edited-in-linear' }, { path: 'combined/topics/one.md', reason: 'parent-waiting' }]);
+    });
+
+    it('the page of a removed folder moved in Linear after capture is not trashed', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      const other = (await documentOf('combined/README.md')).projectId as string;
+      await commit({ 'eng/notes/topics/one.md': null });
+      afterCapture(() => {
+        page.projectId = other;
+        touch(page);
+      });
+      const kept = await sync();
+      assert.equal(page.trashed ?? false, false);
+      assert.equal(page.projectId, other);
+      assert.ok(kept.report.sync?.skipped.some((entry) => entry.path === 'eng/notes/topics/' && entry.reason === 'edited-in-linear'), JSON.stringify(kept.report.sync?.skipped));
+    });
+
+    it('the page of a removed folder moved out of the synchronized projects after the cleanup listing is not trashed', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      await commit({ 'eng/notes/topics/one.md': null });
+      afterCapture(() => {
+        world.linear.beforeQuery = (operation, variables) => {
+          if (operation !== 'GetDocument' || variables.id !== page.id) return;
+          delete world.linear.beforeQuery;
+          page.projectId = 'project-archive';
+          touch(page);
+        };
+      });
+      const kept = await sync();
+      delete world.linear.beforeQuery;
+      assert.equal(page.trashed ?? false, false);
+      assert.equal(page.projectId, 'project-archive');
+      assert.ok(kept.report.sync?.skipped.some((entry) => entry.path === 'eng/notes/topics/' && entry.reason === 'edited-in-linear'), JSON.stringify(kept.report.sync?.skipped));
+    });
+
+    it('a README added to a folder whose page moved out of the synchronized projects is not written there', async () => {
+      await commit({ 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/topics');
+      const heading = page.content;
+      await commit({ 'eng/notes/topics/README.md': readme('topics') });
+      afterCapture(() => {
+        world.linear.beforeQuery = (operation, variables) => {
+          if (operation !== 'GetDocument' || variables.id !== page.id) return;
+          delete world.linear.beforeQuery;
+          page.projectId = 'project-archive';
+          touch(page);
+        };
+      });
+      const held = await sync();
+      delete world.linear.beforeQuery;
+      assert.equal(page.projectId, 'project-archive');
+      assert.equal(page.content, heading);
+      assert.ok(held.report.sync?.skipped.some((entry) => entry.path === 'eng/notes/topics/README.md' && entry.reason === 'edited-in-linear'), JSON.stringify(held.report.sync?.skipped));
     });
 
     it('a removed folder with a README and a folder without one under it goes to the trash in one run', async () => {
@@ -1150,7 +1246,7 @@ describe('sync: the tracked branch to Linear', () => {
       delete world.linear.beforeQuery;
       assert.equal(page.title, 'chosen in Linear');
       assert.equal(held.report.complete, false);
-      assert.deepEqual(held.report.sync?.skipped, [{ path: 'eng/notes/subjects/one.md', reason: 'parent-waiting' }]);
+      assert.deepEqual(held.report.sync?.skipped, [{ path: 'eng/notes/subjects', reason: 'edited-in-linear' }, { path: 'eng/notes/subjects/one.md', reason: 'parent-waiting' }]);
       assert.equal((await folderPages())['eng/notes/topics']?.id, page.id);
       // Git takes Linear's rename in; the page's text no longer reads as generated, so it becomes the folder's README
       // (capture writes it with a final newline Linear's text has not).

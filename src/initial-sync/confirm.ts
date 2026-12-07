@@ -238,7 +238,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const folders: FolderIds = await readFolders(git, expected.ids);
   // A page already in Linear for a folder without a text keeps that folder; a recorded one stays as recorded.
   /** Folder pages this run created: its own, though Linear's listing before the writes does not hold them. */
-  const madePages = new Set<string>();
+  const madePages = new Map<string, LinearDocument>();
   for (const page of plan.pages ?? []) if (!folders.has(page.folder) && ![...folders.values()].some((entry) => entry.id === page.documentId)) folders.set(page.folder, { id: page.documentId });
   // Which links came from Linear, rebuilt by document identity before anything is uploaded, and kept in the ids recorded.
   const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, plan, 'git-to-linear');
@@ -753,9 +753,10 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         where: (place) => placeId(targets, place),
         textBody: async (path) => transformBody(transforms, path, splitFile(texts.get(path) as string).body),
         describe: describeLinearError,
-        listed: (id) => madePages.has(id) || [...listing.values()].some((documents) => documents.some((document) => document.id === id)),
+        listed: (id) => madePages.get(id) ?? [...listing.values()].flat().find((document) => document.id === id),
       });
       result.failed.push(...run.failed);
+      for (const path of run.held) result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
       // A move changes the document's update time, not its text: what the record keeps of it follows.
       for (const [path, document] of [...rememberedDocuments]) {
         const moved = run.moved.get(document.id);
@@ -805,7 +806,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     // Recorded once created: a run stopped before its record finds the page by its title path.
     const page = await linear.createDocument(placeId(targets, own.place), { id: newId(), title: own.title.normalize('NFC'), content: generatedHeading(own.title), ...(above === null ? {} : { parentDocumentId: above }) });
     createdPages.add(page.id);
-    madePages.add(page.id);
+    madePages.set(page.id, page);
     folders.set(folder, { id: page.id });
     return page.id;
   }

@@ -146,6 +146,8 @@ export interface PlacementRun {
   moved: Map<string, LinearDocument>;
   /** Pages the pass moved to another place, their pages with them. */
   relocated: Set<string>;
+  /** Steps held because their page changed in Linear since the run read it, by folder or path: they wait. */
+  held: string[];
   counts: MigrationCounts;
 }
 
@@ -159,8 +161,13 @@ export interface PlacementDeps {
    */
   textBody: (path: string) => Promise<string | undefined>;
   describe: (error: LinearError) => string;
-  /** Whether the run listed a document in one of the synchronized places: only such a page is taken as a folder's. */
-  listed: (id: string) => boolean;
+  /**
+   * The document as the run listed it in one of the synchronized places, or as it made it itself: only such a page is
+   * taken as a folder's, and only while it is still as listed.
+   */
+  listed: (id: string) => LinearDocument | undefined;
+  /** The document as this run's capture read it, when it did: a page changed since then waits for the next capture. */
+  captured?: (id: string) => LinearDocument | undefined;
 }
 
 const DEPTH_EXCEEDED = /Page depth exceeded/;
@@ -181,9 +188,9 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
       continue;
     }
     try {
-      if (step.kind === 'create') await create(step);
-      else if (!(await move(step))) {
+      if (!(await (step.kind === 'create' ? create(step) : move(step)))) {
         failedIds.add(step.id);
+        run.held.push(path);
         continue;
       }
       run.done.add(step.id);
@@ -196,7 +203,25 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
   run.counts = migrationCounts(placement.plans, run.done);
   return run;
 
-  async function create(step: Extract<PlacementStep, { kind: 'create' }>): Promise<void> {
+  /**
+   * Whether a page reread now differs from how the run read it (its listing, or its capture): renamed, put under
+   * another parent, or moved to another place. A page this pass carried to the step's place with its parent is where
+   * the step puts it.
+   */
+  function changedSince(page: LinearDocument, step: PlacementStep, before: LinearDocument | { title: string; parentId: string | null; projectId: string | null; teamId: string | null }): boolean {
+    const where = deps.where(step.place);
+    const inPlace = where.projectId !== undefined ? page.projectId === where.projectId : page.teamId === where.teamId && page.projectId === null;
+    return page.title !== before.title || page.parentId !== before.parentId || ((page.projectId !== before.projectId || page.teamId !== before.teamId) && !inPlace);
+  }
+
+  /** Whether the page is still as the run read it: listed (or seen by the planner) and captured. */
+  function asRead(page: LinearDocument, step: PlacementStep, listed: { title: string; parentId: string | null; projectId: string | null; teamId: string | null } | undefined): boolean {
+    const captured = deps.captured?.(step.id);
+    return (listed === undefined || !changedSince(page, step, listed)) && (captured === undefined || !changedSince(page, step, captured));
+  }
+
+  /** False when the reserved page changed in Linear since the run read it: it waits, and the next capture reads it. */
+  async function create(step: Extract<PlacementStep, { kind: 'create' }>): Promise<boolean> {
     // A reserved id may name the document an earlier run created and lost the answer for: one that is live under
     // the right parent is this step's; any other use of the id refuses the create, as for every reserved id.
     if (step.reserved) {
@@ -206,7 +231,10 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
           throw new PageRefused('CreateDocument', message('sync.parent-id-taken', { folder: step.folder }));
         }
         // The record is repository data: a document outside the synchronized projects and teams is never moved in.
-        if (!deps.listed(step.id)) throw new PageRefused('CreateDocument', message('sync.parent-id-elsewhere', { folder: step.folder }));
+        const listed = deps.listed(step.id);
+        if (listed === undefined) throw new PageRefused('CreateDocument', message('sync.parent-id-elsewhere', { folder: step.folder }));
+        // Renamed or moved since the run read it, out of the synchronized places too: no write over it.
+        if (!asRead(existing, step, listed)) return false;
         // The folder's page, made by an earlier run or carried here from the folder git moved: it takes the folder's
         // title, parent and place (its pages follow it in Linear), and a heading it still holds follows its title.
         const where = deps.where(step.place);
@@ -220,7 +248,7 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
         if (!there && step.parentId === null) Object.assign(patch, where.projectId !== undefined ? { projectId: where.projectId } : { teamId: where.teamId, projectId: null });
         if (Object.keys(patch).length > 0) run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
         if (!there) run.relocated.add(step.id);
-        return;
+        return true;
       }
     }
     const text = step.textPath === undefined ? undefined : await deps.textBody(step.textPath);
@@ -230,19 +258,16 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
       run.createdTexts.set(step.textPath, document);
       run.sentTexts.set(step.textPath, text);
     }
+    return true;
   }
 
   /** False when the page changed in Linear since the pass was planned: it waits, and the next capture reads it. */
   async function move(step: Extract<PlacementStep, { kind: 'move' }>): Promise<boolean> {
     const patch: { title: string; parentDocumentId: string | null; content?: string } = { title: step.title, parentDocumentId: step.parentId };
     const page = await deps.linear.getDocument(step.id, { withContent: step.heading === true });
-    // Renamed, moved, trashed or archived in Linear since the listing the pass was planned from: no write over it. A
-    // page this pass carried to its place with its parent is where the step puts it.
-    const where = deps.where(step.place);
-    const inPlace = where.projectId !== undefined ? page?.projectId === where.projectId : page?.teamId === where.teamId && page?.projectId === null;
-    const moved = step.seen !== undefined && (page?.title !== step.seen.title || page?.parentId !== step.seen.parentId
-      || ((page?.projectId !== step.seen.projectId || page?.teamId !== step.seen.teamId) && !inPlace));
-    if (page === null || page.trashed || page.archivedAt !== null || moved) return false;
+    // Renamed, moved, trashed or archived in Linear since the run read it (the listing the pass was planned from, or
+    // the capture): no write over it.
+    if (page === null || page.trashed || page.archivedAt !== null || !asRead(page, step, step.seen)) return false;
     // A renamed folder's page keeps reading as generated: its heading follows the title, unless someone wrote in it.
     if (step.heading === true && page.title !== step.title && isGeneratedHeading(page.title, page.content ?? '')) patch.content = generatedHeading(step.title);
     try {
@@ -260,5 +285,5 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
 
 /** A pass that made no step yet: the writer holds it, so a run stopped inside the pass knows which steps it made. */
 export function emptyPlacementRun(): PlacementRun {
-  return { done: new Set(), failed: [], createdTexts: new Map(), sentTexts: new Map(), moved: new Map(), relocated: new Set(), counts: migrationCounts([], new Set()) };
+  return { done: new Set(), failed: [], createdTexts: new Map(), sentTexts: new Map(), moved: new Map(), relocated: new Set(), held: [], counts: migrationCounts([], new Set()) };
 }

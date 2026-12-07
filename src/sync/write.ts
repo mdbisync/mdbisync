@@ -649,9 +649,11 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           }
         },
         describe: describeLinearError,
-        listed: (id) => inPlaces.has(id),
+        listed: (id) => inPlaces.get(id),
+        captured: (id) => options.captured?.get(id),
       }, placed);
       result.failed.push(...placed.failed);
+      for (const path of placed.held) skip(path, 'edited-in-linear');
       for (const id of placed.relocated) movedPlaces.add(id);
       if (placed.done.size > 0) result.changed = true;
     }
@@ -1561,6 +1563,12 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         const read = await linear.getDocument(id, { withContent: true });
         if (read !== null && !read.trashed && read.archivedAt === null) {
           if (!isGeneratedHeading(read.title, read.content ?? '')) continue;
+          // Renamed or moved since capture or since the listing (out of the synchronized places too): the page and
+          // its entry stay for the next capture.
+          if (movedSinceCapture(read) || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
+            skip(`${folder}/`, 'edited-in-linear');
+            continue;
+          }
           await linear.trashDocument(id);
           trashedIds.add(id);
           result.trashed.push(`${folder}/`);
@@ -1621,6 +1629,13 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const page = await linear.getDocument(id, { withContent: true });
       const rereadAt = performance.now();
       if (page === null || page.trashed || page.archivedAt !== null) return skip(change.path, 'missing-in-linear');
+      // Moved since capture or since the run listed it (as this run left it), out of the synchronized places too:
+      // the text waits for the next capture.
+      const listed = placed?.moved.get(id) ?? inPlaces.get(id);
+      const carried = page.parentId !== null && carriedBy(page.parentId);
+      if (movedSinceCapture(page) || (listed !== undefined && (page.parentId !== listed.parentId || (!carried && (page.projectId !== listed.projectId || page.teamId !== listed.teamId))))) {
+        return skip(change.path, 'edited-in-linear');
+      }
       if (!storedAs(page.content ?? '', body)) {
         if (!isGeneratedHeading(page.title, page.content ?? '')) return skip(change.path, 'edited-in-linear');
         await checkpoint('after-reread-before-write');
