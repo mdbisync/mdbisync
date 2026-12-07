@@ -920,6 +920,29 @@ describe('sync: the tracked branch to Linear', () => {
     assert.deepEqual([kept.trashed ?? false, kept.title], [false, refused]);
   });
 
+  it('a five-level tree without READMEs git moves to another project under a new folder flattens its deepest page first, then moves', async () => {
+    const path = 'eng/notes/a/b/c/d/page.md';
+    await commit({ [path]: `# Page\n\nFour folders down. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const a = await pageOf('eng/notes/a');
+    const c = await pageOf('eng/notes/a/b/c');
+    const page = await documentOf(path);
+
+    await commit({}, [['eng/notes/a', 'combined/x/a']]);
+    const moved = await sync();
+    assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+    assert.deepEqual([moved.report.sync?.failed ?? [], moved.report.sync?.skipped ?? []], [[], []]);
+    const handbook = (await documentOf('combined/guide.md')).projectId;
+    const x = await pageOf('combined/x');
+    const after = await documentOf('combined/x/a/b/c/d/page.md');
+    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd/page', c.id, handbook]);
+    const folder = await pageOf('combined/x/a');
+    assert.deepEqual([folder.id, folder.parentDocumentId, folder.projectId], [a.id, x.id, handbook]);
+    await assertTree();
+    await assertConverged();
+    await assertIdempotent();
+  });
+
   it('a README added to a folder becomes the text of its page; removed while files remain, the page stays with its heading', async () => {
     await commit({ 'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n` });
     assert.equal((await sync()).result.exitCode, 0);

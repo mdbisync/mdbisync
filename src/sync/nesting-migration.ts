@@ -19,7 +19,8 @@
 // The plan is pure; the writer runs it.
 
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
-import { MAX_LEVELS, type Nesting, type ZoneNesting, childFolder, generatedHeading } from '../mapping/nesting.ts';
+import { type Nesting, type ZoneNesting, childFolder, generatedHeading } from '../mapping/nesting.ts';
+import { type Correction, correctFirst, depthListing, overDepth } from './depth.ts';
 import { documentPath, isUntitled, keptPath, titlePath } from './paths.ts';
 
 /** The most updates and creates one run's pass makes; the rest waits for the next run. */
@@ -121,47 +122,34 @@ interface Resolved {
 }
 
 /**
- * Linear checks a move against the page's whole subtree as it is now. A page git moves deeper, whose pages are still
- * as deep as before (`a/b/c/d/page.md` moved to `x/a/b/c/d/page.md`: `page` goes under `c` as `d/page`), fits only
- * once those pages are corrected. So the files git moved below it are moved first, by the pass (their own writes then
- * find them in place), and its move goes last: the steps that waited for it wait for what it waited for.
+ * A page git moves deeper whose pages are still as deep as before (`overDepth`) goes last, after the steps that
+ * correct them (`correctFirst`): the files git moved below it are moved first, by the pass (their own writes then find
+ * them in place); the steps that waited for it wait for what it waited for.
  */
 function postponeOverDepthMoves(plan: ZoneMigrationPlan, input: ZoneMigrationInput, parents: ReadonlyMap<string, Resolved>): void {
   const folderOf = new Map([...parents].map(([folder, { id }]) => [id, folder]));
-  const children = new Map<string, string[]>();
-  for (const document of input.listed.values()) {
-    if (document.removed || document.parentId === null) continue;
-    children.set(document.parentId, [...(children.get(document.parentId) ?? []), document.id]);
-  }
-  const below = (id: string): Set<string> => {
-    const found = new Set<string>([id]);
-    for (const at of found) for (const child of children.get(at) ?? []) found.add(child);
-    return found;
-  };
-  const height = (id: string, seen = new Set<string>()): number => {
-    if (seen.has(id)) return 0;
-    seen.add(id);
-    return 1 + Math.max(0, ...(children.get(id) ?? []).map((child) => height(child, seen)));
-  };
+  const listing = depthListing([...input.listed.values()].map((document) => ({ id: document.id, parentId: document.parentId, live: !document.removed })));
+  const done = new Set<string>();
   for (const step of [...plan.steps]) {
     if (step.kind !== 'move') continue;
     const parentFolder = step.parentId === null ? null : folderOf.get(step.parentId);
     if (parentFolder === undefined) continue;
     const level = parentFolder === null ? 1 : parentFolder.split('/').length + 1;
-    if (level + height(step.id) - 1 <= MAX_LEVELS) continue;
+    if (!overDepth(listing, step.id, level)) continue;
     const waitFor = (above: string | undefined) => (above === undefined ? [] : above === step.id ? step.after : [above]);
-    const flatten: MigrationStep[] = [];
-    const subtree = below(step.id);
+    const moves = new Map<string, MigrationStep>();
+    const candidates: Correction[] = [];
     for (const [path, nesting] of input.nesting.documents) {
       const id = input.movedFiles?.get(path);
       const document = id === undefined ? undefined : input.listed.get(id);
-      if (id === undefined || id === step.id || !subtree.has(id) || document === undefined || document.removed || !document.asRecorded || nesting.parent === null) continue;
+      if (id === undefined || document === undefined || document.removed || !document.asRecorded || nesting.parent === null) continue;
       const parent = parents.get(nesting.parent);
       if (parent === undefined) continue;
       const title = documentPath(nesting.parent, document.title, id, new Set(), path) === path ? document.title : nesting.title;
-      if (document.parentId === parent.id && document.title === title) continue;
-      flatten.push({ kind: 'move', id, path, parentId: parent.id, title, folderText: false, after: waitFor(parent.waitFor) });
+      candidates.push({ id, parentId: parent.id, title, current: { parentId: document.parentId, title: document.title } });
+      moves.set(id, { kind: 'move', id, path, parentId: parent.id, title, folderText: false, after: waitFor(parent.waitFor) });
     }
+    const flatten = correctFirst(listing, step.id, level, candidates, done).map(({ id }) => moves.get(id) as MigrationStep);
     plan.steps = [...plan.steps.filter((other) => other !== step), ...flatten, step];
     for (const other of plan.steps) if (other !== step && other.after.includes(step.id)) other.after = [...other.after.filter((id) => id !== step.id), ...step.after];
   }

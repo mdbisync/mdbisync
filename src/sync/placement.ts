@@ -10,6 +10,7 @@ import { LinearError, LinearGraphQLError, LinearStoppedError } from '../linear/e
 import { type Place, type Zone, type ZoneNesting, childFolder, generatedHeading, isGeneratedHeading, placeOf, zoneFolder } from '../mapping/index.ts';
 import { message } from '../messages.ts';
 import { type FolderIds } from '../state/index.ts';
+import { type Correction, correctFirst, depthListing, overDepth } from './depth.ts';
 import { MIGRATION_STEPS_PER_RUN, type MigrationCounts, type MigrationStep, type ZoneMigrationPlan, migrationCounts, planZoneMigration } from './nesting-migration.ts';
 
 export interface PlacementInput {
@@ -130,6 +131,7 @@ export function planPlacement(input: PlacementInput): Placement {
     for (const [path, id] of plan.reserveTexts) placement.reserveTexts.set(inZone(path), id);
     placement.deferred.push(...plan.deferred.map(inZone));
   }
+  flattenBeforeRelocations(placement, input);
   return placement;
 }
 
@@ -141,6 +143,54 @@ export function suffixedFolder(folder: string, id: string): string {
 function inZoneOf(zone: string, path: string): string {
   return zone === '' ? path : `${zone}/${path}`;
 }
+
+/**
+ * A reserved step takes a folder's page from another place, with the pages Linear holds below it there. When they
+ * would end below the fifth level (`overDepth`), the files git moved below it whose new parent is below it too go
+ * there first (`correctFirst`), in the place they are in: the step then carries them, and their own writes find them
+ * in place. Moves within a place do the same in `postponeOverDepthMoves`.
+ */
+function flattenBeforeRelocations(placement: Placement, input: PlacementInput): void {
+  const zones = [...input.zones.values()];
+  const zoneFolderOf = (path: string): string | undefined => zones.map(zoneFolder)
+    .filter((folder) => folder === '' || path.startsWith(`${folder}/`)).sort((a, b) => b.length - a.length)[0];
+  const relative = (zone: string, path: string) => (zone === '' ? path : path.slice(zone.length + 1));
+  const pageOf = (folder: string): string | undefined => input.folders.get(folder)?.id ?? placement.reserve.get(folder)
+    ?? [`${folder}/README.md`, `${folder}.md`].map((text) => input.ids.get(text)).find((id) => id !== undefined);
+  const done = new Set<string>();
+  for (const step of [...placement.steps]) {
+    if (step.kind !== 'create' || !step.reserved) continue;
+    const target = placeKey(step.place);
+    const source = zones.map(placeOf).find((place) => placeKey(place) !== target && input.listed(place).some((document) => document.id === step.id && !document.trashed && document.archivedAt === null));
+    const zone = zoneFolderOf(step.folder);
+    if (source === undefined || zone === undefined) continue;
+    const live = input.listed(source).filter((document) => !document.trashed && document.archivedAt === null);
+    const listing = depthListing(live.map((document) => ({ id: document.id, parentId: document.parentId, live: true })));
+    const level = relative(zone, step.folder).split('/').length;
+    if (!overDepth(listing, step.id, level)) continue;
+    const moves = new Map<string, PlacementStep>();
+    const candidates: Correction[] = [];
+    for (const [path, id] of input.movedFiles ?? []) {
+      const document = live.find((listed) => listed.id === id);
+      const fileZone = zoneFolderOf(path);
+      const nesting = fileZone === undefined ? undefined : input.nesting.get(fileZone)?.documents.get(relative(fileZone, path));
+      const captured = input.captured?.get(id);
+      if (document === undefined || fileZone === undefined || nesting === undefined || nesting.parent === null) continue;
+      if (input.unaccepted?.has(id) === true || (captured !== undefined && !sameAsCaptured(document, captured))) continue;
+      const parentId = pageOf(inZoneOf(fileZone, nesting.parent));
+      if (parentId === undefined) continue;
+      candidates.push({ id, parentId, title: nesting.title, current: { parentId: document.parentId, title: document.title } });
+      moves.set(id, {
+        kind: 'move', id, path, parentId, title: nesting.title, folderText: false, after: [], place: source,
+        seen: { title: document.title, parentId: document.parentId, projectId: document.projectId, teamId: document.teamId },
+      });
+    }
+    const flatten = correctFirst(listing, step.id, level, candidates, done).map(({ id }) => moves.get(id) as PlacementStep);
+    placement.steps.splice(placement.steps.indexOf(step), 0, ...flatten);
+  }
+}
+
+const placeKey = (place: Place): string => (place.kind === 'project' ? `project:${place.team}/${place.project}` : `team:${place.team}`);
 
 /** Whether Linear holds a document as the capture read it: nothing about it changed since. */
 function sameAsCaptured(document: LinearDocument, captured: LinearDocument | undefined): boolean {

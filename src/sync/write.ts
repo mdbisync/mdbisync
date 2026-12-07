@@ -29,7 +29,7 @@ import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
 import { type DocumentPatch, type LinearClient, type LinearDocument, DocumentTooLongError, LinearCreateEditedError, LinearError, LinearStoppedError, describeLinearError, lengthRefusal } from '../linear/index.ts';
 import { type Place, childFolder, generatedHeading, isGeneratedHeading } from '../mapping/index.ts';
-import { MAX_LEVELS } from '../mapping/nesting.ts';
+import { type Correction, correctFirst, depthListing, overDepth } from './depth.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { projectKey } from '../setup/index.ts';
 import { type FailedWrite, type InitialSyncPlan, type LeftOutAtWrite, type WriteStop, keptAnnotationsTrailers, placeId, readKeptAnnotations } from '../initial-sync/index.ts';
@@ -384,6 +384,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   let placed: PlacementRun | undefined;
   /** This run's own moves, by id: the parent each write gave a document. */
   const parentsGiven = new Map<string, string | null>();
+  /** Documents corrected before a folder page above them went to another place (`correctFirst`): each once. */
+  const flattenedFirst = new Set<string>();
   /** Documents this run trashed, or found gone when it went to trash them. */
   const trashedIds = new Set<string>();
   /** Documents this run created or restored. */
@@ -1634,37 +1636,28 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const zone = [...merge.resultNesting.keys()].filter((folder) => folder === '' || change.to.startsWith(`${folder}/`)).sort((a, b) => b.length - a.length)[0];
     if (zone === undefined || parentFolder === null) return;
     const level = (zone === '' ? parentFolder : parentFolder.slice(zone.length + 1)).split('/').length + 1;
-    const children = new Map<string, string[]>();
-    for (const document of inPlaces.values()) {
-      if (document.trashed || document.archivedAt !== null || document.parentId === null) continue;
-      children.set(document.parentId, [...(children.get(document.parentId) ?? []), document.id]);
-    }
-    const height = (id: string, seen = new Set<string>()): number => {
-      if (seen.has(id)) return 0;
-      seen.add(id);
-      return 1 + Math.max(0, ...(children.get(id) ?? []).map((child) => height(child, seen)));
-    };
-    if (level + height(change.id) - 1 <= MAX_LEVELS) return;
-    const below = new Set([change.id]);
-    for (const at of below) for (const child of children.get(at) ?? []) below.add(child);
+    const listing = depthListing([...inPlaces.values()].map((document) => ({ id: document.id, parentId: document.parentId, live: !document.trashed && document.archivedAt === null })));
+    if (!overDepth(listing, change.id, level)) return;
+    const candidates: Correction[] = [];
     for (const other of [...merge.changes, ...merge.unchanged]) {
-      if (other.kind !== 'keep' || other.id === change.id || !below.has(other.id) || textFolders.has(other.to)) continue;
+      if (other.kind !== 'keep' || textFolders.has(other.to)) continue;
       const moved = merge.result.get(other.to) as SideFile;
       const parentId = parentIdOf(moved.nesting.parent, documentIds);
       const listed = inPlaces.get(other.id);
-      if (typeof parentId !== 'string' || !below.has(parentId) || listed === undefined || movedSinceCapture(listed)) continue;
-      const title = moved.nesting.title.normalize('NFC');
-      if (listed.parentId === parentId && listed.title.normalize('NFC') === title) continue;
-      await linear.updateDocument(other.id, { title, parentDocumentId: parentId });
-      parentsGiven.set(other.id, parentId);
+      if (typeof parentId !== 'string' || listed === undefined || movedSinceCapture(listed) || options.unacceptedIds?.has(other.id) === true) continue;
+      candidates.push({ id: other.id, parentId, title: moved.nesting.title.normalize('NFC'), current: { parentId: listed.parentId, title: listed.title.normalize('NFC') } });
+    }
+    for (const { id, parentId, title } of correctFirst(listing, change.id, level, candidates, flattenedFirst)) {
+      await linear.updateDocument(id, { title, parentDocumentId: parentId });
+      parentsGiven.set(id, parentId);
     }
   }
 
-  /** Plain files git moved or renamed in their place: their own writes move them (see `placedIds`). */
+  /** Plain files git moved or renamed, in their place or to another: their own writes move them (see `placedIds`). */
   function movedPlainFiles(): Map<string, string> {
     const moved = new Map<string, string>();
     for (const change of [...merge.changes, ...merge.unchanged]) {
-      if (change.kind === 'keep' && !change.place && (change.title || change.parent) && !textFolders.has(change.to)) moved.set(change.to, change.id);
+      if (change.kind === 'keep' && (change.place || change.title || change.parent) && !textFolders.has(change.to)) moved.set(change.to, change.id);
     }
     return moved;
   }
