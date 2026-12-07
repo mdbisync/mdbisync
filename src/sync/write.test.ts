@@ -1572,6 +1572,25 @@ describe('sync: the tracked branch to Linear', () => {
       assert.ok(refused.report.sync?.skipped.some((entry) => entry.path === 'eng/notes/subjects/one.md' && entry.reason === 'parent-waiting'));
     });
 
+    // `reserved-ids.json` is not signed: someone who can push the state refs may name any document's id for a new file.
+    // The pass refuses a reserved folder page outside the synchronized places; the folder's text file, a sibling
+    // `guide.md` that is not under the folder, must not fill that document either.
+    it('a reserved id outside the synchronized places is never filled with a folder\'s sibling text', async () => {
+      const foreign = { id: 'doc-foreign', title: 'Foreign', projectId: 'project-archive', createdAt: '2026-01-03T00:00:00.000Z', content: '# Foreign\n' };
+      world.linear.documents.push(foreign);
+      const entries = JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>;
+      const parent = await rev('refs/mdbisync/ids');
+      const forged = await commitTree(fixture.remote, { parents: [parent], base: parent, identity: IDENTITY,
+        changes: new Map([['reserved-ids.json', JSON.stringify({ ...entries, 'eng/notes/guide.md': foreign.id }, null, 2) + '\n']]), message: 'Reserve an id' });
+      await fixture.remote.run(['update-ref', 'refs/mdbisync/ids', forged]);
+      await commit({ 'eng/notes/guide.md': file('guide'), 'eng/notes/guide/one.md': file('one') });
+      const refused = await sync();
+      assert.equal(foreign.content, '# Foreign\n');
+      assert.equal(refused.report.complete, false);
+      assert.ok(refused.report.sync?.failed.some((entry) => entry.path === 'eng/notes/guide' && /outside the synchronized projects and teams/.test(entry.error)), JSON.stringify(refused.report.sync?.failed));
+      assert.ok(refused.report.sync?.skipped.some((entry) => entry.path === 'eng/notes/guide.md' && entry.reason === 'parent-waiting'), JSON.stringify(refused.report.sync?.skipped));
+    });
+
     it('a folder page moved to another project after the run listed it stays there: the pass holds its move', async () => {
       await commit({ 'eng/notes/topics/one.md': file('one'), 'eng/notes/archive/old.md': file('old') });
       assert.equal((await sync()).result.exitCode, 0);

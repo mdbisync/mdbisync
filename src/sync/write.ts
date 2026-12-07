@@ -1314,7 +1314,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   async function apply(change: DocumentChange): Promise<boolean> {
     if (change.kind === 'trash') return trash(change);
     const to = changePath(change);
-    if ((change.kind === 'create' || change.from !== change.to) && [...unplacedFolders].some((folder) => to.startsWith(`${folder}/`))) return skip(to, 'parent-waiting');
+    // A folder's text waits with its folder, a sibling `dir.md` too.
+    if ((change.kind === 'create' || change.from !== change.to) && [...unplacedFolders].some((folder) => to.startsWith(`${folder}/`) || textFolders.get(to) === folder)) return skip(to, 'parent-waiting');
     if (change.kind === 'keep') return keep(change);
     return create(change);
   }
@@ -2069,6 +2070,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     let document = placed?.createdTexts.get(change.path);
     if (document !== undefined) result.created.push(change.path);
     else {
+      // Only a page in the synchronized places, or one this run made or placed, is filled: a reserved id is repository
+      // data and may name any document.
+      if (!inPlaces.has(id) && placed?.moved.has(id) !== true && placed?.done.has(id) !== true && !madeIds.has(id)) return skip(change.path, 'parent-waiting');
       const page = await linear.getDocument(id, { withContent: true });
       const rereadAt = performance.now();
       if (page === null || page.trashed || page.archivedAt !== null) return skip(change.path, 'missing-in-linear');
