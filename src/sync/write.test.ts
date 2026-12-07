@@ -2553,12 +2553,12 @@ describe('sync: the tracked branch to Linear', () => {
     });
 
     /** Leaves `eng/notes/p/topics`'s page parked at the top level: Linear refuses every move of it under a parent. */
-    const parkTopics = async (others: Record<string, string>) => {
-      await commit({ 'eng/notes/p/topics/one.md': file('one'), 'eng/notes/x/two.md': file('two'), ...others });
+    const parkTopics = async (others: Record<string, string>, name = 'topics') => {
+      await commit({ [`eng/notes/p/${name}/one.md`]: file('one'), 'eng/notes/x/two.md': file('two'), ...others });
       assert.equal((await sync()).result.exitCode, 0);
-      const topics = await pageOf('eng/notes/p/topics');
+      const topics = await pageOf(`eng/notes/p/${name}`);
       const p = await pageOf('eng/notes/p');
-      await commit({}, [['eng/notes/p/topics', 'eng/notes/x/topics']]);
+      await commit({}, [[`eng/notes/p/${name}`, `eng/notes/x/${name}`]]);
       const request = fakeFetch(world);
       fetchOverride = async (input, init) => {
         const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string; input?: { parentDocumentId?: string | null } } } : undefined;
@@ -2639,6 +2639,19 @@ describe('sync: the tracked branch to Linear', () => {
       assert.equal((await ids())[`eng/notes/x/${name}/README.md`]?.id, page.id, JSON.stringify(moved.report.sync?.skipped));
       const next = await sync();
       assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+    });
+
+    it('a parked page whose folder name is its title as it stands goes to the top level and is not parked any more', async () => {
+      const { topics } = await parkTopics({}, 'topics%');
+      assert.equal(topics.title, 'topics%');
+      await commit({}, [['eng/notes/x/topics%', 'eng/notes/topics%']]);
+      const top = await sync();
+      assert.equal(top.result.exitCode, 0, top.result.stderr);
+      assert.deepEqual([topics.title, topics.parentDocumentId ?? null], ['topics%', null]);
+      assert.equal(await show('refs/mdbisync/ids:parked.json').catch(() => null), null);
+      const next = await sync();
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      await settled();
     });
 
     it('a parked page\'s old parent is trashed in the run that trashes the parked page', async () => {

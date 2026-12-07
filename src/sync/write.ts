@@ -1861,7 +1861,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     };
     for (const [path, file] of merge.result) {
       const id = documentIds.get(path);
-      if (id !== undefined && file.nesting.parent === null) there(id, file.place, (page) => titleNamesDestination(page, file));
+      if (id !== undefined && file.nesting.parent === null) there(id, file.place, (page) => titledAsFile(page, file));
     }
     for (const [zone, nesting] of merge.resultNesting) {
       for (const folder of nesting.folders) {
@@ -1872,7 +1872,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           ? documentIds.get(text)
           : (nextFolders.get(path) ?? keptFolders.get(path) ?? leftOutTextPages.get(path) ?? madeTextPages.get(path))?.id;
         const owner = nearestZone(merge.resultZones, path);
-        if (id !== undefined && owner !== undefined) there(id, placeOf(owner), (page) => titleNamesFolder(path, page));
+        if (id !== undefined && owner !== undefined) there(id, placeOf(owner), (page) => page.title.normalize('NFC') === folder.title.normalize('NFC') || titleNamesFolder(path, page));
       }
     }
     return top;
@@ -2033,8 +2033,21 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
 
   /** Whether a document already has the parent and title its file gives it, as the placement pass leaves it. */
   function placedAsFile(document: LinearDocument, file: SideFile): boolean {
-    // A title that names the file is its title: a capture-suffixed folder's page keeps its Linear title.
-    return document.parentId === parentIdOf(file.nesting.parent, documentIds) && (document.title.normalize('NFC') === file.nesting.title.normalize('NFC') || titleNamesDestination(document, file));
+    return document.parentId === parentIdOf(file.nesting.parent, documentIds) && titledAsFile(document, file);
+  }
+
+  /**
+   * Whether a document has git's title for its file, or one that names the file: a capture-suffixed folder's page keeps
+   * its Linear title. An untitled one counts only under the name git gives an untitled document, not under any kept
+   * name, so a rename of it that Linear refused does not count as made.
+   */
+  function titledAsFile(document: LinearDocument, file: SideFile): boolean {
+    if (document.title.normalize('NFC') === file.nesting.title.normalize('NFC')) return true;
+    if (!isUntitled(document.title)) return titleNamesDestination(document, file);
+    const ownFolder = textFolders.get(file.path);
+    if (ownFolder !== undefined) return titleNamesFolder(ownFolder, document);
+    const { folder, tail } = fileTitleLocation(file);
+    return documentPath(folder, document.title, document.id, new Set(), file.path, undefined, tail) === file.path;
   }
 
   /** Ids of the merge result's files whose documents stay in their place: the documents the placement pass places. */
