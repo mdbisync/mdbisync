@@ -83,9 +83,12 @@ export interface InitialSyncPlan {
    * Files this run leaves out whose document an unfinished run created and left waiting at the top level: the
    * confirmed run keeps that document and moves it under its folder's page. `unchanged` when git's file is what the
    * unfinished run wrote it from (`PlanInput.resumedUnchanged`): proven by its receipt too, the document is recorded as
-   * the file's. Else its id is reserved for the file, and the first sync takes it in beside the file. Absent: none.
+   * the file's. Else its id is reserved for the file, and the first sync takes it in beside the file.
+   * `trashIfUnchanged` when the file is also left out as `duplicate-title` (and is no folder's text): the document cannot
+   * go under its folder's page, and the confirmed run moves it to Linear's trash when it still holds only the
+   * unfinished run's write, with no comment and no page under it. Absent: none.
    */
-  waitingForLeftOut?: Array<{ path: string; documentId: string; unchanged?: true }>;
+  waitingForLeftOut?: Array<{ path: string; documentId: string; unchanged?: true; trashIfUnchanged?: true }>;
   /** Folders without a text that no listed page matches: the run creates a page for each, in its place. */
   newPages?: Array<{ folder: string; place: Place }>;
   /**
@@ -209,6 +212,8 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   // folder without a text.
   const titlePaths = new Map<string, string>();
   const pageSlots = new Map<string, string>();
+  /** Folders' texts (each its folder's page): never a file whose waiting document the run may trash. */
+  const folderTexts = new Set<string>();
   for (const { place, folder } of annotatedPlaces(mapping.zones)) {
     const nesting = mapping.nesting.get(folder);
     if (nesting === undefined) continue;
@@ -224,6 +229,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     };
     const inZone = (relative: string) => (folder === '' ? relative : `${folder}/${relative}`);
     for (const parent of nesting.folders) {
+      if (parent.text !== undefined) folderTexts.add(inZone(parent.text));
       if (parent.text !== undefined) titlePaths.set(inZone(parent.text), folderPath(parent.folder));
       else {
         pageSlots.set(titleIn(place, folderPath(parent.folder)), inZone(parent.folder));
@@ -364,8 +370,11 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       const file = owner.file === undefined ? undefined : mappedFiles.get(owner.file);
       if (file === undefined || file.place === undefined || placeKey(file.place) !== placeKey(place)) continue;
       if (leftOut.has(file.path)) {
+        const unchanged = owner.recorded === file.path && input.resumedUnchanged?.has(file.path) === true;
+        // Its title collides under its folder's page: it cannot go there. Unchanged, it may go to the trash.
+        const collides = leftOut.get(file.path)?.rules.includes('duplicate-title') === true && !folderTexts.has(file.path);
         (plan.waitingForLeftOut ??= []).push({ path: file.path, documentId: document.id,
-          ...(owner.recorded === file.path && input.resumedUnchanged?.has(file.path) === true ? { unchanged: true as const } : {}) });
+          ...(unchanged ? { unchanged: true as const } : {}), ...(unchanged && collides ? { trashIfUnchanged: true as const } : {}) });
         continue;
       }
       heldFiles.add(file.path);

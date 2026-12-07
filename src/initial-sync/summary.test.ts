@@ -124,6 +124,16 @@ describe('initial-sync summaries report the documents a resumed run keeps apart 
     assert.match(renderDryRun(leftOut), /^- keep 1 document an unfinished run created for a file left out now, for that file;$/m);
     assert.deepEqual(toPlanReport(leftOut, DIRECTION, false).plan.keepForLeftOut, ['eng/0/A.md']);
   });
+
+  it('dry run and plan report: name the document of a colliding file that may go to the trash, not as kept', () => {
+    const colliding: InitialSyncPlan = { create: [], overwrite: [], trash: [], leftOut: [{ path: 'eng/0/A.md', rules: ['duplicate-title'], lines: [] }],
+      waitingForLeftOut: [{ path: 'eng/0/A.md', documentId: 'child', unchanged: true, trashIfUnchanged: true }] };
+    const shown = renderDryRun(colliding);
+    assert.doesNotMatch(shown, /^- keep \d+ document/m);
+    assert.match(shown, /^- move the document an unfinished run created for `eng\/0\/A\.md` to Linear's trash if it still holds only that run's write/m);
+    const report = toPlanReport(colliding, DIRECTION, false).plan;
+    assert.deepEqual(['keepForLeftOut' in report, report.trashForLeftOut], [false, ['eng/0/A.md']]);
+  });
 });
 
 describe('initial-sync summaries count the folder pages a run to Linear creates', () => {

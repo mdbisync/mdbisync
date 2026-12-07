@@ -670,8 +670,14 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
           skippedTitles.add(fileKey(item.entry.place, path));
           createdBefore.add(path);
-          // A folder's text keeps that document as its folder's page, as on every other leave-out: no second page.
-          keepMatchedPage(path, document.id);
+          // A folder's text keeps that document as its folder's page, as on every other leave-out: no second page. Only
+          // one that still waits as the stopped run left it, at the top level with its folder's title: one a person
+          // renamed or moved is theirs as it is, kept reserved for the text, and the first sync takes it in where it is.
+          const own = parentFolders.get(textFolders.get(path) ?? '');
+          const above = own?.parent ?? null;
+          const abovePage = above === null ? undefined : folders.get(above)?.id ?? ids.get(folderTexts.get(above) ?? '')?.id;
+          if (own !== undefined && document.title.normalize('NFC') === own.title.normalize('NFC')
+            && (document.parentId === null || document.parentId === abovePage)) keepMatchedPage(path, document.id);
           continue;
         }
         if (!beforeWriteReached) {
@@ -1017,30 +1023,35 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   }
 
   /**
-   * A left-out file's waiting document the placement pass could not move under its folder's page (the file's title
-   * collides there) goes to Linear's trash when nothing but the unfinished run's write is in it: that run created it,
-   * its signed receipt and digest (which covers its title and parent too) show it holds that write, git's file is
-   * unchanged at every run's tracked commit, and no page is under it. A fresh run would have left the file out with no
-   * document; the trash keeps it restorable. Else it stays, and the first sync takes it in at a path of its own.
+   * A left-out file's waiting document that cannot go under its folder's page, because the file's title collides there
+   * (`trashIfUnchanged`), goes to Linear's trash when nothing but the unfinished run's write is in it: that run's signed
+   * receipt and the document's digest (which covers its title and parent too) show it holds that write, git's file is
+   * unchanged at every run's tracked commit, and, read right before the trash, it is live at the top level with no
+   * comment and no page under it. A fresh run would have left the file out with no document; the trash keeps it
+   * restorable. Else it stays, and the first sync takes it in at a path of its own.
    */
   async function trashUnplacedWaiting(): Promise<void> {
-    const candidates = (plan.waitingForLeftOut ?? []).filter(({ path, documentId, unchanged }) => unchanged === true
-      && !keptForFile.has(path) && previous.get(path)?.id === documentId && signedBefore(path));
-    if (candidates.length === 0) return;
-    try {
-      const read = await linear.getDocuments(candidates.map(({ documentId }) => documentId), { withContent: true });
-      const parents = new Set([...(await readContainerDocuments(context)).values()].flat()
-        .filter((document) => !document.trashed && document.archivedAt === null).flatMap((document) => document.parentId ?? []));
-      for (const { path, documentId } of candidates) {
-        const document = read.find((candidate) => candidate.id === documentId);
-        if (document === undefined || document.trashed || document.archivedAt !== null || document.parentId !== null || parents.has(documentId)
+    const pages = new Set([...folders.values()].map((entry) => entry.id));
+    const candidates = (plan.waitingForLeftOut ?? []).filter(({ path, documentId, trashIfUnchanged }) => trashIfUnchanged === true
+      && !keptForFile.has(path) && !pages.has(documentId) && previous.get(path)?.id === documentId && signedBefore(path));
+    for (const [index, { path, documentId }] of candidates.entries()) {
+      try {
+        const document = await linear.getDocument(documentId, { withContent: true, withLiveChildren: true, withComments: true });
+        if (document === null || document.trashed || document.archivedAt !== null || document.parentId !== null
+          || document.hasLiveChildren !== false || document.hasComments !== false
           || observedDigest(document) !== previous.get(path)?.observedDigest) continue;
         await linear.trashDocument(documentId);
         result.trashedForLeftOut.push(path);
+      } catch (error) {
+        if (error instanceof LinearStoppedError) {
+          // Not recorded: the next run reads them again.
+          result.stopped = error.reason;
+          result.notAttempted = candidates.slice(index).map((candidate) => candidate.path);
+          break;
+        }
+        // Not read or not trashed: it keeps its reserved id, and the first sync takes it in.
+        if (!(error instanceof LinearError)) throw error;
       }
-    } catch (error) {
-      // Not read or not trashed: it keeps its reserved id, and the first sync takes it in.
-      if (!(error instanceof LinearError)) throw error;
     }
     result.trashedForLeftOut.sort(compare);
   }

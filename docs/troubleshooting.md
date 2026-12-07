@@ -393,9 +393,16 @@ wait for its folder's page. When neither the file nor the document changed
 since, the run keeps that document as the file's (under its folder's page),
 or, when the file's title collides there (`duplicate-title`), moves it to
 Linear's trash and names it in the job summary: a fresh run would have
-given that file no document, and the trash keeps it restorable. When either
-side changed, the first sync takes the document in at a path of its own
-beside the file, so neither text is lost.
+given that file no document, and the trash keeps it restorable. The dry run
+names each such document as one to move to the trash. The run reads the
+document again right before the trash and keeps it when it has a comment or
+a page under it. When either side changed, the first sync takes the
+document in at a path of its own beside the file, so neither text is lost.
+
+A folder's `README.md` the stopped run wrote and a resumed run leaves out
+keeps its document as the folder's page. A person who renamed or moved that
+document since made it their own: it stays as it is, the folder gets a page
+of its own, and the first sync takes the document in.
 
 | Rule | Meaning | What to do |
 | --- | --- | --- |

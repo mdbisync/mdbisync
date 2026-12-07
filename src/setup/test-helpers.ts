@@ -651,8 +651,11 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
     const child = childParents === undefined ? undefined : world.linear.documents.find((d) =>
       d.parentDocumentId !== undefined && childParents.includes(d.parentDocumentId) &&
       d.trashed !== true && d.archivedAt === undefined && d.unlisted !== true);
+    // The query names the comments it asks for in its text, not in a variable.
+    const withComments = String(query ?? '').includes(' comments(first: 1');
+    const comments = [...world.linear.comments.entries()].filter(([, comment]) => comment.documentContentId === contentIdOf(document)).map(([id]) => ({ id }));
     return json(200, { data: {
-      document: documentNode(document, variables.withContent === true),
+      document: { ...documentNode(document, variables.withContent === true), ...(withComments ? { comments: { nodes: comments.slice(0, 1) } } : {}) },
       ...(childParents === undefined ? {} : { children: { nodes: child === undefined ? [] : [{ id: child.id }] } }),
     } });
   }

@@ -29,6 +29,11 @@ export interface PlanReport {
      * file, with its id reserved for it. Present only when there are any.
      */
     keepForLeftOut?: string[];
+    /**
+     * Left-out files whose title collides under their folder's page, whose document an unfinished run created: the
+     * confirmed run moves it to Linear's trash if it still holds only that run's write. Present only when there are any.
+     */
+    trashForLeftOut?: string[];
     overwrite: string[];
     trash: string[];
     /** Files an initial sync from Linear would remove from the tracked branch. */
@@ -48,7 +53,8 @@ export interface PlanReport {
 export function toPlanReport(plan: InitialSyncPlan, direction: Direction, confirm: boolean): PlanReport {
   const paths = (entries: Array<{ path: string }>) => entries.map((entry) => entry.path);
   const adopt = paths(stillAdopted(plan)).sort(compare);
-  const keepForLeftOut = paths(plan.waitingForLeftOut ?? []).sort(compare);
+  const keepForLeftOut = paths(keptForLeftOut(plan)).sort(compare);
+  const trashForLeftOut = paths(trashedForLeftOut(plan)).sort(compare);
   return {
     capacity: plan.capacity ?? [],
     direction,
@@ -57,6 +63,7 @@ export function toPlanReport(plan: InitialSyncPlan, direction: Direction, confir
       create: paths(newDocuments(plan)),
       ...(adopt.length === 0 ? {} : { adopt }),
       ...(keepForLeftOut.length === 0 ? {} : { keepForLeftOut }),
+      ...(trashForLeftOut.length === 0 ? {} : { trashForLeftOut }),
       overwrite: paths(plan.overwrite),
       trash: paths(plan.trash),
       remove: [],
@@ -75,6 +82,14 @@ function stillAdopted(plan: InitialSyncPlan): NonNullable<InitialSyncPlan['adopt
   return (plan.adopted ?? []).filter((entry) => created.has(entry.path));
 }
 
+/** The waiting documents of left-out files a resumed run keeps, and those it may move to the trash. */
+function keptForLeftOut(plan: InitialSyncPlan): NonNullable<InitialSyncPlan['waitingForLeftOut']> {
+  return (plan.waitingForLeftOut ?? []).filter((entry) => entry.trashIfUnchanged !== true);
+}
+function trashedForLeftOut(plan: InitialSyncPlan): NonNullable<InitialSyncPlan['waitingForLeftOut']> {
+  return (plan.waitingForLeftOut ?? []).filter((entry) => entry.trashIfUnchanged === true);
+}
+
 /** Markdown for the job summary of a dry run. */
 export function renderDryRun(plan: InitialSyncPlan): string {
   const lines = [
@@ -84,7 +99,8 @@ export function renderDryRun(plan: InitialSyncPlan): string {
     '',
     `- create ${count(newDocuments(plan).length, 'document')}${folderPages(plan.newPages?.length ?? 0)};`,
     ...(stillAdopted(plan).length === 0 ? [] : [`- keep ${count(stillAdopted(plan).length, 'document')} an unfinished run created for its file, by its id;`]),
-    ...((plan.waitingForLeftOut ?? []).length === 0 ? [] : [`- keep ${count((plan.waitingForLeftOut ?? []).length, 'document')} an unfinished run created for a file left out now, for that file;`]),
+    ...(keptForLeftOut(plan).length === 0 ? [] : [`- keep ${count(keptForLeftOut(plan).length, 'document')} an unfinished run created for a file left out now, for that file;`]),
+    ...trashedForLeftOut(plan).map(({ path }) => `- move the document an unfinished run created for ${nameCell(path)} to Linear's trash if it still holds only that run's write: the file is left out, its title taken under its folder's page;`),
     `- overwrite ${count(plan.overwrite.length, 'document')} with the file's text (same document, comments kept);`,
     `- move ${count(plan.trash.length, 'document')} without a file to Linear's trash, from which they can be restored;`,
     `- leave out ${count(plan.leftOut.length, 'file')}, which stay in git only until they are fixed.`,

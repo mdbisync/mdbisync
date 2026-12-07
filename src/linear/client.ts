@@ -53,6 +53,8 @@ export interface LinearDocument {
   content?: string | null;
   /** Present when the query checked for live child pages. */
   hasLiveChildren?: boolean;
+  /** Present when the query checked for comments: any comment on it, the sync's own and archived ones too. */
+  hasComments?: boolean;
   /** Needed to comment on the document. */
   documentContentId: string | null;
   projectId: string | null;
@@ -288,12 +290,12 @@ export class LinearClient {
    * by the write step just before it writes that document.
    * Trash callers can check for a live child in the same request.
    */
-  async getDocument(id: string, { withContent = false, withLiveChildren = false }: { withContent?: boolean; withLiveChildren?: boolean } = {}): Promise<LinearDocument | null> {
+  async getDocument(id: string, { withContent = false, withLiveChildren = false, withComments = false }: { withContent?: boolean; withLiveChildren?: boolean; withComments?: boolean } = {}): Promise<LinearDocument | null> {
     try {
-      const data = await this.transport.query<{ document: RawDocument | null; children?: { nodes: { id: string }[] } }>(
+      const data = await this.transport.query<{ document: (RawDocument & { comments?: { nodes: { id: string }[] } }) | null; children?: { nodes: { id: string }[] } }>(
         'GetDocument',
         `query GetDocument($id: String!, $withContent: Boolean!${withLiveChildren ? ', $childParents: [ID!]!' : ''}) {
-          document(id: $id) { ${DOCUMENT_FIELDS} }
+          document(id: $id) { ${DOCUMENT_FIELDS}${withComments ? ' comments(first: 1, includeArchived: true) { nodes { id } }' : ''} }
           ${withLiveChildren ? 'children: documents(first: 1, includeArchived: false, filter: { parentDocument: { id: { in: $childParents } } }) { nodes { id } }' : ''}
         }`,
         { id, withContent, ...(withLiveChildren ? { childParents: [id] } : {}) },
@@ -303,6 +305,10 @@ export class LinearClient {
       if (withLiveChildren) {
         if (!Array.isArray(data.children?.nodes)) throw new LinearError('GetDocument', message('linear.missing-child-check'));
         document.hasLiveChildren = data.children.nodes.length > 0;
+      }
+      if (withComments) {
+        if (!Array.isArray(data.document.comments?.nodes)) throw new LinearError('GetDocument', message('linear.missing-comment-check'));
+        document.hasComments = data.document.comments.nodes.length > 0;
       }
       return document;
     } catch (error) {
