@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import type { LiveWorld, RunContext } from './context.ts';
-import { stderrTail, writeEngineEvidence, type EngineResult } from './engine.ts';
+import { runEngine, stderrTail, writeEngineEvidence, type EngineCall, type EngineResult } from './engine.ts';
 import { runNames } from './isolation.ts';
 import { classify, EnvBlockedError, NotImplementedError, ProductError } from './results.ts';
 import { setupState, setupSyncFailure } from './runner.ts';
@@ -78,20 +78,20 @@ describe('setup initial sync gate', () => {
     const engine = standIn('no-request', { stderr: `error: could not read the inputs (${SECRET}, ${MINTED})\n`, exitCode: 1 });
     const { ctx, steps, runDir, setup } = setupRun(engine, []);
     const error = await setup();
-    assert.equal(error.message, "setup's initial sync did not succeed: exited with 1, wrote no report; stderr: error: could not read the inputs ([masked], [masked])");
+    assert.equal(error.message, "setup's initial sync did not succeed: exited with 1, wrote no readable report; stderr: error: could not read the inputs ([masked], [masked])");
     assert.equal(classify(error, false).result, 'env-blocked');
     // Only the initial sync ran: no fixture after it, no scenario step, and the setup did not end.
     assert.deepEqual(steps.map((step) => `${step.kind}.${step.action}`), ['run.initial-sync']);
     assert.equal(ctx.observations.has('start.time'), false);
     // The run's evidence keeps the exit code and the masked stderr beside the report.
     const exit = JSON.parse(readFileSync(join(runDir, 'engine-0', 'exit.json'), 'utf8'));
-    assert.deepEqual(exit, { command: 'initial-sync', exitCode: 1, signal: null, timedOut: false, durationMs: exit.durationMs, report: false });
+    assert.deepEqual(exit, { command: 'initial-sync', exitCode: 1, signal: null, timedOut: false, durationMs: exit.durationMs, report: 'missing' });
     assert.equal(readFileSync(join(runDir, 'engine-0', 'engine.stderr'), 'utf8'), 'error: could not read the inputs ([masked], [masked])\n');
   });
 
   it('stops as env-blocked when the initial sync wrote its documents and then stopped with state-moved', async () => {
     const request = JSON.stringify({ operation: 'DocumentCreate', kind: 'mutation', attempt: 1, status: 200, durationMs: 80 });
-    const report = { ok: true, code: null, initialSync: { complete: false, code: 'state-moved', created: Array.from({ length: 12 }, (_, i) => `docs/${i}.md`) } };
+    const report = { ok: true, code: 'state-moved', initialSync: { complete: false, code: 'state-moved', created: Array.from({ length: 12 }, (_, i) => `docs/${i}.md`) } };
     const engine = standIn('state-moved', {
       stderr: `${request}\n${request}\ninitial-sync: the run stopped before it finished (state-moved); run it again\n`,
       report, exitCode: 5,
@@ -123,25 +123,41 @@ describe('setup initial sync gate', () => {
       Object.assign(ctx.engine.results.at(-1)!, { exitCode: null, signal: 'SIGKILL', timedOut: true });
       throw new ProductError('initial-sync did not finish within 30 minutes');
     };
-    assert.equal((await run.setup()).message, "setup's initial sync did not succeed: ran out of time, wrote no report; stderr: initial-sync: writing documents");
+    assert.equal((await run.setup()).message, "setup's initial sync did not succeed: ran out of time, wrote no readable report; stderr: initial-sync: writing documents");
   });
 
   it('keeps a command that is not implemented as it is', async () => {
-    const engine = standIn('not-implemented', { stderr: 'initial-sync: not implemented\n', exitCode: 64 });
+    // The engine's answer for a command that has not landed: its declared exit code and message.
+    const engine = standIn('not-implemented', { stderr: 'initial-sync: not implemented\n', exitCode: 11 });
     const run = setupRun(engine, []);
-    run.tools.runStep = async (ctx, next) => {
-      await runStep(ctx, next);
-      throw new NotImplementedError('initial-sync');
-    };
     const error = await setupState(run.ctx, run.ctx.live!, run.tools).then(() => undefined, (caught: unknown) => caught);
-    assert.ok(error instanceof NotImplementedError);
+    assert.ok(error instanceof NotImplementedError, String(error));
+  });
+
+  it('keeps the step\'s own error when the initial sync succeeded or did not run', async () => {
+    const ok = standIn('ok', { stderr: '', report: { ok: true, code: null, initialSync: { complete: true } }, exitCode: 0 });
+    const after = setupRun(ok, [LINEAR_REF]);
+    const snapshot = new Error('the world could not be read after the run');
+    after.tools.runStep = async (ctx, next) => { await runStep(ctx, next); throw snapshot; };
+    assert.equal(await setupState(after.ctx, after.ctx.live!, after.tools).then(() => undefined, (caught: unknown) => caught), snapshot);
+    const before = setupRun(ok, [LINEAR_REF]);
+    const clone = new Error('the engine clone could not be made');
+    before.tools.runStep = async () => { throw clone; };
+    assert.equal(await setupState(before.ctx, before.ctx.live!, before.tools).then(() => undefined, (caught: unknown) => caught), clone);
+  });
+
+  it('keeps an out-of-space stop as env-blocked and adds the run\'s exit and stderr', async () => {
+    const engine = standIn('no-space', { stderr: `error: ENOSPC: no space left on device, write (${SECRET})\n`, exitCode: 1 });
+    const { setup } = setupRun(engine, [LINEAR_REF]);
+    assert.equal((await setup()).message, "the engine's initial-sync run ran out of disk space (ENOSPC: No space left on device); the initial sync exited with 1; stderr: error: ENOSPC: no space left on device, write ([masked])");
   });
 
   it('stops as env-blocked when the state refs cannot be read after the initial sync', async () => {
     const engine = standIn('refs-unreadable', { stderr: '', report: { ok: true, code: null, initialSync: { complete: true } }, exitCode: 0 });
     const run = setupRun(engine, []);
-    (run.ctx.live as unknown as { sandbox: { runRefs(): Promise<never> } }).sandbox.runRefs = async () => { throw new Error('ls-remote failed'); };
-    assert.equal((await run.setup()).message, "setup could not read the run's state refs after its initial sync: ls-remote failed");
+    // Git's error names the command and its remote; only its first line goes into the reason, masked.
+    (run.ctx.live as unknown as { sandbox: { runRefs(): Promise<never> } }).sandbox.runRefs = async () => { throw new Error(`git ls-remote exited with 128: fatal: could not read from remote (${TOKEN})\ngit ls-remote --refs https://example.invalid/repo.git`); };
+    assert.equal((await run.setup()).message, "setup could not read the run's state refs after its initial sync (git ls-remote exited with 128: fatal: could not read from remote ([masked])); stderr was empty");
   });
 });
 
@@ -159,11 +175,11 @@ describe('setupSyncFailure', () => {
 
   it('names each way an initial sync can fail', async () => {
     assert.equal(await setupSyncFailure([run({})], absent), 'exited with 0 but recorded no linear state ref');
-    assert.equal(await setupSyncFailure([run({ report: null })], present), 'exited with 0 but wrote no report');
+    assert.equal(await setupSyncFailure([run({ report: null })], present), 'exited with 0 but wrote no readable report');
     assert.equal(await setupSyncFailure([run({ report: { ok: false, code: 'missing-permission' } })], present), 'exited with 0 (missing-permission) but its report does not say ok');
     assert.equal(await setupSyncFailure([run({ report: {} })], present), 'exited with 0 but its report does not say ok');
     assert.equal(await setupSyncFailure([run({ exitCode: 3, report: { ok: false, code: 'linear-credential-failed' } })], present), 'exited with 3 (linear-credential-failed)');
-    assert.equal(await setupSyncFailure([run({ exitCode: null, signal: 'SIGKILL', report: null })], present), 'was killed by SIGKILL, wrote no report');
+    assert.equal(await setupSyncFailure([run({ exitCode: null, signal: 'SIGKILL', report: null })], present), 'was killed by SIGKILL, wrote no readable report');
     assert.equal(await setupSyncFailure([], present), 'setup recorded 0 engine run(s) (none), not one initial sync');
     assert.equal(await setupSyncFailure([run({ command: 'sync' })], present), 'setup recorded 1 engine run(s) (sync), not one initial sync');
   });
@@ -182,6 +198,29 @@ describe('engine evidence', () => {
     assert.equal(JSON.parse(readFileSync(join(dir, 'exit.1.json'), 'utf8')).exitCode, 5);
     assert.equal(readFileSync(join(dir, 'engine.0.stderr'), 'utf8'), 'first\n');
     assert.equal(readFileSync(join(dir, 'engine.1.stderr'), 'utf8'), 'stopped [masked]\n');
+  });
+
+  it('records a run that ran out of time from the process itself', async () => {
+    const dir = mkdtempSync(join(root, 'timeout-'));
+    const engine = join(root, 'hangs.mjs');
+    writeFileSync(engine, "process.stderr.write('started\\n'); setTimeout(() => {}, 60_000);\n");
+    const call: EngineCall = {
+      command: 'initial-sync', names, cwd: dir, repository: 'owner/repo', hooksDir: join(dir, 'hooks'), reportFile: join(dir, 'report.json'), summaryFile: join(dir, 'summary.md'),
+      linearUrl: 'http://127.0.0.1:9', credentials: { linearClientId: 'client-id', linearClientSecret: SECRET, githubToken: TOKEN }, extraEnv: { MDBISYNC_ENGINE: engine }, timeoutMs: 1_000,
+    };
+    const ran = await runEngine(call);
+    assert.equal(ran.timedOut, true);
+    const exit = JSON.parse(readFileSync(join(dir, 'exit.json'), 'utf8'));
+    assert.deepEqual({ ...exit, durationMs: 0 }, { command: 'initial-sync', exitCode: null, signal: 'SIGKILL', timedOut: true, durationMs: 0, report: 'missing' });
+    assert.equal(readFileSync(join(dir, 'engine.stderr'), 'utf8'), 'started\n');
+  });
+
+  it('tells an unreadable report from a missing one and masks short secrets', () => {
+    const dir = mkdtempSync(join(root, 'unreadable-'));
+    writeFileSync(join(dir, 'report.json'), '{"ok":');
+    writeEngineEvidence(join(dir, 'report.json'), { ...result, stderr: 'key abc used\n' }, ['abc']);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'exit.json'), 'utf8')).report, 'unreadable');
+    assert.equal(readFileSync(join(dir, 'engine.stderr'), 'utf8'), 'key [masked] used\n');
   });
 
   it('keeps the end of a long stderr', () => {
@@ -203,5 +242,7 @@ describe('stderrTail', () => {
     assert.equal(long.length, 100);
     assert.ok(long.startsWith('…'));
     assert.equal(stderrTail('x'.repeat(5_000), [], { chars: 1 }), '…x');
+    // A secret that holds another one is masked whole.
+    assert.equal(stderrTail('token abc123xyz789', ['abc123', 'abc123xyz789']), 'token [masked]');
   });
 });

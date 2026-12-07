@@ -12,7 +12,7 @@ import { contentTypeOf, destinations, resolveTarget } from '../../../src/initial
 import { isRegularFile, MARKDOWN_EXTENSION } from '../../../src/mapping/index.ts';
 import { DEFAULT_STATE_CONFIG, Git, GitLfsMissingError, lfsReader, lfsRemote, listTree, parseLfsPointer, readBlobs, readIds, requireGitLfs, type LfsRead } from '../../../src/state/index.ts';
 import { CheckpointControl } from './checkpoints.ts';
-import { stderrTail, type EngineResult } from './engine.ts';
+import { maskSecrets, stderrTail, type EngineResult } from './engine.ts';
 import { REF_MOVES, runChecks, snapshotRefs, recordRefs, startRefHistory, bodyOf, titleOf } from './checks.ts';
 import type { LinearApp, TestConfig } from './config.ts';
 import type { LiveWorld, RunContext } from './context.ts';
@@ -416,8 +416,10 @@ export async function setupState(ctx: RunContext, live: LiveWorld, tools: Fixtur
       await tools.runStep(ctx, { kind: 'run', action: 'initial-sync', args: { direction: 'git-to-linear', confirm: true } });
     } catch (error) {
       // The step stops on a recorded run that timed out (or on a snapshot around it): that run's failure is setup's.
-      // A command not implemented yet, an environment stop and a cancelled run keep their own result.
-      if (error instanceof NotImplementedError || error instanceof EnvBlockedError || ctx.signal.aborted || ctx.engine.results.length === before) throw error;
+      // A command not implemented yet and a cancelled run keep their own result; an environment stop (a full disk)
+      // keeps its reason, with the run's diagnostics.
+      if (error instanceof NotImplementedError || ctx.signal.aborted || ctx.engine.results.length === before) throw error;
+      if (error instanceof EnvBlockedError) throw new EnvBlockedError(`${error.message}; ${setupRunDiagnostics(live, ctx.engine.results.at(-1)!)}`);
       await requireSetupSync(live, ctx.names, ctx.engine.results.slice(before));
       throw error;
     }
@@ -438,16 +440,38 @@ export async function setupState(ctx: RunContext, live: LiveWorld, tools: Fixtur
  * rest (`exit.json`, `engine.stderr`).
  */
 export async function requireSetupSync(live: LiveWorld, names: RunNames, runs: readonly EngineResult[]): Promise<void> {
+  let unreadable: string | undefined;
   const failure = await setupSyncFailure(runs, async () => {
     try { return (await live.sandbox.runRefs()).some((ref) => ref.ref === `${names.refPrefix}/linear`); }
-    catch (error) { throw new EnvBlockedError(`setup could not read the run's state refs after its initial sync: ${(error as Error).message}`); }
+    catch (error) {
+      // The first line of git's error, masked and bounded: not the whole command.
+      unreadable = maskSecrets(String((error as Error).message), setupSecrets(live)).split('\n')[0]!.slice(0, 300);
+      return false;
+    }
   });
   if (failure === null) return;
-  const run = runs.at(-1);
-  // The minted GitHub tokens the engine ran with are among the output secrets.
-  const secrets = [live.engineApp.clientSecret, live.githubToken, ...(live.outputSecrets ?? [])].filter((secret) => secret.length >= 6);
-  const stderr = run === undefined ? '' : stderrTail(run.stderr, secrets);
-  throw new EnvBlockedError(`setup's initial sync did not succeed: ${failure}${stderr === '' ? '; stderr was empty' : `; stderr: ${stderr}`}`);
+  const reason = unreadable === undefined ? `setup's initial sync did not succeed: ${failure}` : `setup could not read the run's state refs after its initial sync (${unreadable})`;
+  throw new EnvBlockedError(`${reason}; ${setupStderr(live, runs.at(-1))}`);
+}
+
+/** Every credential of the run, minted GitHub tokens included (they are among the output secrets). */
+function setupSecrets(live: LiveWorld): string[] {
+  return [live.engineApp.clientSecret, live.githubToken, ...(live.outputSecrets ?? [])].filter((secret) => secret !== '');
+}
+
+/** The end of a setup engine run's stderr, masked, for a reason that stops setup. */
+function setupStderr(live: LiveWorld, run: EngineResult | undefined): string {
+  const stderr = run === undefined ? '' : stderrTail(run.stderr, setupSecrets(live));
+  return stderr === '' ? 'stderr was empty' : `stderr: ${stderr}`;
+}
+
+/** A setup engine run's exit and the end of its stderr, for a reason that stops setup for another cause. */
+function setupRunDiagnostics(live: LiveWorld, run: EngineResult): string {
+  return `the initial sync ${endingOf(run)}; ${setupStderr(live, run)}`;
+}
+
+function endingOf(run: EngineResult): string {
+  return run.timedOut ? 'ran out of time' : run.signal !== null ? `was killed by ${run.signal}` : `exited with ${String(run.exitCode)}`;
 }
 
 /** Why a setup's initial sync (its recorded `runs`) did not succeed, or null when it did. `linearRef` reads whether the run's `linear` state ref exists. */
@@ -457,10 +481,10 @@ export async function setupSyncFailure(runs: readonly EngineResult[], linearRef:
   const report = run.report;
   const initial = report?.['initialSync'] as Record<string, unknown> | null | undefined;
   const code = typeof report?.['code'] === 'string' ? report['code'] : typeof initial?.['code'] === 'string' ? initial['code'] : undefined;
-  const ending = run.timedOut ? 'ran out of time' : run.signal !== null ? `was killed by ${run.signal}` : `exited with ${String(run.exitCode)}`;
+  const ending = endingOf(run);
   const detail = `${ending}${code === undefined ? '' : ` (${code})`}`;
-  if (run.timedOut || run.signal !== null || run.exitCode !== 0) return `${detail}${report === null ? ', wrote no report' : ''}`;
-  if (report === null) return `${detail} but wrote no report`;
+  if (run.timedOut || run.signal !== null || run.exitCode !== 0) return `${detail}${report === null ? ', wrote no readable report' : ''}`;
+  if (report === null) return `${detail} but wrote no readable report`;
   if (report['ok'] !== true) return `${detail} but its report does not say ok`;
   if (!(await linearRef())) return `${detail} but recorded no linear state ref`;
   return null;

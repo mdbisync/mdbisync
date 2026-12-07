@@ -195,12 +195,12 @@ export function startEngine(call: EngineCall, env: NodeJS.ProcessEnv = process.e
 
 /** The call's secrets, which no evidence or log line may hold. */
 export function engineSecrets(call: { credentials: Pick<EngineCall['credentials'], 'linearClientSecret' | 'githubToken'> }): string[] {
-  return [call.credentials.linearClientSecret, call.credentials.githubToken].filter((secret) => secret.length >= 6);
+  return [call.credentials.linearClientSecret, call.credentials.githubToken].filter((secret) => secret !== '');
 }
 
-/** `text` with each of `secrets` replaced by `[masked]`. */
+/** `text` with each of `secrets` replaced by `[masked]`, the longest first: a secret inside another does not leave the rest of it. */
 export function maskSecrets(text: string, secrets: readonly string[]): string {
-  return secrets.reduce((masked, secret) => masked.split(secret).join('[masked]'), text);
+  return [...secrets].filter((secret) => secret !== '').sort((a, b) => b.length - a.length).reduce((masked, secret) => masked.split(secret).join('[masked]'), text);
 }
 
 /** At most this many characters of an engine run's stderr go into its evidence: the end, where a crash or a stop is. */
@@ -220,7 +220,9 @@ export function writeEngineEvidence(reportFile: string, result: EngineResult, se
   const name = (stem: string, extension: string) => join(dirname(reportFile), suffix === undefined ? `${stem}.${extension}` : `${stem}.${suffix}.${extension}`);
   try {
     const { command, exitCode, signal, timedOut, durationMs } = result;
-    writeFileSync(name('exit', 'json'), `${JSON.stringify({ command, exitCode, signal, timedOut, durationMs, report: result.report !== null }, null, 2)}\n`);
+    // `unreadable`: the engine wrote a report file that is empty or not JSON.
+    const report = result.report !== null ? 'read' : existsSync(reportFile) ? 'unreadable' : 'missing';
+    writeFileSync(name('exit', 'json'), `${JSON.stringify({ command, exitCode, signal, timedOut, durationMs, report }, null, 2)}\n`);
     const stderr = maskSecrets(result.stderr, secrets);
     const kept = stderr.length > STDERR_EVIDENCE_CHARS ? `[first ${stderr.length - STDERR_EVIDENCE_CHARS} characters left out]\n${stderr.slice(-STDERR_EVIDENCE_CHARS)}` : stderr;
     writeFileSync(name('engine', 'stderr'), kept);

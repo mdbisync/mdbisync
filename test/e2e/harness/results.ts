@@ -9,7 +9,7 @@
 // - env-blocked: the environment could not run it (budget, runner,
 //   corpus, browser, credentials; an engine stopped at its setup check on the
 //   test environment's credentials, unless the scenario's credentials fault
-//   caused it), with the reason.
+//   caused it; a setup initial sync that did not succeed), with the reason.
 // - skipped: not run (stopped before its turn, or not selected for this host).
 //
 // A scenario on the expected-red list that passes is reported and fails the
