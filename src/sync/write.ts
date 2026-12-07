@@ -24,11 +24,11 @@ import { type ContainerCapacity, assessCapacity, capacityBlocked, containerKey, 
 import { createPendingProjects } from '../setup/linear.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { documentPath, isUntitled, keptPath } from './paths.ts';
+import { documentPath, isUntitled, keptPath, titleFolder } from './paths.ts';
 import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
 import { type DocumentPatch, type LinearClient, type LinearDocument, DocumentTooLongError, LinearCreateEditedError, LinearError, LinearStoppedError, describeLinearError, lengthRefusal } from '../linear/index.ts';
-import { MAX_LEVELS, type Place, childFolder, generatedHeading, isGeneratedHeading, levelUnder, nearestZone, placeOf } from '../mapping/index.ts';
+import { MAX_LEVELS, type Place, generatedHeading, isGeneratedHeading, levelUnder, nearestZone, placeOf } from '../mapping/index.ts';
 import { PageTree } from './depth.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { projectKey } from '../setup/index.ts';
@@ -1193,7 +1193,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         // another page under the same parent took first (`guides~<hash of its id>`).
         const own = ownFolder as string;
         const name = own.slice(own.lastIndexOf('/') + 1);
-        const encoded = childFolder(null, document.title);
+        const encoded = titleFolder(document.title, !own.includes('/'));
         if (name !== encoded && name !== suffixedFolder(encoded, document.id)) return false;
       } else if (!named(folder)) return false;
     }

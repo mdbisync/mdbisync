@@ -6,7 +6,7 @@ import { assessCapacity, containerKey, readContainerDocuments } from '../run/cap
 import { type LinearDocument } from '../linear/index.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { readBlobs, readUploads } from '../state/index.ts';
-import { type InitialSyncPlan, type PlaceDocuments, type PlanInput, annotatedPlaces, leaveOutAtWrite, planInitialSync } from './plan.ts';
+import { type InitialSyncPlan, type PlaceDocuments, type PlanInput, annotatedPlaces, leaveOutAtWrite, newFolderPages, planInitialSync } from './plan.ts';
 import { predictUploadLeaveOuts } from './uploads.ts';
 import { readPlainLinkProvenance } from './provenance.ts';
 
@@ -77,5 +77,7 @@ export async function planFromRepository(context: RunContext, options: { remote:
   const uploads = await readUploads(context.git, context.fetched.state.uploads, context.pushedKey);
   // The provenance the confirmed run rebuilds, so the dry run leaves out what it would.
   const { plainFiles, unknown } = await readPlainLinkProvenance(context.git, context.fetched.state, context.fetched.tracked, plan, 'git-to-linear');
-  return leaveOutAtWrite(plan, await predictUploadLeaveOuts(context.git, context.fetched.tracked, plan, sources.input.texts, uploads, { remote: options.remote, plainFiles, unknownProvenance: unknown }));
+  const predicted = leaveOutAtWrite(plan, await predictUploadLeaveOuts(context.git, context.fetched.tracked, plan, sources.input.texts, uploads, { remote: options.remote, plainFiles, unknownProvenance: unknown }));
+  // The folder pages as the confirmed run makes them, after those leave-outs; the counts above stay as they were.
+  return { ...predicted, newPages: newFolderPages(context.mapping, predicted) };
 }

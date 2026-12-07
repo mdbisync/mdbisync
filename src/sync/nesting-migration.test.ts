@@ -24,7 +24,7 @@ const idOf = (path: string) => `id:${path}`;
 function flatWorld(files: readonly string[] = FILES): ZoneMigrationInput {
   const ids = new Map(files.map((path) => [path, idOf(path)]));
   const listed = new Map<string, ListedDocument>(files.map((path) => [idOf(path), { id: idOf(path), title: path.slice(0, -'.md'.length), parentId: null, removed: false, asRecorded: true }]));
-  return { nesting: nestZone(files), ids, folders: new Map(), listed };
+  return { nesting: nestZone(files), zoneFolder: 'docs', ids, folders: new Map(), listed };
 }
 
 function counter(): () => string {
@@ -70,6 +70,17 @@ function migrate(world: ZoneMigrationInput, limit = MIGRATION_STEPS_PER_RUN, new
 }
 
 describe('planZoneMigration', () => {
+  it('uses the literal leading %2D as the title of a folder below the repository root', () => {
+    const readme = '%2Dnotes/README.md';
+    const child = '%2Dnotes/agenda.md';
+    const world = flatWorld([readme, child]);
+    const listed = new Map(world.listed);
+    listed.set(idOf(readme), { ...listed.get(idOf(readme))!, title: '-notes' });
+    listed.set(idOf(child), { ...listed.get(idOf(child))!, title: 'agenda', parentId: idOf(readme) });
+    const plan = planZoneMigration({ ...world, listed }, MIGRATION_STEPS_PER_RUN, counter());
+    assert.deepEqual(plan.steps.map(({ id, title }) => [id, title]), [[idOf(readme), '%2Dnotes']]);
+  });
+
   it('nests a flat zone under its folders, keeping every id', () => {
     const { world, runs, last } = migrate(flatWorld());
     assert.equal(runs.length, 1);

@@ -58,6 +58,11 @@ describe('nestingOf', () => {
     assert.deepEqual(nestingOf('%00.md'), { parent: null, title: '%00' });
   });
 
+  it('reads other escapes on root names that already start with a dash', () => {
+    assert.deepEqual(nestingOf('-draft%3A.md', true), { parent: null, title: '-draft:' });
+    assert.deepEqual(nestingOf('-notes%3A/README.md', true), { parent: null, title: '-notes:' });
+  });
+
   it('refuses a path that is not Markdown', () => {
     assert.throws(() => nestingOf('a/b.txt'));
   });
@@ -217,7 +222,8 @@ describe('folder texts', () => {
     assert.equal(childFolder('a', 'q: why?'), 'a/q%3A why%3F');
     assert.equal(childFolder('a', 'assets'), 'a/%61ssets');
     assert.equal(childFolder(null, ''), 'Untitled');
-    assert.equal(childFolder(null, '-x'), '%2Dx');
+    assert.equal(childFolder(null, '-x', true), '%2Dx');
+    assert.equal(childFolder(null, '-x'), '-x');
     assert.throws(() => childFolder('a/b/c/d', 'e'));
   });
 

@@ -25,6 +25,8 @@ export interface PlanReport {
     remove: string[];
     /** Every path the run would write, trash or remove, each once (a duplicate document's trash entry shares its file's path). */
     paths: string[];
+    /** Folders without a text that an initial sync to Linear would give a new page. */
+    folderPages: string[];
   };
   /** Paths of the left-out files. */
   leftOut: string[];
@@ -45,6 +47,7 @@ export function toPlanReport(plan: InitialSyncPlan, direction: Direction, confir
       trash: paths(plan.trash),
       remove: [],
       paths: [...new Set([...paths(plan.create), ...paths(plan.overwrite), ...paths(plan.trash)])].sort(compare),
+      folderPages: (plan.newPages ?? []).map((page) => page.folder),
     },
     leftOut: paths(plan.leftOut),
     leftOutFiles: plan.leftOut,
@@ -59,13 +62,14 @@ export function renderDryRun(plan: InitialSyncPlan): string {
     '',
     'Nothing was written. Run again with `confirm` set to `true` to make Linear equal to the tracked branch:',
     '',
-    `- create ${count(plan.create.length, 'document')};`,
+    `- create ${count(plan.create.length, 'document')}${folderPages(plan.newPages?.length ?? 0)};`,
     `- overwrite ${count(plan.overwrite.length, 'document')} with the file's text (same document, comments kept);`,
     `- move ${count(plan.trash.length, 'document')} without a file to Linear's trash, from which they can be restored;`,
     `- leave out ${count(plan.leftOut.length, 'file')}, which stay in git only until they are fixed.`,
     '',
   ];
   pushTable(lines, 'Create', ['Path', 'In Linear'], plan.create.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place))]), true);
+  pushTable(lines, 'Create folder pages', ['Folder', 'In Linear'], (plan.newPages ?? []).map((page) => [nameCell(page.folder), nameCell(placeLabel(page.place))]), false);
   pushTable(lines, 'Overwrite', ['Path', 'In Linear', 'Document'], plan.overwrite.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
   pushTable(lines, 'Move to trash', ['Path', 'In Linear', 'Document'], plan.trash.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
   pushTable(lines, 'Left out', LEFT_OUT_HEAD, leftOutRows(plan.leftOut), true);
@@ -88,7 +92,7 @@ export function renderConfirmed(plan: InitialSyncPlan, result: ConfirmedResult, 
     '',
     outcome,
     '',
-    `- created ${count(result.created.length, 'document')};`,
+    `- created ${count(result.created.length, 'document')}${folderPages(result.createdPages.length)};`,
     `- overwrote ${count(result.overwritten.length, 'document')} with the file's text (same document, comments kept);`,
     `- left ${count(result.unchanged.length, 'document')} as they were: they already held the file's text;`,
     ...(result.resumed ? [`- skipped ${count(result.skippedCompleted.length, 'document')} written by the run this one continued;`] : []),
@@ -130,6 +134,7 @@ export function toReversePlanReport(plan: ReversePlan, confirm: boolean): PlanRe
       trash: [],
       remove: [...plan.remove],
       paths: [...new Set([...paths(plan.create), ...paths(plan.overwrite), ...plan.remove])].sort(compare),
+      folderPages: [],
     },
     leftOut: paths(plan.leftOut),
     leftOutFiles: plan.leftOut,
@@ -220,6 +225,11 @@ function pushTable(lines: string[], title: string, head: string[], rows: string[
 }
 
 export { placeLabel };
+
+/** The folder pages, holding only their folder's name, next to the documents a run to Linear creates; nothing when there are none. */
+function folderPages(n: number): string {
+  return n === 0 ? '' : `, and ${count(n, 'folder page')} holding only ${n === 1 ? "its folder's" : "their folders'"} name`;
+}
 
 function count(n: number, noun: string, plural = `${noun}s`): string {
   return `${n} ${n === 1 ? noun : plural}`;
