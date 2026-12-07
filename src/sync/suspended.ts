@@ -523,7 +523,8 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
     const pr = previous === null || body === undefined ? undefined : (await ensurePullRequest(options.github, {head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body})).pullRequest;
     return {paths: [...paths].sort(), checks: [], code: 'head-unverified', unverified: pushUnverified, ...(pr === undefined ? {} : {pullRequest: {number: pr.number, url: pr.url}})};
   }
-  const sorted = [...paths].sort();
+  const changed = await push(context, options, ids, head, previous, bases);
+  const result: SuspendedResult = { paths: [...paths].sort(), checks: [], changed };
   const open = await findOpenPullRequest(options.github, suspendedBranch(options.config), options.config.trackedBranch);
   const old = /^<!-- suspended merge refused: head=([0-9a-f]+) base=([0-9a-f]+) status=(\d+) reason=([^\s]*) -->\r?$/m.exec(open?.body ?? '');
   const earlier = old?.[1] === head && old?.[2] === tracked ? old : null;
@@ -539,10 +540,9 @@ export async function maintainSuspended(context: RunContext, options: LaneOption
   const held = unverified.length === 0 ? '' : `\n${unverifiedNote(unverified)}\n`;
   const intro = 'Changes on hold until their checks pass.';
   const tail = `${held}${earlier === null ? '' : `\n${earlier[0]}\n`}\n${headNote(head, since, expected.observed)}\n`;
-  // Built before the push: a description GitHub would refuse leaves the lane as it was.
-  const body = suspendedPullRequestBody(intro, sorted, view.notes, tail);
-  const changed = await push(context, options, ids, head, previous, bases);
-  const result: SuspendedResult = { paths: sorted, checks: [], changed };
+  // A description GitHub would refuse is not sent: the lane reports it with what it pushed.
+  const body = fitting(() => suspendedPullRequestBody(intro, result.paths, view.notes, tail));
+  if (body === undefined) return { ...result, code: 'description-too-long' };
   const { pullRequest, opened } = await ensurePullRequest(options.github, {
     head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body,
   });
