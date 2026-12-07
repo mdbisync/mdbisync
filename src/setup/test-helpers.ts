@@ -269,6 +269,47 @@ export function fakeWorld(): FakeWorld {
 }
 
 /**
+ * A copy of a world that shares no state with it: its arrays, maps, sets,
+ * buffers, dates and objects are copied, and an object reached twice is
+ * copied once. Functions (the world's hooks) are shared; they hold no state
+ * of their own. Paired with `copyFixture`, it lets a test start from a world
+ * that another test's setup built.
+ */
+export function copyWorld(world: FakeWorld): FakeWorld {
+  const copies = new Map<unknown, unknown>();
+  const copy = (value: unknown): unknown => {
+    if (typeof value !== 'object' || value === null) return value;
+    const done = copies.get(value);
+    if (done !== undefined) return done;
+    if (Buffer.isBuffer(value)) return remember(value, Buffer.from(value));
+    if (value instanceof Uint8Array) return remember(value, value.slice());
+    if (value instanceof Date) return remember(value, new Date(value.getTime()));
+    if (value instanceof Map) {
+      const result = remember(value, new Map());
+      for (const [key, entry] of value) result.set(copy(key), copy(entry));
+      return result;
+    }
+    if (value instanceof Set) {
+      const result = remember(value, new Set());
+      for (const entry of value) result.add(copy(entry));
+      return result;
+    }
+    if (Array.isArray(value)) {
+      const result = remember(value, new Array<unknown>(value.length));
+      value.forEach((entry, index) => { result[index] = copy(entry); });
+      return result;
+    }
+    const prototype = Object.getPrototypeOf(value) as object | null;
+    if (prototype !== Object.prototype && prototype !== null) throw new Error(`copyWorld cannot copy a ${value.constructor?.name ?? 'class'} instance`);
+    const result = remember(value, Object.create(prototype) as Record<string, unknown>);
+    for (const key of Object.keys(value)) result[key] = copy((value as Record<string, unknown>)[key]);
+    return result;
+  };
+  const remember = <T>(from: unknown, to: T): T => { copies.set(from, to); return to; };
+  return copy(world) as FakeWorld;
+}
+
+/**
  * A clock for a run's waits for checks that moves only when the run sleeps:
  * a read takes no time on it and is never cut off at the grace deadline, so
  * what a run reads within its grace never depends on how fast the machine

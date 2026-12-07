@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { type TestContext, beforeEach, afterEach, describe, it } from 'node:test';
-import { type Fixture, createFixture, IDENTITY, mergeOnGitHub, remoteRef } from '../state/test-helpers.ts';
-import { fetchState, resolveStateConfig, commitIds, commitUploads, commitTree, movedRefs, pushAtomic, stateRef, readIds, readReservedIds, listTree, readBlobs, PushedKey, signIdsTrailers } from '../state/index.ts';
+import { type Fixture, copyFixture, createFixture, IDENTITY, mergeOnGitHub, remoteRef } from '../state/test-helpers.ts';
+import { Git, fetchState, resolveStateConfig, commitIds, commitUploads, commitTree, movedRefs, pushAtomic, stateRef, readIds, readReservedIds, listTree, readBlobs, PushedKey, signIdsTrailers } from '../state/index.ts';
 import { loadMapping } from '../mapping/index.ts';
 import { MAPPING_BUDGET_BYTES, MAPPING_FILE_BYTES } from '../mapping/blobs.ts';
 import { LinearClient, LinearReads, LinearStoppedError, LinearHttpError, LinearResponseLimitError } from '../linear/index.ts';
-import { fakeWorld, fakeFetch, LINEAR_API } from '../setup/test-helpers.ts';
+import { type FakeWorld, copyWorld, fakeWorld, fakeFetch, LINEAR_API } from '../setup/test-helpers.ts';
 import { resolveTargets } from '../setup/linear.ts';
 import { runCli } from '../cli.ts';
 import { INCOMPLETE_EXIT_CODE } from '../commands.ts';
@@ -53,23 +53,34 @@ describe('capture from Linear', () => {
   const config = resolveStateConfig({});
   let world: ReturnType<typeof fakeWorld>;
   let context: Parameters<typeof capture>[0];
+  /**
+   * The repositories with the initial state pushed, and the world before the run reads it: built (and checked) by
+   * the first test, copied for each later one, which reads them again as the first did.
+   */
+  let seeded: { fixture: Fixture; world: FakeWorld } | undefined;
   beforeEach(async () => {
-    fixture = await createFixture();
-    await fixture.seed(TREE);
-    const git = await fixture.clone('capture');
+    fixture = seeded === undefined ? await createFixture() : await copyFixture(seeded.fixture);
+    if (seeded === undefined) await fixture.seed(TREE);
+    const git = seeded === undefined ? await fixture.clone('capture') : new Git(join(fixture.root, 'capture'));
     const fetched = await fetchState(git, config);
     const mapping = await loadMapping(git, fetched.tracked);
-    world = fakeWorld();
-    world.linear.documents.push({ id: 'plan', title: 'plan', content: 'Original.\n', projectId: 'project-api', createdAt: '2026-01-01T00:00:00Z' });
+    if (seeded === undefined) {
+      world = fakeWorld();
+      world.linear.documents.push({ id: 'plan', title: 'plan', content: 'Original.\n', projectId: 'project-api', createdAt: '2026-01-01T00:00:00Z' });
+    } else world = copyWorld(seeded.world);
+    const unread = copyWorld(world);
     const linear = new LinearClient({ token: 'test', baseUrl: LINEAR_API, fetch: fakeFetch(world) });
     const { targets } = await resolveTargets(linear, mapping.zones.values());
     assert.ok(targets);
-    const initial = {
-      linear: await commitTree(git, { parents: [fetched.tracked], base: fetched.tracked, changes: new Map(), message: 'Initial state', identity: IDENTITY }),
-      ids: await commitIds(git, null, new Map([['docs/plan.md', { id: 'plan' }]]), IDENTITY),
-      uploads: await commitUploads(git, null, new Map(), IDENTITY, new PushedKey('client-secret', 'owner/repo')),
-    };
-    assert.equal((await pushAtomic(git, config, Object.entries(initial).map(([store, next]) => ({ ref: stateRef(config, store as 'ids' | 'linear' | 'uploads'), expected: null, next })))).ok, true);
+    if (seeded === undefined) {
+      const initial = {
+        linear: await commitTree(git, { parents: [fetched.tracked], base: fetched.tracked, changes: new Map(), message: 'Initial state', identity: IDENTITY }),
+        ids: await commitIds(git, null, new Map([['docs/plan.md', { id: 'plan' }]]), IDENTITY),
+        uploads: await commitUploads(git, null, new Map(), IDENTITY, new PushedKey('client-secret', 'owner/repo')),
+      };
+      assert.equal((await pushAtomic(git, config, Object.entries(initial).map(([store, next]) => ({ ref: stateRef(config, store as 'ids' | 'linear' | 'uploads'), expected: null, next })))).ok, true);
+      seeded = { fixture: await copyFixture(fixture), world: unread };
+    }
     context = { git, fetched: await fetchState(git, config), mapping, targets, linear, identity: IDENTITY, pushedKey: new PushedKey('client-secret', 'owner/repo') };
   });
   afterEach(() => fixture.cleanup());

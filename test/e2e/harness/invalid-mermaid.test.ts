@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { buildCorpus } from '../../corpus/generate.ts';
+import { cachedCorpus } from '../../corpus/cache.ts';
 import { compare, differingPaths } from './checks.ts';
 import type { RunContext } from './context.ts';
 import { SUBJECTS } from './subjects.ts';
@@ -9,7 +9,7 @@ import { loadScenarios } from './spec.ts';
 // L1-09 on the mid slice of the default corpus: which Mermaid documents hold
 // an invalid diagram comes from the manifest, since neither their paths nor
 // their texts say "invalid".
-const corpus = buildCorpus('a'.repeat(40));
+const corpus = cachedCorpus('a'.repeat(40));
 const mid = new Set(corpus.slices.mid);
 const manifest = { ...corpus.manifest, files: corpus.manifest.files.filter((file) => mid.has(file.path)) };
 const ctx = { live: { manifest, tree: { paths: new Map([...mid].map((path) => [path, path])) } } } as unknown as RunContext;

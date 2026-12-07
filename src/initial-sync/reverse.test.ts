@@ -18,7 +18,7 @@ import { assertWritesMatchWorld, markWorld } from '../run/test-helpers.ts';
 import { COMMANDS, INCOMPLETE_EXIT_CODE, NO_STATE_EXIT_CODE } from '../commands.ts';
 import { type RunReport } from '../run/finish.ts';
 import { FAKE_APP_IDENTITY, FAKE_APP_SLUG, type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, UPLOADS_HOST, fakeFetch, fakeWorld, virtualCheckClock } from '../setup/test-helpers.ts';
-import { type Fixture, createFixture } from '../state/test-helpers.ts';
+import { type Fixture, createFixture, seededFixture } from '../state/test-helpers.ts';
 import { LinearClient } from '../linear/index.ts';
 import { loadMapping } from '../mapping/index.ts';
 import { resolveTargets } from '../setup/linear.ts';
@@ -99,9 +99,14 @@ describe('initial sync from Linear to the tracked branch', () => {
   const summaryFile = () => join(fixture.root, 'summary.md');
 
   beforeEach(async () => {
-    fixture = await createFixture();
-    await fixture.seed(TREE);
-    cwd = (await fixture.clone('work')).dir;
+    // The seeded remote and clone every test starts from: made once, copied for each later test.
+    fixture = await seededFixture('initial sync from Linear', async () => {
+      const seeded = await createFixture();
+      await seeded.seed(TREE);
+      await seeded.clone('work');
+      return seeded;
+    });
+    cwd = join(fixture.root, 'work');
   });
   afterEach(() => fixture.cleanup());
 

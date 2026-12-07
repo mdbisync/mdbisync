@@ -1,0 +1,131 @@
+// The corpus as `buildCorpus` makes it, kept on disk between processes.
+// Building it takes about half a minute of CPU, and many test files (and
+// each part of one, see `tools/test-parts.ts`) need the same corpus; reading
+// a kept copy takes milliseconds. The copy is keyed by everything the build
+// reads: its arguments, the files of the generator, of the fixture bank and
+// of `src/` (the corpus is written through `fix`), and the Node version. A
+// change to any of them builds the corpus again. The generator's own tests
+// (`generate.test.ts`) build it directly.
+//
+// Processes that start at once and miss the same copy build it once: the
+// first takes a lock file and builds, the others wait for its copy.
+import { createHash } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deserialize, serialize } from 'node:v8';
+import { buildCorpus, type Corpus, DEFAULT_BANK, DEFAULT_SEED } from './generate.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(here, '../..');
+const CACHE = join(ROOT, 'node_modules/.cache/test-corpus');
+/** Copies kept; older ones are removed when a new one is written. */
+const KEEP = 4;
+/** How long a process waits for another one's build before it builds the corpus itself. */
+const WAIT_MS = 10 * 60_000;
+
+/** Hashes the files under `dir` (sorted by path, with their paths) that `include` takes. */
+function hashTree(hash: ReturnType<typeof createHash>, dir: string, include: (path: string) => boolean): void {
+  const paths = readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter(include)
+    .sort();
+  for (const path of paths) {
+    const content = readFileSync(path);
+    hash.update(`${relative(dir, path)}\0${content.length}\0`).update(content);
+  }
+}
+
+function keyOf(hookRevision: string, seed: string, bankDir: string): string {
+  const hash = createHash('sha256').update(JSON.stringify([process.version, hookRevision, seed, resolve(bankDir)]));
+  hash.update('\0corpus\0');
+  hashTree(hash, here, () => true);
+  hash.update('\0bank\0');
+  hashTree(hash, bankDir, () => true);
+  hash.update('\0src\0');
+  hashTree(hash, join(ROOT, 'src'), (path) => path.endsWith('.ts') && !path.endsWith('.test.ts'));
+  return hash.digest('hex').slice(0, 32);
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+const pause = new Int32Array(new SharedArrayBuffer(4));
+/** Waits without leaving this synchronous call: callers build the corpus when their module loads. */
+const sleep = (ms: number) => Atomics.wait(pause, 0, 0, ms);
+
+function read<T>(file: string): T | undefined {
+  try {
+    return deserialize(readFileSync(file)) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Writes a copy whole, then keeps only the newest copies of the folder. */
+function write(directory: string, file: string, value: unknown): void {
+  const temporary = `${file}.${process.pid}`;
+  writeFileSync(temporary, serialize(value));
+  renameSync(temporary, file);
+  const others = readdirSync(directory).filter((name) => name.endsWith('.bin')).map((name) => join(directory, name)).filter((path) => path !== file);
+  others.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  for (const old of others.slice(KEEP - 1)) rmSync(old, { force: true });
+}
+
+/**
+ * `build()`, from the copy kept in `directory` under `key` when there is
+ * one: a fresh object each call. One process at a time builds a missing
+ * copy; the others wait up to `waitMs` for it, and take over the lock of a
+ * process that is gone.
+ */
+export function kept<T>(directory: string, key: string, build: () => T, waitMs = WAIT_MS): T {
+  mkdirSync(directory, { recursive: true });
+  const file = join(directory, `${key}.bin`);
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const copy = existsSync(file) ? read<T>(file) : undefined;
+    if (copy !== undefined) return copy;
+    let handle: number | undefined;
+    try {
+      handle = openSync(lock, 'wx');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    if (handle !== undefined) {
+      try {
+        writeFileSync(handle, String(process.pid));
+        closeSync(handle);
+        const value = build();
+        write(directory, file, value);
+        return value;
+      } finally {
+        rmSync(lock, { force: true });
+      }
+    }
+    // Another process builds it. A lock whose process is gone is left over from a build that was cut short.
+    let owner = Number.NaN;
+    try {
+      owner = Number(readFileSync(lock, 'utf8').trim() || Number.NaN);
+    } catch (error) {
+      // The build finished between the two reads: the next round reads its copy.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    if (Number.isInteger(owner) && !alive(owner)) rmSync(lock, { force: true });
+    else if (Date.now() > deadline) return build();
+    else sleep(100);
+  }
+}
+
+/** `buildCorpus(hookRevision, seed, bankDir)`, from the kept copy when there is one: a fresh object each call. */
+export function cachedCorpus(hookRevision: string, seed: string = DEFAULT_SEED, bankDir: string = DEFAULT_BANK): Corpus {
+  return kept(CACHE, keyOf(hookRevision, seed, bankDir), () => buildCorpus(hookRevision, seed, bankDir));
+}

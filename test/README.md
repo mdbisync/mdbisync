@@ -79,6 +79,23 @@ compile cache in `node_modules/.cache/test-compile-cache`. With an option it
 does not take (`--experimental-test-coverage`, `--test-only`, ...), it runs
 `node --test` itself, with Node's file order and one CPU less.
 
+A file whose recorded duration in `test/durations.json` is long runs as
+several parts side by side, each in its own process with every n-th of the
+file's tests (`tools/test-parts.ts`); together the parts run each test once.
+Reports give `tools/test-parts.ts` as the location of a part's tests, while a
+failure's stack names the test file's line. `--test-shard=i/n` splits the
+files and parts by the same recorded durations, so CI's shards take about as
+long as each other. After a change that makes a file much longer or shorter,
+run the full `npm test`, then `npm run test:durations` to record the new
+durations, and commit `test/durations.json`.
+
+The generated corpus takes about half a minute of CPU to build, so test files
+read it through `cachedCorpus` (`test/corpus/cache.ts`), which keeps one copy
+in `node_modules/.cache/test-corpus` until the generator, the fixture bank or
+`src/` changes. Sync tests that start from the same repositories and initial
+sync build them once per process and copy them for each test (`copyFixture`
+and `copyWorld`).
+
 `npm test` needs no network or accounts. Scenarios that commit as a person
 go through released pre-commit hooks, which need npm 11.16.0 or newer; with
 an older npm those runs are reported as blocked by the environment.

@@ -15,8 +15,8 @@ import { assertWritesMatchWorld, markWorld } from '../run/test-helpers.ts';
 import { detectConflicts, markerCallout, MARKERS, RETITLED_COMMENT } from '../merge/index.ts';
 import { fixText } from '../format/index.ts';
 import { type RunReport } from '../run/finish.ts';
-import { type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, UPLOADS_HOST, fakeFetch, fakeWorld, touch } from '../setup/test-helpers.ts';
-import { type Fixture, createFixture, mergeOnGitHub } from '../state/test-helpers.ts';
+import { type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, UPLOADS_HOST, copyWorld, fakeFetch, fakeWorld, touch } from '../setup/test-helpers.ts';
+import { type Fixture, copyFixture, createFixture, mergeOnGitHub } from '../state/test-helpers.ts';
 import { CONFLICT_COMMENT, MARKS } from './marks.ts';
 import { stableId } from './stable-id.ts';
 
@@ -63,15 +63,24 @@ describe('sync: conflicts through the cycle (L3)', () => {
   const reportFile = () => join(fixture.root, 'report.json');
   const summaryFile = () => join(fixture.root, 'summary.md');
 
+  /** The repositories and world right after the initial sync: built (and checked) by the first test, copied for each later one. */
+  let seeded: { fixture: Fixture; world: FakeWorld } | undefined;
   beforeEach(async () => {
-    fixture = await createFixture();
-    await fixture.seed(TREE);
-    cwd = (await fixture.clone('engine')).dir;
-    world = fakeWorld();
-    world.github.checks = new Map();
-    world.github.merge = mergeOnRemote;
-    const initial = await cli('initial-sync', { MDBISYNC_DIRECTION: 'git-to-linear', MDBISYNC_CONFIRM: 'true' });
-    assert.equal(initial.result.exitCode, 0, initial.result.stderr);
+    if (seeded !== undefined) {
+      fixture = await copyFixture(seeded.fixture);
+      cwd = join(fixture.root, 'engine');
+      world = copyWorld(seeded.world);
+    } else {
+      fixture = await createFixture();
+      await fixture.seed(TREE);
+      cwd = (await fixture.clone('engine')).dir;
+      world = fakeWorld();
+      world.github.checks = new Map();
+      world.github.merge = mergeOnRemote;
+      const initial = await cli('initial-sync', { MDBISYNC_DIRECTION: 'git-to-linear', MDBISYNC_CONFIRM: 'true' });
+      assert.equal(initial.result.exitCode, 0, initial.result.stderr);
+      seeded = { fixture: await copyFixture(fixture), world: copyWorld(world) };
+    }
     start = await rev('refs/heads/main');
     own = new Set();
     syncValues = [];

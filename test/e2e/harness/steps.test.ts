@@ -47,7 +47,7 @@ import { engineNotImplemented, environmentBlocker, firstFailedStep, hadReplaceab
 import type { WorkflowJob, WorkflowRun } from './github.ts';
 import { engineSteps, pinnedActionSha, prerequisiteErrors, readTemplate, runGroup, runWorkflows, WORKFLOW_FILES } from './workflow-files.ts';
 import { parse as parseYaml } from 'yaml';
-import { buildCorpus } from '../../corpus/generate.ts';
+import { cachedCorpus } from '../../corpus/cache.ts';
 
 const roots: string[] = [];
 const fresh = (prefix: string) => {
@@ -3703,7 +3703,7 @@ describe('subjects', () => {
   it('L3-24 counts only its twenty conflicted documents on the mid slice and names missing marks', async () => {
     const scenario = scenarios.find((candidate) => candidate.id === 'L3-24')!;
     assert.equal(scenario.slice, 'mid');
-    const corpus = buildCorpus('0'.repeat(40));
+    const corpus = cachedCorpus('0'.repeat(40));
     const mid = new Set(corpus.slices.mid);
     const marker = 'docs/reference/conflict-markers/sync-markers-code.md';
     assert.ok(mid.has(marker));

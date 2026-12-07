@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { buildCorpus } from '../../corpus/generate.ts';
+import { cachedCorpus } from '../../corpus/cache.ts';
 import { BANK_HOME } from '../../corpus/tree.ts';
 import { BANK_DIR, fixForm, linkedAssets, loadBank, readFixture } from '../../probe/bank.ts';
 import { bodyOf } from './checks.ts';
@@ -50,7 +50,7 @@ function bankInput(filter: (fixture: { class: string; construct: string }, text:
 
 function corpusInput(): OfflineInput {
   // The hook revision only fills the corpus's .pre-commit-config.yaml, which the format scenarios do not read.
-  const corpus = buildCorpus('0'.repeat(40));
+  const corpus = cachedCorpus('0'.repeat(40));
   const bank = loadBank(join(REPO_ROOT, BANK_DIR));
   // A recorded form holds for a corpus copy only while the copy is the same text (copying rewrites links
   // that lead out of the bank, and the form recorded for the old link no longer applies). An unchanged

@@ -10,8 +10,8 @@ import { runCli } from '../cli.ts';
 import { assertWritesMatchWorld, markWorld } from '../run/test-helpers.ts';
 import { detectConflicts, MARKERS } from '../merge/index.ts';
 import { type RunReport } from '../run/finish.ts';
-import { FAKE_APP_SLUG, type FakeCheck, type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, fakeFetch, fakeWorld, touch, virtualCheckClock } from '../setup/test-helpers.ts';
-import { type Fixture, createFixture, mergeOnGitHub, remoteRef } from '../state/test-helpers.ts';
+import { FAKE_APP_SLUG, type FakeCheck, type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, copyWorld, fakeFetch, fakeWorld, touch, virtualCheckClock } from '../setup/test-helpers.ts';
+import { type Fixture, copyFixture, createFixture, mergeOnGitHub, remoteRef } from '../state/test-helpers.ts';
 
 export const CANARY = 'kx-3c9d1e72';
 
@@ -64,20 +64,40 @@ export function pullRequestHarness() {
   const reportFile = () => join(fixture.root, 'report.json');
   const summaryFile = () => join(fixture.root, 'summary.md');
 
+  /**
+   * The repositories and world right after the initial sync every test starts from: built (and checked) by the
+   * first test of the process, copied for each later one.
+   */
+  let seeded: { fixture: Fixture; world: FakeWorld } | undefined;
+  /** The world's hooks, which act on this harness's current fixture. */
+  const attach = (target: FakeWorld) => {
+    target.github.merge = mergeOnRemote;
+    // A pull request whose branch was deleted still answers; its head then shows no commit here.
+    target.github.pullRequestHead = async (pr) => (await remoteRef(fixture, `refs/heads/${pr.head}`)) ?? '';
+  };
+
   beforeEach(async () => {
-    fixture = await createFixture();
-    await fixture.seed(TREE);
-    cwd = (await fixture.clone('engine')).dir;
-    world = fakeWorld();
     fetchOverride = undefined;
     concurrentMove = false;
     concurrentSyncMove = false;
-    world.github.checks = new Map();
-    world.github.merge = mergeOnRemote;
-    // A pull request whose branch was deleted still answers; its head then shows no commit here.
-    world.github.pullRequestHead = async (pr) => (await remoteRef(fixture, `refs/heads/${pr.head}`)) ?? '';
-    const initial = await cli('initial-sync', { MDBISYNC_DIRECTION: 'git-to-linear', MDBISYNC_CONFIRM: 'true' });
-    assert.equal(initial.result.exitCode, 0, initial.result.stderr);
+    if (seeded !== undefined) {
+      fixture = await copyFixture(seeded.fixture);
+      world = copyWorld(seeded.world);
+      attach(world);
+    } else {
+      fixture = await createFixture();
+      await fixture.seed(TREE);
+      await fixture.clone('engine');
+      world = fakeWorld();
+      world.github.checks = new Map();
+      attach(world);
+    }
+    cwd = join(fixture.root, 'engine');
+    if (seeded === undefined) {
+      const initial = await cli('initial-sync', { MDBISYNC_DIRECTION: 'git-to-linear', MDBISYNC_CONFIRM: 'true' });
+      assert.equal(initial.result.exitCode, 0, initial.result.stderr);
+      seeded = { fixture: await copyFixture(fixture), world: copyWorld(world) };
+    }
     start = await rev('refs/heads/main');
     syncValues = [];
     normalValues = [];

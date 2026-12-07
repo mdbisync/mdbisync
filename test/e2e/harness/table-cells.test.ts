@@ -5,13 +5,13 @@ import { it } from 'node:test';
 import { planInitialSync } from '../../../src/initial-sync/plan.ts';
 import { toPlanReport } from '../../../src/initial-sync/summary.ts';
 import { collectAnnotations, mapFiles, resolveZones } from '../../../src/mapping/index.ts';
-import { buildCorpus } from '../../corpus/generate.ts';
+import { cachedCorpus } from '../../corpus/cache.ts';
 import type { RunContext } from './context.ts';
 import { bodyOf, compare, differingPaths } from './checks.ts';
 import { loadScenarios } from './spec.ts';
 import { BEFORE_VIEW, resolveSubject } from './subjects.ts';
 
-const corpus = buildCorpus('0'.repeat(40));
+const corpus = cachedCorpus('0'.repeat(40));
 const mid = new Set(corpus.slices.mid);
 const midEntries = corpus.manifest.files.filter((entry) => mid.has(entry.path));
 const textOf = (path: string) => corpus.files.find((file) => file.path === path)!.content.toString('utf8');

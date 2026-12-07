@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildCorpus } from '../../corpus/generate.ts';
+import { cachedCorpus } from '../../corpus/cache.ts';
 import { linkDestinations, linkedFile } from './checks.ts';
 import { buildRunTree } from './corpus.ts';
 import { runNames } from './isolation.ts';
@@ -97,7 +97,7 @@ describe('run tree links', () => {
   });
 
   it('gives every link of the generated full slice its corpus target in the run', () => {
-    const generated = buildCorpus('0'.repeat(40));
+    const generated = cachedCorpus('0'.repeat(40));
     const text = new Map(generated.files.map((file) => [file.path, file.content.toString('utf8')]));
     const paths = generated.slices.full;
     const sliceReadmes = new Map(paths.filter((path) => /(^|\/)README\.md$/.test(path)).map((path) => [path, text.get(path) ?? '']));

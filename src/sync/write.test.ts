@@ -15,8 +15,8 @@ import { type RunReport } from '../run/finish.ts';
 import { Git, PushedKey, commitTree, type IdEntry } from '../state/index.ts';
 import { CONTENT_LIMIT, fixText } from '../format/index.ts';
 import { markerCallout, MARKERS } from '../merge/index.ts';
-import { type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, UPLOADS_HOST, fakeFetch, fakeWorld, touch } from '../setup/test-helpers.ts';
-import { type Fixture, IDENTITY, createFixture, fakeLfsServer, mergeOnGitHub, signTip } from '../state/test-helpers.ts';
+import { type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, UPLOADS_HOST, copyWorld, fakeFetch, fakeWorld, touch } from '../setup/test-helpers.ts';
+import { type Fixture, IDENTITY, copyFixture, createFixture, fakeLfsServer, mergeOnGitHub, signTip } from '../state/test-helpers.ts';
 import { matchesVerifiedObservedBody, observedDigest } from './recorded.ts';
 import { mergeLocally } from './merge.ts';
 import { MERGE_RECORD_MESSAGE, PARTIAL_RECORD_MESSAGE } from './write.ts';
@@ -67,26 +67,40 @@ describe('sync: the tracked branch to Linear', () => {
   const reportFile = () => join(fixture.root, 'report.json');
   const summaryFile = () => join(fixture.root, 'summary.md');
 
-  async function seedWorld(tree: Record<string, string>) {
-    fixture = await createFixture();
-    await fixture.seed(tree);
-    cwd = (await fixture.clone('engine')).dir;
+  /** The repositories and world right after the initial sync of `TREE`, which most tests start from: built once, copied for each. */
+  let seeded: { fixture: Fixture; world: FakeWorld } | undefined;
+
+  function start(next: Fixture, nextWorld: FakeWorld) {
+    fixture = next;
+    world = nextWorld;
+    cwd = join(fixture.root, 'engine');
     personDir = join(fixture.root, 'person');
-    await new Git(fixture.root).run(['clone', '--quiet', fixture.url, personDir]);
     person = new Git(personDir, {
       GIT_AUTHOR_NAME: IDENTITY.name,
       GIT_AUTHOR_EMAIL: IDENTITY.email,
       GIT_COMMITTER_NAME: IDENTITY.name,
       GIT_COMMITTER_EMAIL: IDENTITY.email,
     });
-    world = fakeWorld();
     fetchOverride = undefined;
+  }
+
+  async function seedWorld(tree: Record<string, string>) {
+    if (tree === TREE && seeded !== undefined) {
+      start(await copyFixture(seeded.fixture), copyWorld(seeded.world));
+      return;
+    }
+    const created = await createFixture();
+    await created.seed(tree);
+    await created.clone('engine');
+    await new Git(created.root).run(['clone', '--quiet', created.url, join(created.root, 'person')]);
+    start(created, fakeWorld());
     world.linear.projects.push({ id: 'project-archive', name: 'Archive', teamIds: ['team-eng'] });
     const initial = await cli('initial-sync', { MDBISYNC_DIRECTION: 'git-to-linear', MDBISYNC_CONFIRM: 'true' });
     assert.equal(initial.result.exitCode, 0, initial.result.stderr);
     // An initial sync from git names no file from a title.
     assert.deepEqual(initial.report.leftOutRules, []);
     assert.equal(initial.report.paths, null);
+    if (tree === TREE) seeded = { fixture: await copyFixture(fixture), world: copyWorld(world) };
   }
   beforeEach(() => seedWorld(TREE));
   afterEach(() => fixture.cleanup());

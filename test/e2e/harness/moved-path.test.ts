@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildCorpus } from '../../corpus/generate.ts';
+import { cachedCorpus } from '../../corpus/cache.ts';
 import type { RunContext } from './context.ts';
 import { annotatedFolders, buildRunTree, inheritedTeam, selectTeams } from './corpus.ts';
 import { runNames } from './isolation.ts';
@@ -16,7 +16,7 @@ import { loadScenarios } from './spec.ts';
 import { projectFolderOf, projectFolders, targetPath } from './step-helpers.ts';
 import { movedPath } from './subjects.ts';
 
-const corpus = buildCorpus('0'.repeat(40));
+const corpus = cachedCorpus('0'.repeat(40));
 const readmes = new Map(corpus.files.filter((file) => file.path.endsWith('README.md')).map((file) => [file.path, file.content.toString('utf8')]));
 const names = runNames('abc123');
 const scenarios = loadScenarios();

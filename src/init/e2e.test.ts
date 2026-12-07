@@ -7,14 +7,14 @@ import { runCli } from '../cli.ts';
 import { readAnnotation } from '../mapping/annotations.ts';
 import { createFixture } from '../state/test-helpers.ts';
 import { fakeWorld, fakeFetch, GITHUB_API, LINEAR_API } from '../setup/test-helpers.ts';
-import { buildCorpus } from '../../test/corpus/generate.ts';
+import { cachedCorpus } from '../../test/corpus/cache.ts';
 import type { RunReport } from '../run/finish.ts';
 
 const SHA = '1234567890abcdef1234567890abcdef12345678';
 test('init output passes setup and L1-03 dry-run assertions on mini documents', async (t) => {
   const fixture = await createFixture();
   t.after(() => fixture.cleanup());
-  const corpus = buildCorpus(SHA);
+  const corpus = cachedCorpus(SHA);
   const paths = new Set(corpus.slices.mini);
   const files: Record<string, string | Buffer> = {};
   const args = ['init', '--release-sha', SHA, '--no-security-hooks'];

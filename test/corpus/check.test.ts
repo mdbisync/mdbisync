@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkCorpus, checkLinearForm, checkLintExpectations } from "./check.ts";
 import { SHARED_IMAGE_USERS } from "./model.ts";
-import { buildCorpus, writeCorpus, type Manifest } from "./generate.ts";
+import { writeCorpus, type Manifest } from "./generate.ts";
+import { cachedCorpus } from "./cache.ts";
 import { midRegressions } from "./slices.ts";
 
 const checker = fileURLToPath(new URL("./check.ts", import.meta.url));
@@ -18,7 +19,7 @@ let manifest: Manifest;
 
 before(() => {
   root = mkdtempSync(join(tmpdir(), "corpus-check-"));
-  writeCorpus(buildCorpus("a".repeat(40)), root, false);
+  writeCorpus(cachedCorpus("a".repeat(40)), root, false);
   manifest = JSON.parse(readFileSync(join(root, "corpus-slices", "manifest.json"), "utf8")) as Manifest;
 });
 

@@ -19,7 +19,8 @@ import { collectAnnotations } from '../../src/mapping/index.ts';
 import { type RunReport } from '../../src/run/finish.ts';
 import { type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, UPLOADS_HOST, fakeFetch, fakeWorld } from '../../src/setup/test-helpers.ts';
 import { type Fixture, createFixture } from '../../src/state/test-helpers.ts';
-import { type Corpus, buildCorpus } from '../corpus/generate.ts';
+import { type Corpus } from '../corpus/generate.ts';
+import { cachedCorpus } from '../corpus/cache.ts';
 
 /** A relative folder standing in for the fake's upload host while the fake formats content. */
 const UPLOAD_PLACEHOLDER = 'uploaded-file-placeholder/';
@@ -57,7 +58,7 @@ describe('confirmed initial sync over the generated corpus (offline)', () => {
   let corpus: Corpus;
   before(() => {
     // The hook revision only fills the corpus's .pre-commit-config.yaml, which this test replaces.
-    corpus = buildCorpus("a".repeat(40));
+    corpus = cachedCorpus("a".repeat(40));
   });
 
   for (const slice of ['mini', 'bank', 'mid'] as const) {
@@ -196,7 +197,7 @@ describe('confirmed initial sync over the generated corpus (offline)', () => {
 describe('confirmed initial sync from Linear over the generated corpus (offline)', () => {
   let corpus: Corpus;
   before(() => {
-    corpus = buildCorpus("a".repeat(40));
+    corpus = cachedCorpus("a".repeat(40));
   });
 
   for (const slice of ['mini', 'mid'] as const) {

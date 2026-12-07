@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { runFix } from '../../../src/format/command.ts';
 import { Git } from '../../../src/state/index.ts';
-import { buildCorpus } from '../../corpus/generate.ts';
+import { cachedCorpus } from '../../corpus/cache.ts';
 import { buildRunTree, parseManifest, type Manifest } from './corpus.ts';
 import { runNames } from './isolation.ts';
 import { relinkRunTree } from './run-links.ts';
@@ -20,7 +20,7 @@ function put(root: string, path: string, text: string | Buffer): void {
 test('the mid soak baseline passes the all-files formatter without removing negative fixtures from other scenarios', () => {
   const root = mkdtempSync(join(tmpdir(), 'soak-corpus-'));
   try {
-    const corpus = buildCorpus('0'.repeat(40));
+    const corpus = cachedCorpus('0'.repeat(40));
     const texts = new Map(corpus.files.filter((file) => file.kind === 'markdown' && Buffer.from(file.content.toString()).equals(file.content)).map((file) => [file.path, file.content.toString()]));
     const readmes = new Map([...texts].filter(([path]) => /(^|\/)README\.md$/.test(path)));
     const original = relinkRunTree(buildRunTree({ slice: 'mid', paths: corpus.slices.mid }, readmes, runNames('abcdef')), texts);

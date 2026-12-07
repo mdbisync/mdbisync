@@ -17,8 +17,8 @@ import { assertWritesMatchWorld, markWorld } from '../run/test-helpers.ts';
 import { INCOMPLETE_EXIT_CODE, NO_STATE_EXIT_CODE } from '../commands.ts';
 import { type RunReport } from '../run/finish.ts';
 import { Git, type IdEntry, UPLOADS_REBUILDING, UPLOADS_REBUILT } from '../state/index.ts';
-import { type FakeWorld, GITHUB_API, LINEAR_API, fakeFetch, fakeWorld, touch } from '../setup/test-helpers.ts';
-import { type Fixture, IDENTITY, TEST_PUSHED_KEY, createFixture, remoteRef, mergeOnGitHub } from '../state/test-helpers.ts';
+import { type FakeWorld, GITHUB_API, LINEAR_API, copyWorld, fakeFetch, fakeWorld, touch } from '../setup/test-helpers.ts';
+import { type Fixture, IDENTITY, TEST_PUSHED_KEY, copyFixture, createFixture, remoteRef, mergeOnGitHub } from '../state/test-helpers.ts';
 import { MERGE_RECORD_MESSAGE } from './write.ts';
 import { observedBlobs, verifiedObservedDigest } from './recorded.ts';
 
@@ -66,27 +66,45 @@ describe('sync: lost state and deleted branches', () => {
 
   /** Seeds the remote, one commit per tree, and runs initial sync and the runs that settle it. */
   async function start(seeds: ReadonlyArray<Record<string, string | Buffer>>) {
-    fixture = await createFixture();
-    for (const seed of seeds) await fixture.seed(seed);
-    cwd = (await fixture.clone('engine')).dir;
+    const standard = seeds.length === 1 && seeds[0] === TREE;
+    fetchOverride = undefined;
+    movedByOthers = [];
+    if (standard && seeded !== undefined) {
+      fixture = await copyFixture(seeded.fixture);
+      world = copyWorld(seeded.world);
+      // As `settle` left them: every check passes.
+      passAllChecks();
+    } else {
+      fixture = await createFixture();
+      for (const seed of seeds) await fixture.seed(seed);
+      await fixture.clone('engine');
+      await new Git(fixture.root).run(['clone', '--quiet', fixture.url, join(fixture.root, 'person')]);
+      world = fakeWorld();
+      world.github.checks = new Map();
+      world.github.merge = mergeOnRemote;
+    }
+    cwd = join(fixture.root, 'engine');
     personDir = join(fixture.root, 'person');
-    await new Git(fixture.root).run(['clone', '--quiet', fixture.url, personDir]);
     person = new Git(personDir, {
       GIT_AUTHOR_NAME: IDENTITY.name,
       GIT_AUTHOR_EMAIL: IDENTITY.email,
       GIT_COMMITTER_NAME: IDENTITY.name,
       GIT_COMMITTER_EMAIL: IDENTITY.email,
     });
-    world = fakeWorld();
-    fetchOverride = undefined;
-    movedByOthers = [];
-    world.github.checks = new Map();
-    world.github.merge = mergeOnRemote;
+    if (standard && seeded !== undefined) return;
     const initial = await cli('initial-sync', { MDBISYNC_DIRECTION: 'git-to-linear', MDBISYNC_CONFIRM: 'true' });
     assert.equal(initial.result.exitCode, 0, initial.result.stderr);
     // Settle: Linear's form of the initial text reaches the tracked branch and the state converges.
     await settle();
+    if (standard) {
+      // The checks `settle` passes are a proxy, which a copy cannot hold; a copy passes them again instead.
+      world.github.checks = new Map();
+      seeded = { fixture: await copyFixture(fixture), world: copyWorld(world) };
+      passAllChecks();
+    }
   }
+  /** The repositories and world after `start([TREE])`: built (and checked) by the first test that needs them, copied for each later one. */
+  let seeded: { fixture: Fixture; world: FakeWorld } | undefined;
 
   beforeEach(() => start([TREE]));
   afterEach(() => fixture.cleanup());

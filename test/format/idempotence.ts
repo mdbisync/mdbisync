@@ -19,9 +19,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 import { fixText, linkedFileCheck, lintText } from '../../src/format/index.ts';
-import { buildCorpus } from '../corpus/generate.ts';
+import { cachedCorpus } from '../corpus/cache.ts';
 
-const corpus = buildCorpus('0'.repeat(40));
+const corpus = cachedCorpus('0'.repeat(40));
 const paths = new Set(corpus.files.map((file) => file.path));
 const markdown = corpus.files.filter((file) => file.synced && file.kind === 'markdown');
 

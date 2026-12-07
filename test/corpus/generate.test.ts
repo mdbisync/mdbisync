@@ -10,6 +10,7 @@ import { linkTargets, rewrite, targetPath } from "./bank.ts";
 import { checkCorpus } from "./check.ts";
 import { INVALID_DIAGRAM_NOTE, longTitle } from "./documents.ts";
 import { buildCorpus, DEFAULT_SEED, writeCorpus } from "./generate.ts";
+import { cachedCorpus } from "./cache.ts";
 import { parse } from "yaml";
 import { CONTENT_LIMIT, gitattributes, SHARED_IMAGE_USERS } from "./model.ts";
 import { Rng } from "./rng.ts";
@@ -26,6 +27,11 @@ function corpus(): ReturnType<typeof buildCorpus> {
   defaultCorpus ??= buildCorpus("a".repeat(40));
   return defaultCorpus;
 }
+
+// First, while no test has read (or changed) the default corpus.
+test("the kept corpus the other test files read is the corpus the generator builds", () => {
+  assert.deepEqual(cachedCorpus("a".repeat(40)), corpus());
+});
 
 test("every published slice carries the marker workflow for pull requests and tracked branches", () => {
   const data = corpus();
