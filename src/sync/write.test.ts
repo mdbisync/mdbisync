@@ -1512,7 +1512,33 @@ describe('sync: the tracked branch to Linear', () => {
       });
     }
 
-    it('the conflict mark of such a page goes when git removes its README and the folder keeps its page', async () => {
+    it('the conflict mark of such a page comes back after a security finding on its text is fixed, and its observation follows the mark', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      // A security hook this harness cannot run refuses every text: the page's next edit shows the blocked mark.
+      await commit({ '.pre-commit-config.yaml': `${PRE_COMMIT}  - repo: local\n    hooks:\n      - id: text-check\n        alias: security\n        name: Text check\n        entry: node check.mjs\n        language: system\n` });
+      page.content = `# guides\n\nWritten again in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.blocked);
+      // Without the hook capture takes the text in and sets the conflict mark again. That mark is the sync's own: the
+      // page's observation follows the update time it leaves, so the next capture takes no edit of the page in.
+      await commit({ '.pre-commit-config.yaml': PRE_COMMIT });
+      assert.equal((await sync()).result.exitCode, 0);
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      assert.equal((await ids())['eng/notes/guides/README.md']?.observedDigest, observedDigest({ content: page.content, updatedAt: page.updatedAt as string }));
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      await settled();
+    });
+
+    for (const refused of [false, true]) it(`the conflict mark of such a page goes when git removes its README and the folder keeps its page${refused ? ', after a refused clear' : ''}`, async () => {
       await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
       await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
       assert.equal((await sync()).result.exitCode, 0);
@@ -1525,6 +1551,21 @@ describe('sync: the tracked branch to Linear', () => {
       assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
       // git resolves the conflict by removing the README: the page stays as the folder's, with its heading and own icon.
       await commit({ 'eng/notes/guides/README.md': null });
+      if (refused) {
+        // Linear refuses the icon's restore once: the page keeps its text and its entry, and the next run clears it.
+        let once = false;
+        world.linear.writes.reject = (operation, variables) => {
+          if (once || operation !== 'UpdateDocument' || variables.id !== page.id || (variables.input as { icon?: unknown } | undefined)?.icon === undefined) return false;
+          once = true;
+          return true;
+        };
+        const partial = await sync();
+        delete world.linear.writes.reject;
+        assert.equal(once, true);
+        assert.equal(partial.report.complete, false);
+        assert.match(page.content ?? '', /Written in Linear\./);
+        assert.notEqual((await ids())['eng/notes/guides/README.md']?.saved, undefined);
+      }
       await settle();
       assert.equal(page.content, '# guides\n');
       assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });

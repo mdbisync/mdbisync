@@ -1176,29 +1176,41 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
           const blob = observedOids.get(path) ?? recordedOids.get(path);
           const digest = verifiedObservedDigest(context.pushedKey, path, blob, before);
           const canRefresh = digest !== undefined && digest === observedDigest(doc);
+          const persistEntry = async (entry: IdEntry, cleared?: LinearDocument) => {
+            // Clearing a mark can advance updatedAt. Refresh the digest only from a response holding the
+            // same accepted body, because a Linear edit may have arrived while the mark was cleared.
+            if (canRefresh && cleared !== undefined && matchesObservedBody(cleared, doc)) {
+              entry = {...entry, ...observedFields(context.pushedKey, path, blob, cleared)};
+            }
+            ids.set(path, entry);
+            const tip = await commitIds(git, result.state.ids, ids, identity, {reserved, superseded, message:'Capture document marks'});
+            const updated = {...next, ids:tip};
+            const saved = await pushAtomic(git, options.config, (['linear', 'ids', 'uploads'] as const).map((store) => ({ref:stateRef(options.config, store), expected:result.state[store], next:updated[store]})));
+            if (!saved.ok) { result.ok = false; result.code = 'state-moved'; throw lostLease; }
+            result.state = updated;
+          };
           const outcome = await reconcileDocumentMark({document: doc, entry: before, linear, blocked, gitConflict: gitConflict(before),
             includeUpdatedBody: before.saved !== undefined && blocked.length === 0 && canRefresh,
             onConflictNotice: (change) => result.conflictNotices[change].push(path),
-            persistEntry: async (entry, cleared) => {
-              // Clearing a mark can advance updatedAt. Refresh the digest only from a response holding the
-              // same accepted body, because a Linear edit may have arrived while the mark was cleared.
-              if (canRefresh && cleared !== undefined && matchesObservedBody(cleared, doc)) {
-                entry = {...entry, ...observedFields(context.pushedKey, path, blob, cleared)};
-              }
-              ids.set(path, entry);
-              const tip = await commitIds(git, result.state.ids, ids, identity, {reserved, superseded, message:'Capture document marks'});
-              const updated = {...next, ids:tip};
-              const saved = await pushAtomic(git, options.config, (['linear', 'ids', 'uploads'] as const).map((store) => ({ref:stateRef(options.config, store), expected:result.state[store], next:updated[store]})));
-              if (!saved.ok) { result.ok = false; result.code = 'state-moved'; throw lostLease; }
-              result.state = updated;
-            },
+            persistEntry,
           });
+          // A page held over git's left-out README is known only by its observation: a mark set on it moves its update
+          // time (the icon, the comment), so the page is read again and the observation follows when it still holds
+          // the text observed. Otherwise the next capture would take the mark for an edit of the page.
+          let leftAt = outcome.updatedDocument?.updatedAt;
+          if (gitConflict(before) && canRefresh && (outcome.updated || outcome.commented)) {
+            const after = await linear.getDocument(doc.id, {withContent: true});
+            if (after !== null && after.updatedAt !== doc.updatedAt) {
+              await persistEntry(ids.get(path)!, after);
+              leftAt = after.updatedAt;
+            }
+          }
           // Later steps read decorations from this map (the suspended mark saves the document's own): keep it current.
           if (outcome.updated) {
             const mark = outcome.state === 'clear' ? before.saved : MARKS[outcome.state];
             const listed = documents.get(doc.id);
             // The write's own answer carries the version it left, which the hold step compares with Linear's.
-            const version = outcome.updatedDocument === undefined ? {} : {updatedAt: outcome.updatedDocument.updatedAt};
+            const version = leftAt === undefined ? {} : {updatedAt: leftAt};
             if (mark !== undefined && listed !== undefined) documents.set(doc.id, {...listed, icon: mark.icon, color: mark.color, ...version});
           }
         }

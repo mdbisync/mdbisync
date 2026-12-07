@@ -1304,7 +1304,6 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const kept = keptPages.get(change.path);
     if (kept !== undefined) {
       if (!(await keepPage(change))) return false;
-      await clearKeptMark(change);
       // The page holds the heading now: its id is the folder's (one id in both stores is refused).
       nextIds.delete(change.path);
       nextFolders.set(kept, { id: change.id });
@@ -1682,18 +1681,17 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   }
 
   /**
-   * A removed folder text's page kept as its folder's page holds the generated heading, which shows no conflict: its
-   * mark goes before its entry, which holds the page's own icon and color. A failed clear is reported, and the mark
-   * stays, as the folder's page has no entry to keep them in.
+   * A removed folder text's page kept as its folder's page is to hold the generated heading, which shows no conflict:
+   * its mark goes first, while its entry still holds the page's own icon and color. A failed clear fails the change,
+   * so the entry stays and the next run clears it; the page's observation follows what the clear did.
    */
-  async function clearKeptMark(change: TrashChange): Promise<void> {
+  async function clearKeptMark(change: TrashChange, document: LinearDocument, heading: string): Promise<void> {
     const entry = nextIds.get(change.path);
     if (entry?.saved === undefined) return;
     try {
-      const document = await linear.getDocument(change.id, { withContent: true });
-      if (document === null || document.content === undefined) return;
       await reconcileDocumentMark({
-        document,
+        // The mark is planned for the text the page is about to hold.
+        document: { ...document, content: heading },
         entry,
         linear,
         onConflictNotice: (notice) => result.conflictNotices[notice].push(change.path),
@@ -1703,10 +1701,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
         },
       });
     } catch (error) {
-      if (error instanceof MarkdownLimitError) return;
-      if (!(error instanceof LinearError)) throw error;
-      if (error instanceof LinearStoppedError) result.stopped = error.reason;
-      else result.failed.push({ path: change.path, operation: error.operation, error: describeLinearError(error) });
+      if (error instanceof LinearError && !(error instanceof LinearStoppedError)) await followObservation(change.path, document, change.path);
+      throw error;
     }
   }
 
@@ -1768,6 +1764,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     if (document === null || document.trashed || document.archivedAt !== null) return skip(change.path, 'missing-in-linear');
     if (movedSinceCapture(document) || !(await unchangedSinceCapture(document, change.path))) return skip(change.path, 'edited-in-linear');
     const heading = generatedHeading(document.title);
+    await clearKeptMark(change, document, heading);
     if (!isGeneratedHeading(document.title, document.content ?? '')) {
       await checkpoint('after-reread-before-write');
       await timed(() => linear.updateDocument(change.id, { content: heading }), rereadAt);
