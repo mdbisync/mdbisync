@@ -160,8 +160,28 @@ export async function unverifiedPaths(git: Git, before: Oid | string, after: Oid
 
 /** Replace the previous scope notice rather than accumulating stale path lists. */
 export function withUnverifiedNote(body: string, paths: readonly string[]): string {
+  const note = `\n\n${unverifiedNote(paths)}\n`;
   const kept = body.split('\n').filter(line => !line.startsWith('The sync does not merge this pull request:')).join('\n').trimEnd();
-  return `${kept}\n\n${unverifiedNote(paths)}\n`;
+  return `${shortened(kept, BODY_LIMIT - note.length)}${note}`;
+}
+
+/**
+ * A description cut to `room` characters by its list lines (a quoted name each), the last first: each list keeps a
+ * `- and N more` count of what it leaves out. The hidden notes and the paragraphs stay whole.
+ */
+function shortened(body: string, room: number): string {
+  if (body.length <= room) return body;
+  const lines = body.split('\n');
+  let length = body.length;
+  for (let at = lines.length - 1; at >= 0 && length > room; at -= 1) {
+    if (!(lines[at] as string).startsWith('- `')) continue;
+    const count = /^- and (\d+) more$/.exec(lines[at + 1] ?? '');
+    const before = (lines[at] as string).length + (count === null ? 0 : 1 + (lines[at + 1] as string).length);
+    const counted = `- and ${count === null ? 1 : Number(count[1]) + 1} more`;
+    lines.splice(at, count === null ? 1 : 2, counted);
+    length += counted.length - before;
+  }
+  return lines.join('\n');
 }
 
 /** A proposed branch tree must be in scope before it can start workflows on a push. */
