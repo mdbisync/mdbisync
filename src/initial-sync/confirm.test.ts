@@ -1082,6 +1082,23 @@ describe('confirmed initial sync from git to Linear', () => {
       const root = world.linear.documents.find((d) => d.id === ids['eng/A.md']?.id);
       assert.deepEqual([root?.id === child, root?.content, root?.parentDocumentId], [false, body('eng/A.md'), undefined]);
       assert.deepEqual([world.linear.documents.find((d) => d.id === child)?.content, report.initialSync?.trashed], [body('eng/0/A.md'), []]);
+      // Its id stays reserved for its file, under its folder's page, where the first sync finds it.
+      const zero = world.linear.documents.find((d) => d.id === ids['eng/0/README.md']?.id);
+      assert.equal(world.linear.documents.find((d) => d.id === child)?.parentDocumentId, zero?.id);
+      assert.equal((JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json')) as Record<string, string>)['eng/0/A.md'], child);
+
+      // git's file at the path is not the document's (edited since), so the first sync takes the document in beside
+      // it, in its folder, as for any document left out with its id reserved; git's text stays. Linear keeps one
+      // document for each file, on the first sync or the next.
+      for (let syncs = 0; syncs < 2; syncs += 1) {
+        const sync = await runCli(['sync'], { env: env({ MDBISYNC_DIRECTION: '', MDBISYNC_CONFIRM: '' }), cwd, fetch: fakeFetch(world), checkClock: virtualCheckClock() });
+        assert.equal(sync.exitCode, 0, sync.stderr);
+      }
+      const at = Object.entries(await readIds()).filter(([, entry]) => entry.id === child).map(([mapped]) => mapped);
+      assert.equal(at.length, 1);
+      assert.match(at[0] as string, /^eng\/0\/A~[0-9a-f]+\.md$/);
+      assert.match(await show('main:eng/0/A.md'), /A claim\.\[\^1\]/);
+      assert.equal(world.linear.documents.filter((d) => d.title === 'A' && d.trashed !== true).length, 2);
     });
   });
 

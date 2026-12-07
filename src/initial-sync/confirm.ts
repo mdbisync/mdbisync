@@ -857,6 +857,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const renamedAway = (path: string) => adoptedIds.has(path) && recordedFor(path) !== path;
     const synced = new Set([...result.created, ...result.overwritten, ...result.unchanged, ...result.skippedCompleted]
       .filter((path) => asGiven(path) || renamedAway(path)));
+    // A document an unfinished run left waiting for a file this run leaves out goes under its folder's page too, where
+    // the first sync takes it in at the file's path (its id stays reserved for it). Not a folder's text: its folder gets
+    // a page of its own.
+    const waitingLeftOut = new Map((plan.waitingForLeftOut ?? []).filter(({ path }) => nested.has(path) && !textFolders.has(path))
+      .map(({ path, documentId }) => [path, documentId]));
     try {
       // Linear's listing before the writes, with each document as this run's write or read left it: no second listing.
       const written = new Map([...rememberedDocuments.values()].map((document) => [document.id, document]));
@@ -871,10 +876,10 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
       const placement = planPlacement({
         zones: sources.input.mapping.zones,
         nesting: sources.input.mapping.nesting,
-        ids: new Map([...ids].filter(([path]) => synced.has(path)).map(([path, entry]) => [path, entry.id])),
+        ids: new Map([...[...ids].filter(([path]) => synced.has(path)).map(([path, entry]) => [path, entry.id] as const), ...waitingLeftOut]),
         folders,
         // A folder text this run left out (too long, a refused upload) gets a page with only its heading.
-        synchronized: synced,
+        synchronized: new Set([...synced, ...waitingLeftOut.keys()]),
         listed: (place) => listing.get(containerKey(context, place)) ?? [],
         reservedIds: new Set(),
         newId,
@@ -1007,9 +1012,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
 
     // New documents left out while writing keep their chosen ids, which other documents may link to.
     const created = new Set([...plan.create.map((entry) => entry.path), ...createdBefore]);
-    const stillReserved = new Map(
-      result.leftOutAtWrite.filter(({ path }) => created.has(path)).map(({ path }) => [path, documentIds.get(path) as string]),
-    );
+    const stillReserved = new Map([
+      ...result.leftOutAtWrite.filter(({ path }) => created.has(path)).map(({ path }) => [path, documentIds.get(path) as string] as const),
+      // So do the documents an unfinished run left waiting for files this run leaves out.
+      ...(plan.waitingForLeftOut ?? []).map(({ path, documentId }) => [path, documentId] as const),
+    ]);
     // The record holds what Linear returned for each document written or found holding its body: the first
     // capture need not read those again when the title and place are the file's too. One a resumed run skipped
     // was not read, so it is read again.

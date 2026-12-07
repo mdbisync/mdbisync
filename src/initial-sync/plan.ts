@@ -79,6 +79,12 @@ export interface InitialSyncPlan {
    * for, when git renamed that file to `path` since. Absent: none.
    */
   adopted?: Array<{ path: string; documentId: string; from?: string }>;
+  /**
+   * Files this run leaves out whose document an unfinished run created and left waiting at the top level: the
+   * confirmed run keeps that document, moves it under its folder's page and reserves its id for the file, so the first
+   * sync takes it in at the file's path. Absent: none.
+   */
+  waitingForLeftOut?: Array<{ path: string; documentId: string }>;
   /** Folders without a text that no listed page matches: the run creates a page for each, in its place. */
   newPages?: Array<{ folder: string; place: Place }>;
   /**
@@ -328,9 +334,13 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       const owner = recordedOwners.get(document.id);
       if (owner === undefined || !live(document) || changed.has(document.id) || !waiting(place, document, titlePath(document))) continue;
       held.add(document.id);
-      // A file gone since, moved to another place or not synchronized now leaves its document as it is.
+      // A file gone since or moved to another place leaves its document as it is; one not synchronized now keeps it.
       const file = owner.file === undefined ? undefined : mappedFiles.get(owner.file);
-      if (file === undefined || file.place === undefined || placeKey(file.place) !== placeKey(place) || leftOut.has(file.path)) continue;
+      if (file === undefined || file.place === undefined || placeKey(file.place) !== placeKey(place)) continue;
+      if (leftOut.has(file.path)) {
+        (plan.waitingForLeftOut ??= []).push({ path: file.path, documentId: document.id });
+        continue;
+      }
       heldFiles.add(file.path);
       (plan.adopted ??= []).push({ path: file.path, documentId: document.id, ...(owner.recorded === file.path ? {} : { from: owner.recorded }) });
     }

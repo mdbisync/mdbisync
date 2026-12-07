@@ -350,6 +350,8 @@ describe('planInitialSync: nested title paths', () => {
     assert.ok(plan.leftOut.some((entry) => entry.path === 'eng/0/A.md'));
     assert.ok(plan.create.some((entry) => entry.path === 'eng/A.md'));
     assert.equal([...plan.overwrite, ...plan.trash, ...plan.leftOut].some((entry) => entry.documentId === 'child'), false);
+    // The confirmed run keeps it for its file: reserved, and under its folder's page.
+    assert.deepEqual(plan.waitingForLeftOut, [{ path: 'eng/0/A.md', documentId: 'child' }]);
   });
 
   it('a resumed plan counts a file whose recorded document it adopts as no new document', () => {
