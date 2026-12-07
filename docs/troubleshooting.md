@@ -375,7 +375,6 @@ clears once git's README has no markers or is removed. Once the README can
 be written, the page takes git's text again.
 
 | Rule | Meaning | What to do |
-| Rule | Meaning | What to do |
 | --- | --- | --- |
 | `duplicate-title` | Two or more files map to one document title (their names differ only in letter case or Unicode normalization). | Rename all but one of them. |
 | `title-too-long` | The title made from the file's path is longer than Linear accepts. | Use a shorter file name or folder path. |
