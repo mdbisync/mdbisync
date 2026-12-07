@@ -67,9 +67,9 @@
         "expected": "percent-encode-unsafe-segments"
       },
       {
-        "subject": "tracked.documentPath",
+        "subject": "tracked.renamedPath",
         "operator": "equal",
-        "expected": "project/Notes%3A draft%3F%2A.md"
+        "expected": "./Notes%3A draft%3F%2A.md"
       },
       {
         "subject": "documents.title",
