@@ -40,7 +40,7 @@ export interface ListedDocument {
 export interface ZoneMigrationInput {
   nesting: ZoneNesting;
   /** Repository path of the zone, empty at the root. */
-  zoneFolder?: string;
+  zoneFolder: string;
   /** Document ids of synchronized files, by path relative to the zone folder. */
   ids: ReadonlyMap<string, string>;
   /** Ids of parents of folders without a text (`folders.json`), by folder relative to the zone folder. */
@@ -149,7 +149,7 @@ interface Resolved {
  * parent it needs.
  */
 export function planZoneMigration(input: ZoneMigrationInput, limit: number, newId: () => string): ZoneMigrationPlan {
-  const zone = input.zoneFolder ?? '';
+  const zone = input.zoneFolder;
   const inZone = (path: string) => zone === '' ? path : path === '' ? zone : `${zone}/${path}`;
   const namesFile = (file: string, nesting: Nesting, title: string, id: string) => {
     const path = inZone(file);

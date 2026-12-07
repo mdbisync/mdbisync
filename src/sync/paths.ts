@@ -170,7 +170,7 @@ function encodesAnother(name: string, encode: (title: string) => string, atRoot:
   }
   if (decoded === name || /[\u0000-\u001f\u007f]/.test(decoded)) return false;
   const encoded = encode(decoded);
-  return (atRoot ? rootName(encoded) : encoded) === name;
+  return encoded === name || (atRoot && rootName(encoded) === name);
 }
 
 export function documentPath(folder: string, documentTitle: string, id: string, occupied: ReadonlySet<string>, previous?: string, invalid: (path: string) => boolean = () => false, tail = false): string {

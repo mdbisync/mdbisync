@@ -1192,10 +1192,13 @@ export const INVARIANT_CHECKS: Record<InvariantId, Check> = {
       const folder = owningFolder(path, folders);
       const state = documentState(document);
       const nested = folder === null ? undefined : nestingOf(path, folder.folder);
+      const rawTitle = folder === null ? undefined : titleOf(path, folder.folder);
+      const rootDash = folder?.folder === '' && rawTitle?.startsWith('%2D') === true
+        && nested?.parent === null && nested.title.startsWith('-');
       // A document still at the top level with its 1.0.x title path is in its place until the writer moves it:
       // capture keeps such a document at its path.
-      const legacy = state === 'active' && folder !== null && (document as LinearDocument).parentId === null
-        && pathFitsTitle(titleOf(path, folder.folder), (document as LinearDocument).title, entry.id);
+      const legacy = state === 'active' && rawTitle !== undefined && !rootDash && (document as LinearDocument).parentId === null
+        && pathFitsTitle(rawTitle, (document as LinearDocument).title, entry.id);
       const parentWrong = state !== 'active' || nested === undefined || legacy ? undefined : parentProblem(document as LinearDocument, nested);
       if (state !== 'active') problems.push(`${path}: its document is ${state === 'missing' ? 'not in Linear' : state === 'trashed' ? "in Linear's trash" : 'archived'}`);
       else if (nested !== undefined && !legacy && !pathFitsTitle(nested.title, (document as LinearDocument).title, entry.id)) problems.push(`${path}: title differs from its path`);

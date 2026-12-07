@@ -154,6 +154,12 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
   const invalid = (place: Place) => (candidate: string) => !landsInPlace(input.mapping, candidate, place);
 
   const folderOfPlace = (place: Place) => folders.get(placeKey(place)) ?? '';
+  // A document's titles, its parents' first, by id: its plain file follows them, never its title path as one string.
+  const chains = new Map(input.places.flatMap(({ documents }) => {
+    const chain = listedTitleChains(documents);
+    return documents.map((document) => [document.id, chain(document)] as const);
+  }));
+  const chainOf = (entry: { documentId: string; title: string }) => chains.get(entry.documentId) ?? [entry.title];
   // A folder's page that holds a text of its own becomes the folder's README; one that holds only its generated
   // heading keeps no file. A listing holds no text (the dry run's): its pages are planned as pages.
   const listedWith = new Map(input.places.flatMap(({ place, documents }) => documents.map((document) => [document.id, { document, place }] as const)));
@@ -166,14 +172,9 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
     }
     const path = `${page.folder}/${ANNOTATION_FILE}`;
     const folder = folderOfPlace(found.place);
-    result.create.push({ path, title: posix.relative(folder, page.folder), place: found.place, documentId: page.documentId, fileTitle: posix.relative(folder, path).slice(0, -'.md'.length) });
+    const title = chains.get(page.documentId)?.join('/') ?? found.document.title;
+    result.create.push({ path, title, place: found.place, documentId: page.documentId, fileTitle: posix.relative(folder, path).slice(0, -'.md'.length) });
   }
-  // A document's titles, its parents' first, by id: its plain file follows them, never its title path as one string.
-  const chains = new Map(input.places.flatMap(({ documents }) => {
-    const chain = listedTitleChains(documents);
-    return documents.map((document) => [document.id, chain(document)] as const);
-  }));
-  const chainOf = (entry: { documentId: string; title: string }) => chains.get(entry.documentId) ?? [entry.title];
   const plainPath = (entry: { documentId: string; title: string; place: Place }) => titleChainPath(folderOfPlace(entry.place), chainOf(entry));
   const named = new Map<string, string>();
 
@@ -362,8 +363,8 @@ export async function planLinearToGitFromRepository(context: RunContext, securit
   const { input } = await readPlanSources(context);
   const treePaths = new Set((await listTree(context.git, context.fetched.tracked)).map((entry) => entry.path));
   const plan = planLinearToGit({ ...input, treePaths });
-  if (plan.create.length === 0) {
-    // No title names a file: the hooks have nothing to read, and a run without pre-commit still gets its plan.
+  if (plan.create.length === 0 && (plan.pages?.length ?? 0) === 0) {
+    // No new file or folder name needs screening.
     await security?.close?.();
     return plan;
   }

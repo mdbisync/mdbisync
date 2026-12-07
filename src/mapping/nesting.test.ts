@@ -58,6 +58,11 @@ describe('nestingOf', () => {
     assert.deepEqual(nestingOf('%00.md'), { parent: null, title: '%00' });
   });
 
+  it('reads other escapes on root names that already start with a dash', () => {
+    assert.deepEqual(nestingOf('-draft%3A.md', true), { parent: null, title: '-draft:' });
+    assert.deepEqual(nestingOf('-notes%3A/README.md', true), { parent: null, title: '-notes:' });
+  });
+
   it('refuses a path that is not Markdown', () => {
     assert.throws(() => nestingOf('a/b.txt'));
   });

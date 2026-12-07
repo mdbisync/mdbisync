@@ -93,7 +93,7 @@ export function folderNesting(folder: string, rootZone = false): Nesting {
  * does. `%2Egithub` is titled `.github`; a name no title is written as keeps its spelling.
  */
 export function folderTitle(name: string, atRoot = false): string {
-  return decodedName(name, (title) => titleFolder(title, atRoot));
+  return decodedName(name, titleFolder, atRoot);
 }
 
 /**
@@ -101,11 +101,11 @@ export function folderTitle(name: string, atRoot = false): string {
  * `ops/runbook` and `Q3%3A goals` is `Q3: goals`. Any other name is the title as it is.
  */
 export function fileNameTitle(name: string, atRoot = false): string {
-  return decodedName(name, (title) => atRoot ? rootName(titlePath(title)) : titlePath(title));
+  return decodedName(name, titlePath, atRoot);
 }
 
 /** The title `encode` gives `name` back for; a title with a control character keeps its encoded spelling. */
-function decodedName(name: string, encode: (title: string) => string): string {
+function decodedName(name: string, encode: (title: string) => string, atRoot: boolean): string {
   let decoded: string;
   try {
     decoded = decodeURIComponent(name);
@@ -113,7 +113,9 @@ function decodedName(name: string, encode: (title: string) => string): string {
     return name;
   }
   // A name of encoded spaces only is no blank title: `%20.md` keeps its spelling.
-  return decoded !== name && decoded.trim() !== '' && !/[\u0000-\u001f\u007f]/.test(decoded) && encode(decoded) === name ? decoded : name;
+  if (decoded === name || decoded.trim() === '' || /[\u0000-\u001f\u007f]/.test(decoded)) return name;
+  const encoded = encode(decoded);
+  return encoded === name || (atRoot && rootName(encoded) === name) ? decoded : name;
 }
 
 /**
