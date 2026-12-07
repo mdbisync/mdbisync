@@ -74,9 +74,8 @@ Linear or in git. See the details in [docs/conflicts.md](docs/conflicts.md).
 ## Features
 
 - **Folders as teams and projects.** Map a folder to a Linear team or
-  project in the front matter of its `README.md`; the rest of the path
-  becomes part of the document's title in Linear (see
-  [Folder mapping](docs/usage.md#folder-mapping)).
+  project in the front matter of its `README.md`; its subfolders become
+  nested pages in Linear (see [Folder mapping](docs/usage.md#folder-mapping)).
 - **Images and files, in git and in Linear.** Images and files you add in
   git appear in Linear, and those pasted in Linear are saved to git next to
   the document (see [Images and files](docs/images-and-files.md)).
