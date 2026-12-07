@@ -380,7 +380,7 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
     // Linear's text for a folder page whose README git left out (`overLeftOut`) meets git's README as a conflict on
     // this branch, so the pull request never takes it in place of git's text. Only while the branch holds Linear's
     // text as captured: once it holds the conflict, it merges as any other file.
-    const overLeftOut = options.state.ids === null ? new Map<string, string>() : await overLeftOutProposed(git, await readIds(git, options.state.ids), head, linear, tracked);
+    const overLeftOut = options.state.ids === null ? new Map<string, Guarded>() : await overLeftOutProposed(git, await readIds(git, options.state.ids), head, linear, tracked);
     if (headTree === null || (hold === null && (overLeftOut.size > 0 || await needsTrackedMerge(git, tracked, head, noted)))) {
       // Pending edits on the sync branch and a later tracked-branch edit change
       // the same lines: the tracked branch is merged into the sync branch, both
@@ -629,32 +629,73 @@ async function mergedTree(git: Git, into: Oid, from: Oid): Promise<string | null
 }
 
 /**
+ * A README `overLeftOutProposed` guards: its path on the tracked branch, and the side whose file moves to the other's
+ * path when one side renamed its folder (`linear`: the sync branch's file to the tracked path, git renamed the folder;
+ * `git`: the tracked branch's file to the sync branch's path, Linear renamed the folder page). Null when the paths are
+ * the same, or both sides renamed it: then both paths merge as added on both sides and neither text is lost.
+ */
+interface Guarded {
+  tracked: string;
+  move: 'linear' | 'git' | null;
+}
+
+/**
  * The READMEs capture took a folder page's Linear text into over git's left-out one (`overLeftOut`) that `head`
  * proposes as captured (`linear`'s text, also as the hooks formatted it since: no person's resolution) in place of
- * the tracked branch's, each with its path on the tracked branch: the one git renamed it to (its folder moved) where
- * the tracked branch no longer has it.
+ * the tracked branch's, by their path on `head`, with their path on the tracked branch: where either side renamed the
+ * folder since their merge base, the path it renamed the README from or to.
  */
-async function overLeftOutProposed(git: Git, ids: IdMap, head: Oid, linear: Oid, tracked: Oid): Promise<Map<string, string>> {
-  const proposed = new Map<string, string>();
-  let renames: Promise<Map<string, string>> | undefined;
-  const renamedTo = async (path: string) => (await (renames ??= trackedRenames(git, head, tracked))).get(path);
+async function overLeftOutProposed(git: Git, ids: IdMap, head: Oid, linear: Oid, tracked: Oid): Promise<Map<string, Guarded>> {
+  const proposed = new Map<string, Guarded>();
+  let renames: Promise<{ git: Map<string, string>; linear: Map<string, string> }> | undefined;
+  const renamed = () => (renames ??= mergeBaseOf(git, head, tracked).then(async (base) => {
+    const [ofGit, ofLinear] = await Promise.all([renamesSince(git, base, tracked), renamesSince(git, base, head)]);
+    return { git: ofGit, linear: new Map([...ofLinear].map(([from, to]) => [to, from])) };
+  }));
+  const inTracked = async (path: string) => (await git.objectInfo(`${tracked}:${path}`))?.oid;
   for (const [path, entry] of ids) {
     if (entry.overLeftOut !== true || entry.suspended !== undefined) continue;
     const [atHead, captured] = await Promise.all([head, linear].map(async (commit) => (await git.objectInfo(`${commit}:${path}`))?.oid));
     if (atHead === undefined || captured === undefined || (atHead !== captured && !(await onlyHookFixes(git, linear, head, path)))) continue;
-    const to = (await git.objectInfo(`${tracked}:${path}`)) === null ? await renamedTo(path) : path;
-    const inGit = to === undefined ? undefined : (await git.objectInfo(`${tracked}:${to}`))?.oid;
-    if (to !== undefined && inGit !== undefined && atHead !== inGit) proposed.set(path, to);
+    let guarded: Guarded | undefined = (await inTracked(path)) === undefined ? undefined : { tracked: path, move: null };
+    if (guarded === undefined) {
+      const { git: ofGit, linear: ofLinear } = await renamed();
+      const from = ofLinear.get(path);
+      const to = ofGit.get(path) ?? (from === undefined ? undefined : ofGit.get(from));
+      if (ofGit.has(path)) guarded = { tracked: to as string, move: 'linear' };
+      else if (from !== undefined && (await inTracked(from)) !== undefined) guarded = { tracked: from, move: 'git' };
+      else if (to !== undefined) guarded = { tracked: to, move: null };
+    }
+    const inGit = guarded === undefined ? undefined : await inTracked(guarded.tracked);
+    if (guarded !== undefined && inGit !== undefined && atHead !== inGit) proposed.set(path, guarded);
   }
   return proposed;
 }
 
-/** The files the tracked branch renamed since its merge base with `head`, from their old path to their new one. */
-async function trackedRenames(git: Git, head: Oid, tracked: Oid): Promise<Map<string, string>> {
-  const base = await mergeBaseOf(git, head, tracked);
-  const fields = (await git.text(['diff', '--name-status', '-z', '-M', '--diff-filter=R', base, tracked])).split('\0');
-  const renames = new Map<string, string>();
-  for (let index = 0; index + 2 < fields.length; index += 3) renames.set(fields[index + 1] as string, fields[index + 2] as string);
+/**
+ * The files `side` renamed since `base`, from their path at `base` to their path on `side`: the renames one
+ * comparison of `base` with `side` finds (also a move made as an add and a later removal), and each commit's renames,
+ * chained, so a file edited in one commit and moved in another (a capture of a Linear edit, then of the page's
+ * rename) is found though its text at `base` and on `side` differ too much for that comparison to pair them.
+ */
+async function renamesSince(git: Git, base: Oid, side: Oid): Promise<Map<string, string>> {
+  const fields = (await git.text(['log', '--reverse', '--no-merges', '-M', '--diff-filter=R', '--name-status', '-z', '--format=', `${base}..${side}`])).split('\0');
+  /** By current path, the path at `base`. */
+  const origin = new Map<string, string>();
+  for (let index = 0; index + 2 < fields.length; index += 1) {
+    if (!/^R\d*$/.test(fields[index]?.trim() ?? '')) continue;
+    const [from, to] = [fields[index + 1] as string, fields[index + 2] as string];
+    const start = origin.get(from) ?? from;
+    origin.delete(from);
+    origin.set(to, start);
+    index += 2;
+  }
+  const renames = new Map([...origin].filter(([to, from]) => to !== from).map(([to, from]) => [from, to]));
+  const whole = (await git.text(['diff', '--name-status', '-z', '-M', '--diff-filter=R', base, side])).split('\0');
+  for (let index = 0; index + 2 < whole.length; index += 3) {
+    const [from, to] = [whole[index + 1] as string, whole[index + 2] as string];
+    if (!renames.has(from) && !origin.has(to)) renames.set(from, to);
+  }
   return renames;
 }
 
@@ -746,26 +787,29 @@ function addResolution(into: Resolution, from: Resolution): void {
  * Linear returned. Null when a conflicting file is no mapped document,
  * which cannot hold markers.
  */
-type Merger = (linearSide: Oid, gitSide: Oid, parents: [Oid, Oid], message: string, absentBase?: ReadonlyMap<string, string>) => Promise<Advanced | null>;
+type Merger = (linearSide: Oid, gitSide: Oid, parents: [Oid, Oid], message: string, absentBase?: ReadonlyMap<string, Guarded>) => Promise<Advanced | null>;
 
 function markedMerger(git: Git, idsCommit: Oid | null, identity: CommitIdentity, frozen: ReadonlySet<string>): Merger {
   let lookup: Promise<{ ids: IdMap; knownId: (path: string) => Promise<string | undefined> }> | undefined;
   const idsOnce = () => (lookup ??= readIds(git, idsCommit).then((ids) => ({ ids, knownId: knownIdLookup(git, idsCommit, ids) })));
   return async (linearSide, gitSide, parents, message, absentBase = new Map()) => {
     if (frozen.size > 0) linearSide = await treeCommit(git, await takePaths(git, linearSide, gitSide, frozen), linearSide);
-    // A file of `absentBase` whose folder git renamed meets git's at its new path: the Linear side moves it there too,
-    // unless that side holds something there already (a person's file, a folder, a file in place of a folder above
-    // it). Then it stays where it is: both paths merge as added on both sides, so what is at the new path meets git's
-    // README as a conflict, and Linear's text stays at the old path for a person to place.
-    const moved = [...absentBase].filter(([from, to]) => from !== to);
-    if (moved.length > 0) {
-      const entries = new Map((await listTree(git, linearSide)).map((entry) => [entry.path, entry]));
+    // A README of `absentBase` whose folder one side renamed meets the other side's at one path: the other side's file
+    // moves there too, unless that side holds something there already (a person's file, a folder, a file in place of
+    // a folder above it). Then it stays where it is: both paths merge as added on both sides, so what is there meets
+    // the moved README as a conflict, and the other text keeps its path for a person to place. Nothing is replaced.
+    const relocated = async (side: Oid, moves: Array<[string, string]>): Promise<Oid> => {
+      if (moves.length === 0) return side;
+      const entries = new Map((await listTree(git, side)).map((entry) => [entry.path, entry]));
       const occupied = (to: string) => entries.has(to) || [...entries.keys()].some((path) => path.startsWith(`${to}/`))
         || to.split('/').slice(0, -1).some((_, index, parts) => entries.has(parts.slice(0, index + 1).join('/')));
-      const placed = new Map(moved.filter(([, to]) => !occupied(to)).flatMap(([from, to]) => [[from, null], [to, entries.get(from) ?? null]] as const));
-      if (placed.size > 0) linearSide = await treeCommit(git, await placeEntries(git, linearSide, placed), linearSide);
-    }
-    const absent = new Set([...absentBase].flat());
+      const placed = new Map(moves.filter(([, to]) => !occupied(to)).flatMap(([from, to]) => [[from, null], [to, entries.get(from) ?? null]] as const));
+      return placed.size === 0 ? side : treeCommit(git, await placeEntries(git, side, placed), side);
+    };
+    const guarded = [...absentBase];
+    linearSide = await relocated(linearSide, guarded.flatMap(([path, { tracked, move }]) => (move === 'linear' ? [[path, tracked] as [string, string]] : [])));
+    gitSide = await relocated(gitSide, guarded.flatMap(([path, { tracked, move }]) => (move === 'git' ? [[tracked, path] as [string, string]] : [])));
+    const absent = new Set(guarded.flatMap(([path, { tracked }]) => [path, tracked]));
     const clean = absent.size > 0 ? null : await mergedTree(git, linearSide, gitSide);
     if (clean !== null) return { head: await commitMerge(git, clean, parents, message, identity), marked: [], decided: [] };
     const { ids, knownId } = await idsOnce();
