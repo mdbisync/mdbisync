@@ -220,6 +220,8 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // Markdown file the tracked branch holds, the file the new document was created from, never a script beside it.
     const reservedById = new Map([...reserved].filter(([path, id]) => !ids.has(path) && !byId.has(id) && isMarkdownPath(path) && mapping.files.has(path)).map(([path, id]) => [id, path]));
     const occupied = new Set([...entries.map((entry) => entry.path), ...ids.keys()]);
+    // Files the record holds without a document: those left out when they were written, and others git has alone.
+    const withoutDocument = new Set(entries.filter((entry) => entry.type === 'blob' && !ids.has(entry.path)).map((entry) => entry.path));
     const annotationHead = (path: string): string | undefined => {
       if (posix.basename(path) !== 'README.md' || !mapping.zones.has(folderOf(path))) return undefined;
       const prior = previous.get(path)?.toString('utf8');
@@ -408,6 +410,8 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       const target = placeId(targets, place);
       return 'projectId' in target ? target.projectId !== doc.projectId : doc.projectId !== null || target.teamId !== doc.teamId;
     };
+    const claimsLeftOut = (id: string, path: string): boolean => withoutDocument.has(path) && folderById.get(id) !== undefined
+      && `${folderById.get(id)!}/${ANNOTATION_FILE}` === path;
     const destination = (doc: LinearDocument, occupied: ReadonlySet<string>, allocated: ReadonlyMap<string, string> = new Map()) => {
       if (retained.has(doc.id)) return retained.get(doc.id)!;
       const at = placement(doc.id);
@@ -417,6 +421,9 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
         const taken = new Set([...occupied, ...allocated.keys()]);
         if (old !== undefined && allocated.get(old.path) === undefined) taken.delete(old.path);
         for (const [path, id] of allocated) if (id === doc.id) taken.delete(path);
+        // A README the record holds with no document (left out when it was written) is this folder page's text: a
+        // Linear edit of the page lands on it, for the merge to meet git's text there, never in a second file.
+        if (claimsLeftOut(doc.id, at.path) && !allocated.has(at.path)) taken.delete(at.path);
         if (!conflictsIn(at.folder, taken, (path) => invalidZone(doc, path))(at.path)) return at.path;
       }
       const folder = at === undefined ? folderFor(doc)! : at.kind === 'file' ? at.folder : posix.dirname(at.folder) === '.' ? '' : posix.dirname(at.folder);
@@ -1019,7 +1026,11 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       const converged = reread.has(id) && readsAsTracked(candidate.path, String(candidate.files.get(candidate.path)));
       // The lane takes the tracked file for it, though the record may hold this reading already.
       if (converged) (result.rereadAsTracked ??= []).push(candidate.path);
-      if (old?.path === candidate.path && !converged && await asLastAccepted(candidate)) {
+      // A README held over git's left-out one keeps git's text in the record beside the observation of Linear's
+      // (`overLeftOut`): Linear's text as observed then is no change.
+      const asObserved = old?.entry.overLeftOut === true && old.path === candidate.path
+        && verifiedObservedDigest(context.pushedKey, old.path, recordedOids.get(old.path), old.entry) === observedDigest(candidate.doc);
+      if (old?.path === candidate.path && !converged && (asObserved || await asLastAccepted(candidate))) {
         // The reading stays as recorded; the version that read it again is noted, so it is not read on every run.
         if (reread.has(id)) ids.set(old.path, {...old.entry, capturedWith: VERSION});
         continue;
@@ -1049,6 +1060,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
         if (recorded?.hash === entry.pullRewrite.hash && recorded.source !== undefined) entry.pullRewrite.source = recorded.source;
         entry.pullRewrite = signRepair(context.pushedKey, candidate.path, id, entry.pullRewrite);
       }
+      if (claimsLeftOut(id, candidate.path)) entry.overLeftOut = true;
       ids.set(candidate.path, entry);
       for (const [path, content] of candidate.files) {
         // A record can retain a git-only excluded file without sending it to

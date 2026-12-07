@@ -178,6 +178,13 @@ export function pullRequestHarness() {
     await fixture.remote.run(['update-ref', 'refs/heads/main', start, base]);
   }
 
+  /** Removes `path` from the tracked branch, as a person's commit there. */
+  async function gitRemove(path: string) {
+    const base = await rev('refs/heads/main');
+    start = await commitFile(base, path, null);
+    await fixture.remote.run(['update-ref', 'refs/heads/main', start, base]);
+  }
+
   const SUSPENDED = 'refs/heads/mdbisync/suspended';
   // A reused failure has the same report text; its authenticated job id still
   // differs on each head. Tests of changing reports use their own check fixtures.
@@ -403,6 +410,7 @@ export function pullRequestHarness() {
     commentsOf,
     openPullRequests,
     gitEdit,
+    gitRemove,
     SUSPENDED,
     FAILED,
     PASSED,

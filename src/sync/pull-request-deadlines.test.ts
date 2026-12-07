@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { MARKS } from './marks.ts';
 import { HOLD_MARK_LIMIT, HOLD_TIMED_OUT } from './hold.ts';
+import { HOOK_FIX_IDENTITY, HOOK_FIX_SUBJECT } from './fix-hooks.ts';
 import { APP_PERMISSIONS } from '../setup/app.ts';
 import { type FakeCheck, type FakeDocument, touch } from '../setup/test-helpers.ts';
 import { describe, it } from 'node:test';
@@ -11,7 +12,7 @@ import { pullRequestHarness, MANY, SYNC_BRANCH } from './pull-request-test-helpe
 describe('sync: pull request deadlines', () => {
   const h = pullRequestHarness();
   const {
-    sync, rev, show, documentOf, editInLinear, checksOn, commentsOf, openPullRequests, gitEdit, SUSPENDED, FAILED, PASSED, suspendOne, backdate, assertNoRerun,
+    sync, rev, show, documentOf, editInLinear, editRef, checksOn, commentsOf, openPullRequests, gitEdit, gitRemove, SUSPENDED, FAILED, PASSED, suspendOne, backdate, assertNoRerun,
   } = h;
 
   it('L5-26: a flaky check suspends its batch at once with no rerun request, and a rerun by a person that passes releases it', async () => {
@@ -196,6 +197,171 @@ describe('sync: pull request deadlines', () => {
     const merged = await sync();
     assert.ok(merged.report.pullRequest?.merged);
   });
+
+  // Also when the hooks format that text on the held branch before the hold ends: their fix is no person's resolution.
+  for (const hookFix of [false, true]) it(`a Linear edit of a left-out README's page that joins a held branch${hookFix ? ' and that the hooks format' : ''} still meets git's README as a conflict once the hold ends`, async () => heldReadme(hookFix ? 'hooks' : 'none'));
+
+  it('a person\'s edit of that README on the held branch is their resolution: the hold ends without a conflict', async () => heldReadme('person'));
+
+  // git renames the folder while the branch is held. What the held branch has at the new path (a person's file, or a
+  // file where the folder goes) is never replaced: it meets git's README there, and Linear's text keeps its path.
+  const OCCUPANTS = { none: '', file: ', where a person added a file', 'folder-file': ', where a person added a file in place of the folder', folder: ', where a person added a folder' } as const;
+  for (const occupant of Object.keys(OCCUPANTS) as Array<keyof typeof OCCUPANTS>) {
+    it(`a Linear edit of a left-out README's page on a held branch meets git's README at the path git renamed it to${OCCUPANTS[occupant]}`, async () => heldRename(occupant));
+  }
+
+  // Linear renames the folder page while the branch is held: capture moves the README with it, and git's README at the
+  // old path meets it at the new one. A file git has there already, or git's own rename, keeps every text too.
+  const LINEAR_RENAMES = { none: '', file: ', where git has a file', both: ', which git renamed too' } as const;
+  for (const other of Object.keys(LINEAR_RENAMES) as Array<keyof typeof LINEAR_RENAMES>) {
+    it(`a Linear edit of a left-out README's page on a held branch whose page Linear then renames meets git's README${LINEAR_RENAMES[other]}`, async () => heldLinearRename(other));
+  }
+
+  async function heldLinearRename(other: keyof typeof LINEAR_RENAMES) {
+    const [guides, manuals, handbook] = ['eng/notes/guides', 'eng/notes/manuals', 'eng/notes/handbook'];
+    const gits = '# Guides\n\n![Big](../../media/big.png)\n\nThe text git keeps.\n';
+    const one = '# One\n\nA file in the folder.\n';
+    await gitEdit('eng/media/big.png', `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n`);
+    await gitEdit(`${guides}/README.md`, gits);
+    await gitEdit(`${guides}/one.md`, one);
+    assert.equal((await sync()).result.exitCode, 0);
+    const pageId = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)[guides]?.id;
+    const page = h.world.linear.documents.find((document) => document.id === pageId) as FakeDocument;
+    await editInLinear('eng/notes/plan.md', '# Plan\n\nHeld first.\n');
+    await sync();
+    checksOn(await rev(SYNC_BRANCH), FAILED);
+    checksOn(await rev('refs/heads/main'), FAILED);
+    assert.ok((await sync()).report.pullRequest?.redMain);
+    page.content = '# guides\n\nWritten in Linear.\n';
+    touch(page);
+    assert.equal((await sync()).result.exitCode, 0);
+    // Then the page is renamed in Linear: the held branch moves the folder, README and all.
+    page.title = 'manuals';
+    touch(page);
+    assert.equal((await sync()).result.exitCode, 0);
+    assert.match(await show(`${await rev(SYNC_BRANCH)}:${manuals}/README.md`), /Written in Linear\./);
+    const person = '# Manuals\n\nA person\'s own text.\n';
+    if (other === 'file') await gitEdit(`${manuals}/README.md`, person);
+    if (other === 'both') {
+      await gitEdit(`${handbook}/README.md`, gits);
+      await gitEdit(`${handbook}/one.md`, one);
+      await gitRemove(`${guides}/README.md`);
+      await gitRemove(`${guides}/one.md`);
+    }
+    await gitEdit('ci/settings.txt', 'fixed\n');
+    checksOn(await rev('refs/heads/main'), PASSED);
+    const released = await sync();
+    const head = await rev(SYNC_BRANCH);
+    const at = async (path: string) => show(`${head}:${path}`).catch(() => undefined);
+    if (other === 'none') {
+      assert.equal(released.result.exitCode, 0, released.result.stderr);
+      assert.match(await at(`${manuals}/README.md`) ?? '', /\*\*Sync conflict: git version\*\*[\s\S]*The text git keeps\.[\s\S]*\*\*Sync conflict: Linear version\*\*[\s\S]*Written in Linear\./);
+      assert.equal(await at(`${guides}/README.md`), undefined);
+      return;
+    }
+    // Nothing is lost: each text is still on the branch, or the run waits for a person with the branch as it was.
+    if (released.report.pullRequest?.code === 'conflict') {
+      assert.match(await show(`${head}:${manuals}/README.md`), /Written in Linear\./);
+      return;
+    }
+    assert.equal(released.result.exitCode, 0, released.result.stderr);
+    const texts = [await at(`${manuals}/README.md`), await at(`${guides}/README.md`), await at(`${handbook}/README.md`)].join('\n');
+    assert.match(texts, /The text git keeps\./);
+    assert.match(texts, /Written in Linear\./);
+    if (other === 'file') assert.match(texts, /A person's own text/);
+  }
+
+  async function heldRename(occupant: keyof typeof OCCUPANTS) {
+    const [guides, manuals] = ['eng/notes/guides', 'eng/notes/manuals'];
+    const gits = '# Guides\n\n![Big](../../media/big.png)\n\nThe text git keeps.\n';
+    const one = '# One\n\nA file in the folder.\n';
+    await gitEdit('eng/media/big.png', `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n`);
+    await gitEdit(`${guides}/README.md`, gits);
+    await gitEdit(`${guides}/one.md`, one);
+    assert.equal((await sync()).result.exitCode, 0);
+    const pageId = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)[guides]?.id;
+    const page = h.world.linear.documents.find((document) => document.id === pageId) as FakeDocument;
+    await editInLinear('eng/notes/plan.md', '# Plan\n\nHeld first.\n');
+    await sync();
+    checksOn(await rev(SYNC_BRANCH), FAILED);
+    checksOn(await rev('refs/heads/main'), FAILED);
+    assert.ok((await sync()).report.pullRequest?.redMain);
+    page.content = '# guides\n\nWritten in Linear.\n';
+    touch(page);
+    assert.equal((await sync()).result.exitCode, 0);
+    const person = '# Manuals\n\nA person\'s own text.\n';
+    if (occupant === 'file') await editRef(SYNC_BRANCH, `${manuals}/README.md`, person, 'Add a README');
+    if (occupant === 'folder-file') await editRef(SYNC_BRANCH, manuals, person, 'Add a file');
+    if (occupant === 'folder') await editRef(SYNC_BRANCH, `${manuals}/README.md/inner.md`, person, 'Add a folder');
+    // git renames the folder: the same files at the new path, then the old ones removed.
+    await gitEdit(`${manuals}/README.md`, gits);
+    await gitEdit(`${manuals}/one.md`, one);
+    await gitRemove(`${guides}/README.md`);
+    await gitRemove(`${guides}/one.md`);
+    await gitEdit('ci/settings.txt', 'fixed\n');
+    checksOn(await rev('refs/heads/main'), PASSED);
+    const released = await sync();
+    const head = await rev(SYNC_BRANCH);
+    const at = async (path: string) => show(`${head}:${path}`).catch(() => undefined);
+    const linear = /Written in Linear\./;
+    const git = /The text git keeps\./;
+    if (occupant === 'none') {
+      assert.equal(released.result.exitCode, 0, released.result.stderr);
+      assert.match(await at(`${manuals}/README.md`) ?? '', /\*\*Sync conflict: git version\*\*[\s\S]*The text git keeps\.[\s\S]*\*\*Sync conflict: Linear version\*\*[\s\S]*Written in Linear\./);
+      assert.equal(await at(`${guides}/README.md`), undefined);
+      return;
+    }
+    // Nothing is lost: the person's text, git's README and Linear's text are each still on the branch, or the run waits
+    // for a person with the branch as it was.
+    const own = occupant === 'file' ? `${manuals}/README.md` : occupant === 'folder' ? `${manuals}/README.md/inner.md` : manuals;
+    const texts = [await at(`${manuals}/README.md`), await at(own), await at(`${guides}/README.md`)].join('\n');
+    if (released.report.pullRequest?.code === 'conflict') {
+      assert.match(await show(`${head}:${own}`), /A person's own text/);
+      assert.match(await show(`${head}:${guides}/README.md`), linear);
+      return;
+    }
+    assert.equal(released.result.exitCode, 0, released.result.stderr);
+    assert.match(texts, /A person's own text/);
+    assert.match(texts, git);
+    assert.match(texts, linear);
+  }
+
+  async function heldReadme(edit: 'none' | 'hooks' | 'person') {
+    const readme = 'eng/notes/guides/README.md';
+    await gitEdit('eng/media/big.png', `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n`);
+    await gitEdit(readme, '# Guides\n\n![Big](../../media/big.png)\n\nThe text git keeps.\n');
+    await gitEdit('eng/notes/guides/one.md', '# One\n\nA file in the folder.\n');
+    assert.equal((await sync()).result.exitCode, 0);
+    // The README is left out (its image is over the upload limit): the folder's page holds only its heading.
+    const pageId = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/notes/guides']?.id;
+    const page = h.world.linear.documents.find((document) => document.id === pageId) as FakeDocument;
+    assert.equal(page.content, '# guides\n');
+    // A sync pull request held by a check that fails on the tracked branch too.
+    await editInLinear('eng/notes/plan.md', '# Plan\n\nHeld first.\n');
+    await sync();
+    checksOn(await rev(SYNC_BRANCH), FAILED);
+    checksOn(await rev('refs/heads/main'), FAILED);
+    assert.ok((await sync()).report.pullRequest?.redMain);
+    // The folder's page is written in Linear while the branch is held.
+    page.content = '# guides\n\nWritten in Linear.\n';
+    touch(page);
+    const joined = await sync();
+    assert.equal(joined.result.exitCode, 0, joined.result.stderr);
+    // The held branch takes Linear's text as captured; the tracked branch is not merged into it while it is held.
+    assert.doesNotMatch(await show(`${await rev(SYNC_BRANCH)}:${readme}`), /The text git keeps/);
+    if (edit === 'hooks') await editRef(SYNC_BRANCH, readme, '# guides\n\nWritten in Linear.\n\n', HOOK_FIX_SUBJECT, undefined, HOOK_FIX_IDENTITY);
+    if (edit === 'person') await editRef(SYNC_BRANCH, readme, '# Guides\n\nThe text git keeps.\n\nWritten in Linear, merged by hand.\n', 'Merge the README by hand');
+    await gitEdit('ci/settings.txt', 'fixed\n');
+    checksOn(await rev('refs/heads/main'), PASSED);
+    const released = await sync();
+    assert.equal(released.result.exitCode, 0, released.result.stderr);
+    const head = await rev(SYNC_BRANCH);
+    if (edit === 'person') assert.equal(await show(`${head}:${readme}`), '# Guides\n\nThe text git keeps.\n\nWritten in Linear, merged by hand.\n');
+    else assert.match(await show(`${head}:${readme}`), /\*\*Sync conflict: git version\*\*[\s\S]*The text git keeps\.[\s\S]*\*\*Sync conflict: Linear version\*\*[\s\S]*Written in Linear\./);
+    checksOn(head, PASSED);
+    assert.ok((await sync()).report.pullRequest?.merged);
+    assert.match(await show(`refs/heads/main:${readme}`), /The text git keeps\.[\s\S]*Written in Linear/);
+  }
 
   it('deferred notices of a batch that timed out still say the check did not finish in time', async () => {
     const projectId = (await documentOf('eng/notes/plan.md')).projectId as string;

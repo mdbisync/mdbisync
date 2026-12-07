@@ -340,9 +340,15 @@ export interface MarkedMerge {
  * `ids` maps `linearSide`'s paths to documents. With `echo` (step 3 only),
  * a conflict Linear still holds as the sync wrote it, which the tracked
  * branch resolves, is merged from its earlier versions. It writes objects
- * only.
+ * only. `absentBase` paths merge as added on both sides.
  */
-export async function mergeWithMarkers(git: Git, linearSide: Oid, gitSide: Oid, ids: IdMap, knownId?: MergeOptions['knownId'], explicitBase?: Oid, echo = false): Promise<MarkedMerge> {
+export async function mergeWithMarkers(git: Git, linearSide: Oid, gitSide: Oid, ids: IdMap, knownId?: MergeOptions['knownId'], explicitBase?: Oid, echo = false, absentBase: ReadonlySet<string> = new Set()): Promise<MarkedMerge> {
+  // Paths whose base text one side never had (a README capture took a folder page's Linear text into while git's was
+  // left out): both sides added the file, and a difference is a conflict, never one side's edit of the other's.
+  if (absentBase.size > 0) {
+    const from = explicitBase ?? await mergeBaseOf(git, linearSide, gitSide);
+    explicitBase = await treeCommit(git, await placeEntries(git, from, new Map([...absentBase].map((path) => [path, null]))), from);
+  }
   const base = explicitBase ?? await mergeBaseOf(git, linearSide, gitSide);
   const merged = await mergeAfterHookFixes(git, linearSide, gitSide, explicitBase, explicitBase === undefined ? base : undefined);
   ({ linearSide, gitSide } = merged);
