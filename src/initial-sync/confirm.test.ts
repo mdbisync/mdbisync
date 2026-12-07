@@ -1340,6 +1340,38 @@ describe('confirmed initial sync from git to Linear', () => {
       });
     }
 
+    // The stopped run wrote a nested folder's README at the top level, waiting for its parent's page; before the resume
+    // a person makes its document too complex for the run to read, so the run leaves the README out while writing. The
+    // document it created stays the folder's one page, and the folder's files go under it.
+    it('keeps a created README document as its folder\'s only page when the resumed run leaves the README out while writing', async () => {
+      await fixture.seed({ ...NESTED, 'eng/0/B/README.md': `# Bee\n\nThe folder. ${CANARY}`, 'eng/0/B/x.md': `# X\n\nUnder bee. ${CANARY}` });
+      const world = fakeWorld();
+      const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '3' };
+      Object.assign(process.env, hooks);
+      try {
+        assert.equal((await run(world)).report.code, 'stopped');
+      } finally {
+        for (const name of Object.keys(hooks)) delete process.env[name];
+      }
+      const page = (await readIds())['eng/0/B/README.md']?.id as string;
+      const written = world.linear.documents.find((d) => d.id === page);
+      assert.deepEqual([written?.title, written?.parentDocumentId], ['B', undefined], 'the README does not wait at the top level');
+      const nested = '> '.repeat(130) + CANARY;
+      written!.content = nested;
+      touch(written!);
+
+      const { result, report } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.ok(report.initialSync?.leftOutAtWrite.some((entry) => entry.path === 'eng/0/B/README.md' && entry.rule === 'markdown-complexity'));
+      const ids = await readIds();
+      assert.equal(Object.values(ids).some((entry) => entry.id === page), false);
+      assert.equal((JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/0/B']?.id, page);
+      const live = world.linear.documents.filter((d) => d.trashed !== true);
+      assert.deepEqual(live.filter((d) => d.title === 'B').map((d) => d.id), [page], 'a second B page');
+      assert.equal(live.find((d) => d.id === ids['eng/0/B/x.md']?.id)?.parentDocumentId, page);
+      assert.equal(live.find((d) => d.id === page)?.content, nested);
+    });
+
     // A folder `eng/0/A/` added beside `eng/0/A.md` gives its page the child's title: the child is left out, and its
     // waiting document cannot go under the folder's page.
     // Only one that holds nothing but the stopped run's write goes: an edit, a comment or a page under it keeps it.
