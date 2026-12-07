@@ -3,11 +3,13 @@
 // behind the fault proxy and the test hooks on.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RemoteRequests } from './request-accounting.ts';
 import { COMMANDS, type CommandName } from '../../../src/commands.ts';
+import { cell } from '../../../src/run/summary.ts';
 import { HOOKS_DIR_ENV, HOOKS_ENV } from '../../../src/test-hooks.ts';
 import type { RunNames } from './isolation.ts';
 import { hookNpmEnv, repositoryNpmDir } from './hook-npm.ts';
@@ -43,6 +45,8 @@ export interface EngineCall {
   hooksDir: string;
   reportFile: string;
   summaryFile: string;
+  /** Reads the run's credentials at exit, including tokens learned while the engine ran. */
+  evidenceSecrets?: () => readonly string[];
   linearUrl: string;
   /** `appSlug`: the slug of the App the GitHub token is of; absent for a token of the host's own. */
   credentials: { linearClientId: string; linearClientSecret: string; githubToken: string; appSlug?: string };
@@ -135,13 +139,22 @@ export function postEntry(env: NodeJS.ProcessEnv = process.env): string {
 export function startEngine(call: EngineCall, env: NodeJS.ProcessEnv = process.env): RunningEngine {
   call.signal?.throwIfAborted();
   const started = Date.now();
+  // Keep the engine's raw files and any interrupted report write out of the run folder.
+  const rawDir = mkdtempSync(join(tmpdir(), 'mdbisync-engine-'));
+  const rawCall = { ...call, reportFile: join(rawDir, 'report.json'), summaryFile: join(rawDir, 'summary.md') };
   // A run's own engine (the `title-paths` fixture's release) comes in the call's extra environment.
-  const child = spawn(process.execPath, [engineEntry({ ...env, ...call.extraEnv }), call.command], {
-    cwd: call.cwd,
-    env: engineEnv(call, env),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
-  });
+  let child: ChildProcess;
+  try {
+    child = spawn(process.execPath, [engineEntry({ ...env, ...call.extraEnv }), call.command], {
+      cwd: call.cwd,
+      env: engineEnv(rawCall, env),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+  } catch (error) {
+    rmSync(rawDir, { recursive: true, force: true });
+    throw error;
+  }
   // Git children must stop too, before cleanup removes their remote refs.
   const stop = () => {
     if (process.platform === 'win32' || child.pid === undefined) { child.kill('SIGKILL'); return; }
@@ -161,36 +174,57 @@ export function startEngine(call: EngineCall, env: NodeJS.ProcessEnv = process.e
   child.on('error', (error) => {
     stderr += `could not start the engine: ${error.message}\n`;
   });
-  const done = new Promise<EngineResult>((resolve) => {
+  const done = new Promise<EngineResult>((resolve, reject) => {
     child.on('close', (exitCode, signal) => {
       clearTimeout(timer);
       call.signal?.removeEventListener('abort', stop);
-      const read = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
-      let report: Record<string, unknown> | null = null;
       try {
-        const text = read(call.reportFile);
-        report = text === '' ? null : (JSON.parse(text) as Record<string, unknown>);
-      } catch {
-        report = null;
+        const raw = readEngineOutput(rawDir, rawCall);
+        const result: EngineResult = {
+          command: call.command,
+          exitCode,
+          signal,
+          notImplemented: exitCode === COMMANDS[call.command].notImplementedExitCode && stderr.includes('not implemented'),
+          timedOut,
+          durationMs: Date.now() - started,
+          stdout,
+          stderr,
+          summary: raw.summary ?? '',
+          report: parseReport(raw.report),
+          ...(call.credentialFault === undefined ? {} : { credentialFault: call.credentialFault }),
+        };
+        writeEngineEvidence(call, result, [...engineSecrets(call), ...(call.evidenceSecrets?.() ?? [])], raw);
+        resolve(result);
+      } catch (error) {
+        reject(error);
       }
-      const result: EngineResult = {
-        command: call.command,
-        exitCode,
-        signal,
-        notImplemented: exitCode === COMMANDS[call.command].notImplementedExitCode && stderr.includes('not implemented'),
-        timedOut,
-        durationMs: Date.now() - started,
-        stdout,
-        stderr,
-        summary: read(call.summaryFile),
-        report,
-        ...(call.credentialFault === undefined ? {} : { credentialFault: call.credentialFault }),
-      };
-      writeEngineEvidence(call.reportFile, result, engineSecrets(call));
-      resolve(result);
     });
   });
   return { child, done, kill: stop };
+}
+
+type EngineOutputFiles = Pick<EngineCall, 'reportFile' | 'summaryFile'>;
+type EngineOutput = { report?: string | undefined; summary?: string | undefined };
+
+function readEngineOutput(rawDir: string, files: EngineOutputFiles): EngineOutput {
+  const read = (file: string): string | undefined => {
+    try { return readFileSync(file, 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return undefined;
+    }
+  };
+  try {
+    return { report: read(files.reportFile), summary: read(files.summaryFile) };
+  } finally {
+    rmSync(rawDir, { recursive: true, force: true });
+  }
+}
+
+function parseReport(text: string | undefined): EngineResult['report'] {
+  if (text === undefined) return null;
+  try { return JSON.parse(text) as EngineResult['report']; }
+  catch { return null; }
 }
 
 /** The call's secrets, which no evidence or log line may hold. */
@@ -206,29 +240,40 @@ export function maskSecrets(text: string, secrets: readonly string[]): string {
 /** At most this many characters of an engine run's stderr go into its evidence: the end, where a crash or a stop is. */
 export const STDERR_EVIDENCE_CHARS = 64 * 1024;
 
+/** Redacts JSON strings without changing the report's structure or formatting. */
+function maskReport(text: string, secrets: readonly string[]): string {
+  return text.replace(/"(?:[^"\\]|\\.)*"/g, (literal) => {
+    const value = JSON.parse(literal) as string;
+    const masked = maskSecrets(value, secrets);
+    return masked === value ? literal : JSON.stringify(masked);
+  });
+}
+
 /**
- * Keeps how a local engine run ended beside its report: `exit.json` (exit
- * code, signal, timeout, duration) and `engine.stderr`, the end of its stderr
- * with the call's secrets masked. A report file with a suffix (`report.json.1`
+ * Masks the local engine's summary and report and keeps `exit.json` (exit code,
+ * signal, timeout, duration) and the masked end of stderr. A report file with a suffix (`report.json.1`
  * of a parallel run) gives both files that suffix (`exit.1.json`,
  * `engine.1.stderr`), so parallel runs keep their own. The engine's request log
  * lines hold no content or tokens; the night scan reads the `.stderr` file for
  * content canaries like the run's other logs.
  */
-export function writeEngineEvidence(reportFile: string, result: EngineResult, secrets: readonly string[]): void {
+export function writeEngineEvidence({ reportFile, summaryFile }: EngineOutputFiles, result: EngineResult, secrets: readonly string[], raw: EngineOutput = {}): void {
+  const keep = (file: string, text: string): boolean => {
+    try { writeFileSync(file, text); return true; }
+    catch { return false; }
+  };
+  // Incomplete JSON can end partway through a credential. Keep only the exit status for it.
+  const report = raw.report === undefined ? 'missing' : result.report === null ? 'unreadable'
+    : keep(reportFile, maskReport(raw.report, secrets)) ? 'read' : 'unwritten';
+  if (raw.summary !== undefined) keep(summaryFile, maskSecrets(raw.summary, [...secrets, ...secrets.map(cell)]));
   const suffix = /^report\.json\.(.+)$/.exec(basename(reportFile))?.[1];
   const name = (stem: string, extension: string) => join(dirname(reportFile), suffix === undefined ? `${stem}.${extension}` : `${stem}.${suffix}.${extension}`);
-  try {
-    const { command, exitCode, signal, timedOut, durationMs } = result;
-    // `unreadable`: the engine wrote a report file that is empty or not JSON.
-    const report = result.report !== null ? 'read' : existsSync(reportFile) ? 'unreadable' : 'missing';
-    writeFileSync(name('exit', 'json'), `${JSON.stringify({ command, exitCode, signal, timedOut, durationMs, report }, null, 2)}\n`);
-    const stderr = maskSecrets(result.stderr, secrets);
-    const kept = stderr.length > STDERR_EVIDENCE_CHARS ? `[first ${stderr.length - STDERR_EVIDENCE_CHARS} characters left out]\n${stderr.slice(-STDERR_EVIDENCE_CHARS)}` : stderr;
-    writeFileSync(name('engine', 'stderr'), kept);
-  } catch {
-    // Evidence is best effort: a run whose directory is gone still has its result.
-  }
+  // Evidence writes are best effort. Only sanitized text is ever written here.
+  const { command, exitCode, signal, timedOut, durationMs } = result;
+  keep(name('exit', 'json'), `${JSON.stringify({ command, exitCode, signal, timedOut, durationMs, report }, null, 2)}\n`);
+  const stderr = maskSecrets(result.stderr, secrets);
+  const kept = stderr.length > STDERR_EVIDENCE_CHARS ? `[first ${stderr.length - STDERR_EVIDENCE_CHARS} characters left out]\n${stderr.slice(-STDERR_EVIDENCE_CHARS)}` : stderr;
+  keep(name('engine', 'stderr'), kept);
 }
 
 /** Whether a stderr line is one of the engine's request log entries (JSON with an `operation`). */

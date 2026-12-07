@@ -137,7 +137,18 @@ export function nextToken(ctx: RunContext): string {
  */
 export function runSecrets(live: LiveWorld): string[] {
   const tokens = [live.githubToken, ...(live.outputSecrets ?? [])].filter((secret) => secret !== '');
-  return [live.engineApp.clientSecret, ...tokens, ...tokens.map((token) => Buffer.from(`x-access-token:${token}`).toString('base64'))].filter((secret) => secret !== '');
+  const keys = tokens.map((secret) => secret.trim()).filter((secret) => /^-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----\r?\n/.test(secret));
+  const keyForms = keys.flatMap((key) => {
+    const lines = key.split(/\r?\n/);
+    // Error messages may escape the line breaks or quote only a line of key material.
+    const blocks = ['\n', '\r\n', '\\n', '\\r\\n'].flatMap((separator) => {
+      const block = lines.join(separator);
+      return [block, block + separator];
+    });
+    // A very short final Base64 line can occur in unrelated diagnostic text.
+    return [...blocks, ...lines.slice(1, -1).filter((line) => line.length >= 16)];
+  });
+  return [live.engineApp.clientSecret, ...tokens, ...tokens.map((token) => Buffer.from(`x-access-token:${token}`).toString('base64')), ...keyForms].filter((secret) => secret !== '');
 }
 
 /** The run's credentials and the Linear bearer tokens its proxy saw the engine use: what a run's kept output masks. */

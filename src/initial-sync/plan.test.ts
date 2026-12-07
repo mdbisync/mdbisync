@@ -512,6 +512,16 @@ describe('planInitialSync: nested title paths', () => {
     assert.deepEqual(newFolderPages(tree.mapping, predicted).map((page) => page.folder), ['eng/guides']);
   });
 
+  it('a folder whose left-out README matched a page that changed during the read plans a new page, and counts it', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/guide/README.md': '# Guide\n', 'eng/guide/child.md': '# Child\n' });
+    const guide = listed('guide', 'guide');
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [guide] }],
+      changed: new Map([['guide', { ...guide, content: 'Edited.' }]]) });
+    assert.equal(plan.leftOut.find((entry) => entry.path === 'eng/guide/README.md')?.documentId, 'guide');
+    assert.deepEqual(plan.newPages?.map((page) => page.folder), ['eng/guide']);
+    assert.equal(plannedAdditions(plan).length, plan.create.length + 1);
+  });
+
   it('a page whose pages git does not have goes to the trash with them', () => {
     const tree = mapTree({ ...ENG_ZONE });
     const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('old', 'old'), listed('kid', 'kid', { parentId: 'old' })] }] });
