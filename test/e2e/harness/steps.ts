@@ -36,7 +36,7 @@ import { faultChecks, rerunSuspendedCheck, ageCheck, sleepsByDesign, waitForChec
 import { type CheckState, mergeInProgress } from '../../../src/pull-request/merge.ts';
 import { CHECK_NAME, CHECK_WORKFLOW_PATH, readCheckState } from '../../corpus/check-workflow.ts';
 import { calloutDecoration, editParagraph, markerKindAt, noteSentence, removeMarker, resolveKeeping } from './conflicts.ts';
-import { nextToken, type RunContext } from './context.ts';
+import { evidenceSecrets, nextToken, type RunContext } from './context.ts';
 import { REPO_ROOT, engineEntry, engineEnv, runEngine, startEngine, type EngineCall, type EngineResult } from './engine.ts';
 import { ciFixes, ciFixHook, fixtureEdit, paragraphEdit, seededPng, sha256 } from './fixtures.ts';
 import { TYPING_METRICS } from './ui-checklist.ts';
@@ -163,6 +163,7 @@ async function engineCall(ctx: RunContext, command: CommandName, args: Record<st
     ...(ctx.engine.badCredential === undefined ? {} : { credentialFault: ctx.engine.badCredential }),
     reportFile: join(dir, 'report.json'),
     summaryFile: join(dir, 'summary.md'),
+    evidenceSecrets: () => evidenceSecrets(ctx),
     linearUrl: ctx.proxy?.url ?? 'https://api.linear.app',
     credentials: {
       ...linear,

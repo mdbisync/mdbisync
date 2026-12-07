@@ -5,10 +5,12 @@
 // made.
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
+import { cell } from '../../../src/run/summary.ts';
 import type { LiveWorld, RunContext } from './context.ts';
 import { runEngine, stderrTail, writeEngineEvidence, type EngineCall, type EngineResult } from './engine.ts';
 import { runNames } from './isolation.ts';
@@ -23,15 +25,18 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const SECRET = 'client-secret-value-123';
 const TOKEN = 'ghs_tokenvalue456';
 const MINTED = 'ghs_mintedlater789';
+const PRIVATE_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+const KEY_LINE = PRIVATE_KEY.split('\n')[1]!;
 const names = runNames('abc123');
 const LINEAR_REF = `${names.refPrefix}/linear`;
 
-/** A stand-in engine: a script that writes `stderr`, the report `report` (none when undefined) to the engine's report-file input, and exits with `exitCode`. */
-function standIn(name: string, options: { stderr: string; report?: unknown; exitCode: number }): string {
+/** A stand-in engine that writes stderr and any supplied summary and report before exiting. */
+function standIn(name: string, options: { stderr: string; summary?: string; report?: unknown; exitCode: number }): string {
   const file = join(root, `${name}.mjs`);
   writeFileSync(file, [
     "import { writeFileSync } from 'node:fs';",
     `process.stderr.write(${JSON.stringify(options.stderr)});`,
+    options.summary === undefined ? '' : `writeFileSync(process.env.GITHUB_STEP_SUMMARY, ${JSON.stringify(options.summary)});`,
     options.report === undefined ? '' : `writeFileSync(process.env.MDBISYNC_REPORT_FILE, ${JSON.stringify(JSON.stringify(options.report))});`,
     `process.exitCode = ${options.exitCode};`,
   ].join('\n'));
@@ -52,7 +57,7 @@ function setupRun(engine: string, refs: string[]) {
     githubToken: TOKEN,
     // A GitHub App token minted after the run started: the engine runs with it.
     getGithubToken: async () => MINTED,
-    outputSecrets: new Set([TOKEN, SECRET, MINTED]),
+    outputSecrets: new Set([TOKEN, SECRET, MINTED, `\n${PRIVATE_KEY}`]),
   } as unknown as LiveWorld;
   const ctx = {
     scenario: { id: 'L2-00', setup: { state: 'converged', fixtures: [] }, steps: [], checks: { assertions: [] } },
@@ -186,14 +191,50 @@ describe('setupSyncFailure', () => {
 });
 
 describe('engine evidence', () => {
+  const files = (dir: string, suffix = '') => ({ reportFile: join(dir, `report.json${suffix}`), summaryFile: join(dir, `summary.md${suffix}`) });
   const result: EngineResult = {
     command: 'sync', exitCode: 5, signal: null, notImplemented: false, timedOut: false, durationMs: 1, stdout: '', stderr: `stopped ${SECRET}\n`, summary: '', report: null,
   };
 
+  it('masks run credentials in the summary and nested report text', async () => {
+    const gitCredential = Buffer.from(`x-access-token:${MINTED}`).toString('base64');
+    const engine = standIn('credential-evidence', {
+      stderr: '',
+      summary: `Inputs: ${SECRET}, ${MINTED}\n| ${cell(MINTED)} |\n`,
+      report: { ok: false, pushes: [{ stderr: `refused (${gitCredential})` }] },
+      exitCode: 5,
+    });
+    const { runDir, setup } = setupRun(engine, []);
+    await setup();
+    const evidence = join(runDir, 'engine-0');
+    assert.equal(readFileSync(join(evidence, 'summary.md'), 'utf8'), 'Inputs: [masked], [masked]\n| [masked] |\n');
+    assert.deepEqual(JSON.parse(readFileSync(join(evidence, 'report.json'), 'utf8')), {
+      ok: false, pushes: [{ stderr: 'refused ([masked])' }],
+    });
+  });
+
+  it('masks a private key with escaped line breaks and an isolated key line', async () => {
+    const escapedKey = PRIVATE_KEY.replaceAll('\n', '\\n');
+    const engine = standIn('key-evidence', {
+      stderr: `key line: ${KEY_LINE}\n`,
+      summary: `key: ${escapedKey}\n`,
+      report: { ok: false, keys: [PRIVATE_KEY, escapedKey, KEY_LINE] },
+      exitCode: 5,
+    });
+    const { runDir, setup } = setupRun(engine, []);
+    await setup();
+    const evidence = join(runDir, 'engine-0');
+    assert.equal(readFileSync(join(evidence, 'summary.md'), 'utf8'), 'key: [masked]\n');
+    assert.deepEqual(JSON.parse(readFileSync(join(evidence, 'report.json'), 'utf8')), {
+      ok: false, keys: ['[masked]', '[masked]', '[masked]'],
+    });
+    assert.equal(readFileSync(join(evidence, 'engine.stderr'), 'utf8'), 'key line: [masked]\n');
+  });
+
   it('gives each parallel run of one step its own files', () => {
     const dir = mkdtempSync(join(root, 'parallel-'));
-    writeEngineEvidence(join(dir, 'report.json.0'), { ...result, exitCode: 0, stderr: 'first\n' }, []);
-    writeEngineEvidence(join(dir, 'report.json.1'), result, [SECRET]);
+    writeEngineEvidence(files(dir, '.0'), { ...result, exitCode: 0, stderr: 'first\n' }, []);
+    writeEngineEvidence(files(dir, '.1'), result, [SECRET]);
     assert.equal(JSON.parse(readFileSync(join(dir, 'exit.0.json'), 'utf8')).exitCode, 0);
     assert.equal(JSON.parse(readFileSync(join(dir, 'exit.1.json'), 'utf8')).exitCode, 5);
     assert.equal(readFileSync(join(dir, 'engine.0.stderr'), 'utf8'), 'first\n');
@@ -215,17 +256,41 @@ describe('engine evidence', () => {
     assert.equal(readFileSync(join(dir, 'engine.stderr'), 'utf8'), 'started\n');
   });
 
-  it('tells an unreadable report from a missing one and masks short secrets', () => {
-    const dir = mkdtempSync(join(root, 'unreadable-'));
-    writeFileSync(join(dir, 'report.json'), '{"ok":');
-    writeEngineEvidence(join(dir, 'report.json'), { ...result, stderr: 'key abc used\n' }, ['abc']);
-    assert.equal(JSON.parse(readFileSync(join(dir, 'exit.json'), 'utf8')).report, 'unreadable');
+  it('keeps the exit status and discards an interrupted report and its temporary files', async () => {
+    const engine = join(root, 'partial-report.mjs');
+    writeFileSync(engine, `
+      import { writeFileSync } from 'node:fs';
+      import { dirname, join } from 'node:path';
+      const report = process.env.MDBISYNC_REPORT_FILE;
+      const partial = ${JSON.stringify(`{"error":"${SECRET.slice(0, -1)}`)};
+      writeFileSync(report, partial);
+      writeFileSync(join(dirname(report), '.report.tmp'), partial);
+      process.stdout.write(dirname(report));
+      process.exitCode = 5;
+    `);
+    const { ctx, runDir, setup } = setupRun(engine, []);
+    await setup();
+    const evidence = join(runDir, 'engine-0');
+    assert.equal(JSON.parse(readFileSync(join(evidence, 'exit.json'), 'utf8')).report, 'unreadable');
+    assert.equal(existsSync(files(evidence).reportFile), false);
+    const rawDir = ctx.engine.results[0]!.stdout;
+    assert.ok(rawDir.length > 0);
+    assert.equal(existsSync(rawDir), false);
+  });
+
+  it('masks short credentials and records an unwritten report', () => {
+    const dir = mkdtempSync(join(root, 'unwritten-'));
+    const paths = files(dir);
+    mkdirSync(paths.reportFile);
+    const report = { error: 'key abc used' };
+    writeEngineEvidence(paths, { ...result, report, stderr: 'key abc used\n' }, ['abc'], { report: JSON.stringify(report) });
+    assert.equal(JSON.parse(readFileSync(join(dir, 'exit.json'), 'utf8')).report, 'unwritten');
     assert.equal(readFileSync(join(dir, 'engine.stderr'), 'utf8'), 'key [masked] used\n');
   });
 
   it('keeps the end of a long stderr', () => {
     const dir = mkdtempSync(join(root, 'long-'));
-    writeEngineEvidence(join(dir, 'report.json'), { ...result, stderr: `${'x'.repeat(70 * 1024)}end\n` }, []);
+    writeEngineEvidence(files(dir), { ...result, stderr: `${'x'.repeat(70 * 1024)}end\n` }, []);
     const kept = readFileSync(join(dir, 'engine.stderr'), 'utf8');
     assert.match(kept, /^\[first \d+ characters left out\]\n/);
     assert.ok(kept.endsWith('end\n'));
