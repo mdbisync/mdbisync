@@ -139,7 +139,10 @@ page's folder: `install` under the page `guides` becomes
 `README.md`, the page `guides` is that folder's page instead: its text
 becomes `notes/guides/README.md`, and a page that holds only its title as a
 heading keeps no file. The dry run reads no texts, so it does not count such
-a `README.md` among the new files. Characters a file name cannot hold are
+a `README.md` among the new files. Of two pages with one title, the second
+gets a suffixed name, and its pages go in its own suffixed folder. A page
+titled `README` under another page gets a suffixed name too: the folder's
+`README.md` is its parent's text. Characters a file name cannot hold are
 percent-encoded (`Q3: plans?` becomes `Q3%3A plans%3F.md`), and a name that
 would land on another file gets a short suffix made from the document's id.
 The title in Linear stays as it is. The full rule, the same one the sync uses

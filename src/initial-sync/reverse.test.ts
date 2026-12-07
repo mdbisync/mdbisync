@@ -1473,6 +1473,31 @@ describe('planning an initial sync from Linear', () => {
     assert.equal(paths.get('leaf'), `notes/guides~${suffix('leaf')}.md`);
   });
 
+  it('puts each page in its own parent\'s folder when two parents share a title', () => {
+    const first = listed('first', 'guides', '2026-01-01T00:00:00Z');
+    const second = listed('second', 'guides', '2026-01-02T00:00:00Z');
+    const setup = { ...listed('setup', 'Setup', '2026-01-03T00:00:00Z'), parentId: 'first' };
+    const other = { ...listed('other', 'Other', '2026-01-04T00:00:00Z'), parentId: 'second' };
+    const plan = planLinearToGit(input([first, second, setup, other]));
+    const paths = new Map(plan.create.map((entry) => [entry.documentId, entry.path]));
+    const folder = `notes/guides~${suffix('second')}`;
+    assert.equal(paths.get('first'), 'notes/guides.md');
+    assert.equal(paths.get('setup'), 'notes/guides/Setup.md');
+    assert.equal(paths.get('second'), `${folder}.md`);
+    assert.equal(paths.get('other'), `${folder}/Other.md`);
+  });
+
+  it('gives a page titled README under a parent another name: the folder\'s README is the parent\'s text', () => {
+    const parent = listed('guides', 'guides', '2026-01-01T00:00:00Z');
+    const readme = { ...listed('readme', 'README', '2026-01-02T00:00:00Z'), parentId: 'guides' };
+    const setup = { ...listed('setup', 'Setup', '2026-01-03T00:00:00Z'), parentId: 'guides' };
+    const plan = planLinearToGit(input([parent, readme, setup]));
+    const paths = new Map(plan.create.map((entry) => [entry.documentId, entry.path]));
+    assert.equal(paths.get('guides'), 'notes/guides.md');
+    assert.equal(paths.get('setup'), 'notes/guides/Setup.md');
+    assert.equal(paths.get('readme'), `notes/guides/README~${suffix('readme')}.md`);
+  });
+
   it('imports a page with pages under it, as well as its pages', () => {
     const child = { ...listed('setup', 'Setup', '2026-01-02T00:00:00Z'), parentId: 'guides' };
     const plan = planLinearToGit(input([listed('guides', 'guides', '2026-01-01T00:00:00Z'), child]));

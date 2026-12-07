@@ -77,7 +77,7 @@ import { checkImageRepairSize, ImageRepairBudgetError } from '../sync/image-link
 import { cursorTime, linkVariants, prepareLfs } from '../sync/capture.ts';
 import { captureCursorTrailer, observedBlobs, observedFields, readCaptureCursor } from '../sync/recorded.ts';
 import { type SecurityFinding, type SecurityGate, checkTitle, securityGate } from '../sync/security.ts';
-import { documentPath, pathKey, titleFile } from '../sync/paths.ts';
+import { documentPath, titleFile } from '../sync/paths.ts';
 import { testStopAfterDocuments } from '../test-hooks.ts';
 import { FINAL_IDS_MESSAGE, PROGRESS_BATCH, type WriteStop, keptAnnotationTrailer, readKeptAnnotations } from './confirm.ts';
 import { type LeftOutEntry, type PageEntry, type PlanInput, annotatedPlaces, placeKey, planInitialSync, touchedTitles } from './plan.ts';
@@ -244,23 +244,46 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
 
   const removed = new Set(result.remove);
   const occupied = new Set([...input.treePaths].filter((path) => !removed.has(path)));
-  // A file beside a folder (`dir.md` next to `dir/`) reads as that folder's text: it is kept for the folder's own
-  // page, a page with pages under it or one git holds the folder of, and any other document takes another name.
-  // Pages with pages are named first, so the name is free for them.
+  // A page with pages is a folder whose text is the file beside it (`dir.md` next to `dir/`), and its pages go in
+  // that folder: each page is named inside its parent's folder, so two parents of one title keep their own pages.
+  // A folder's two text names (`dir.md` and `dir/README.md`) are its own page's: any other document takes another
+  // name. Parents are named before their pages, and before other documents at their level.
+  const folderById = new Map<string, string>();
+  for (const page of plan.pages ?? []) {
+    folderById.set(page.documentId, page.folder);
+    occupied.add(`${page.folder}.md`);
+    occupied.add(`${page.folder}/${ANNOTATION_FILE}`);
+  }
+  for (const entry of result.create) occupied.add(entry.path);
   const parentIds = new Set((plan.parents ?? []).map((entry) => entry.documentId));
-  const aliases = new Set([
-    ...(plan.parents ?? []).map((entry) => plainPath(entry.title, entry.place)),
-    ...(plan.pages ?? []).map((page) => `${page.folder}.md`),
-  ].map(pathKey));
-  const parentsFirst = [...documentsOldestFirst.filter((entry) => parentIds.has(entry.documentId)), ...documentsOldestFirst.filter((entry) => !parentIds.has(entry.documentId))];
-  for (const entry of parentsFirst) {
+  const depth = (id: string): number => {
+    let level = 0;
+    const seen = new Set([id]);
+    for (let at = listedWith.get(id)?.document.parentId ?? null; at !== null && !seen.has(at); at = listedWith.get(at)?.document.parentId ?? null) {
+      seen.add(at);
+      level += 1;
+    }
+    return level;
+  };
+  const ordered = documentsOldestFirst
+    .map((entry, index) => ({ entry, index, depth: depth(entry.documentId), parent: parentIds.has(entry.documentId) }))
+    .sort((a, b) => a.depth - b.depth || Number(b.parent) - Number(a.parent) || a.index - b.index)
+    .map(({ entry }) => entry);
+  for (const entry of ordered) {
     if (named.has(entry.documentId) || changedIds.has(entry.documentId)) continue;
-    const folder = folderOfPlace(entry.place);
-    const own = parentIds.has(entry.documentId) ? pathKey(plainPath(entry.title, entry.place)) : undefined;
-    const taken = new Set([...occupied, ...[...aliases].filter((alias) => alias !== own)]);
-    const path = documentPath(folder, entry.title, entry.documentId, taken, undefined, invalid(entry.place));
-    result.create.push({ path, title: entry.title, place: entry.place, documentId: entry.documentId, fileTitle: posix.relative(folder, path).slice(0, -'.md'.length) });
+    const zone = folderOfPlace(entry.place);
+    const document = listedWith.get(entry.documentId)?.document;
+    const parentFolder = document?.parentId == null ? undefined : folderById.get(document.parentId);
+    const path = parentFolder === undefined
+      ? documentPath(zone, entry.title, entry.documentId, occupied, undefined, invalid(entry.place))
+      : documentPath(parentFolder, (document as LinearDocument).title, entry.documentId, occupied, undefined, invalid(entry.place));
+    result.create.push({ path, title: entry.title, place: entry.place, documentId: entry.documentId, fileTitle: posix.relative(zone, path).slice(0, -'.md'.length) });
     occupied.add(path);
+    if (parentIds.has(entry.documentId)) {
+      const folder = path.slice(0, -'.md'.length);
+      folderById.set(entry.documentId, folder);
+      occupied.add(`${folder}/${ANNOTATION_FILE}`);
+    }
   }
   result.overwrite.sort((a, b) => compare(a.path, b.path));
   result.create.sort((a, b) => compare(a.path, b.path));
