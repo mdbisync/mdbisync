@@ -863,6 +863,31 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.equal((await readIds())['eng/0/A.md']?.id, child?.id);
     });
 
+    it('gives the child\'s waiting document the new text of a file changed since the stop', async () => {
+      await fixture.seed(NESTED);
+      const world = fakeWorld();
+      const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '2' };
+      Object.assign(process.env, hooks);
+      try {
+        assert.equal((await run(world)).report.code, 'stopped');
+      } finally {
+        for (const name of Object.keys(hooks)) delete process.env[name];
+      }
+      const child = (await readIds())['eng/0/A.md']?.id as string;
+      const revised = `# Child\n\nRevised. ${CANARY}`;
+      await fixture.seed({ 'eng/0/A.md': revised });
+
+      const { result, report } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.initialSync?.leftOutAtWrite, []);
+      assert.ok(report.initialSync?.overwritten.includes('eng/0/A.md'));
+      const ids = await readIds();
+      const zero = world.linear.documents.find((d) => d.id === ids['eng/0/README.md']?.id);
+      const document = world.linear.documents.find((d) => d.id === child);
+      assert.deepEqual([ids['eng/0/A.md']?.id, document?.content, document?.parentDocumentId], [child, revised, zero?.id]);
+      assert.notEqual(ids['eng/A.md']?.id, child);
+    });
+
     it('keeps the child\'s document out of another file when the child\'s file is left out on resume', async () => {
       await fixture.seed(NESTED);
       const world = fakeWorld();
@@ -886,6 +911,33 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.deepEqual([root?.id === child, root?.content, root?.parentDocumentId], [false, body('eng/A.md'), undefined]);
       assert.deepEqual([world.linear.documents.find((d) => d.id === child)?.content, report.initialSync?.trashed], [body('eng/0/A.md'), []]);
     });
+  });
+
+  it('a resumed run gives a document renamed to another file\'s title to that file, and the record holds its id once', async () => {
+    await fixture.seed({ 'eng/A.md': `# A\n\nFirst. ${CANARY}`, 'eng/B.md': `# B\n\nSecond. ${CANARY}` });
+    const world = fakeWorld();
+    // Stop right after `eng/A.md`, before `eng/B.md`.
+    const stopAfter = [...SYNCED_PATHS, 'eng/A.md', 'eng/B.md'].sort().indexOf('eng/A.md') + 1;
+    const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: String(stopAfter) };
+    Object.assign(process.env, hooks);
+    try {
+      assert.equal((await run(world)).report.code, 'stopped');
+    } finally {
+      for (const name of Object.keys(hooks)) delete process.env[name];
+    }
+    const first = (await readIds())['eng/A.md']?.id as string;
+    assert.equal(world.linear.documents.find((d) => d.content?.includes('Second.')), undefined, '`eng/B.md` was written');
+    // A person renames it to `B`, and `eng/A.md` now fails a lint rule.
+    const renamed = world.linear.documents.find((d) => d.id === first);
+    assert.ok(renamed !== undefined);
+    renamed.title = 'B';
+    touch(renamed);
+    await fixture.seed({ 'eng/A.md': `# A\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n` });
+
+    const { result } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const ids = await readIds();
+    assert.deepEqual([ids['eng/A.md'], ids['eng/B.md']?.id], [undefined, first]);
   });
 
   // `eng/0/1/README.md` and `eng/0/1/x.md` come before `eng/0/README.md`: the page `1` waits at the top level, where the

@@ -428,6 +428,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   // second one, and it is not trashed); the first sync takes the change in. Not when it now has another file's
   // title: then the plan made it that file's document, a left-out file's, or a newer duplicate of that title.
   const filePaths = new Set([...plan.create, ...plan.overwrite, ...plan.leftOut].map((entry) => entry.path));
+  /** Files whose document waits for its folder's page, as the stopped run created it (`InitialSyncPlan.adopted`). */
+  const adoptedPaths = new Set((plan.adopted ?? []).map((entry) => entry.path));
   const claimed = new Set([
     ...plan.overwrite.map((entry) => entry.documentId),
     ...plan.leftOut.flatMap((entry) => (entry.documentId === undefined ? [] : [entry.documentId])),
@@ -481,6 +483,13 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const kept = createdElsewhere.get(entry.path)?.id;
     documentIds.set(entry.path, kept ?? (chosen !== undefined && !taken.has(chosen) ? chosen : newId()));
     ids.set(entry.path, withPlainFiles(entry.path, { id: documentIds.get(entry.path) as string }));
+  }
+  // A document the stopped run recorded for one file that the plan gives another (a person renamed it to that file's
+  // title) is no longer the first file's: each id stays on one path in every progress commit.
+  const planned = new Map(plan.overwrite.map((entry) => [entry.documentId, entry.path]));
+  for (const [path, entry] of ids) {
+    const owner = planned.get(entry.id);
+    if (owner !== undefined && owner !== path) ids.delete(path);
   }
 
   try {
@@ -562,7 +571,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         // since, so it is left out as when the stopped run saw it, never overwritten.
         // So is one the stopped run created that someone renamed, moved or trashed and that no longer holds the text
         // to send (edited, or the file changed): the first sync takes it in as Linear holds it.
-        if (document !== undefined && resumed && before?.id === document.id
+        // One that waits for its folder's page as the stopped run left it (its signed receipt, unchanged since) is this
+        // run's own document still: a file changed since gets its new text.
+        const waitingAsLeft = adoptedPaths.has(path) && document !== undefined && before?.id === document.id
+          && signedBefore(path) && observedDigest(document) === before.observedDigest;
+        if (document !== undefined && resumed && before?.id === document.id && !waitingAsLeft
           && (elsewhere || (before.observedDigest === undefined && !writtenBefore.has(path)))) {
           result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
           skippedTitles.add(fileKey(item.entry.place, path));
@@ -573,7 +586,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           beforeWriteReached = true;
           await checkpoint('before-write');
         }
-        if (item.kind === 'create') {
+        if (item.kind === 'create' && !waitingAsLeft) {
           // Under its folder's page when that page is in place, else at the top level, for the placement pass to move;
           // its title is its own name either way. Matching compares titles in NFC; a new title is written in that
           // form too, so the next run matches it.
@@ -603,14 +616,15 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           if (!changedBeforeRead) await reconcileMark(path, created, hash);
         } else {
           // The document may have moved, been trashed or edited since the plan read it: write only the one planned.
-          const current = await linear.getDocument(item.entry.documentId);
+          const target = item.kind === 'overwrite' ? item.entry.documentId : (document as LinearDocument).id;
+          const current = await linear.getDocument(target);
           if (current === null || !unchangedSince(current, document as LinearDocument)) {
             result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
             // Its title's other documents stay too: one of them may be the only match left.
             skippedTitles.add(fileKey(item.entry.place, path));
             continue;
           }
-          const updated = await linear.updateDocument(item.entry.documentId, { content: body });
+          const updated = await linear.updateDocument(target, { content: body });
           remember(path, updated);
           sentHashes.set(path, hash);
           vouched.add(path);

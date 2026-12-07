@@ -230,20 +230,31 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     const id = input.resumedIds?.get(file.path);
     if (id !== undefined && file.place !== undefined) recordedOwners.set(id, { path: file.path, place: file.place });
   }
-  /** Whether a listed document recorded for a file sits where titles would not find it for that file. */
-  const awayFromOwner = (place: Place, document: LinearDocument, titlePath: string) => {
+  /**
+   * Whether a listed document recorded for a file waits for that file's folder's page: at the top level of the file's
+   * place, with the file's own title, while the file lies below a folder. There titles would not find it for that
+   * file, and may find it for another.
+   */
+  const waiting = (place: Place, document: LinearDocument, titlePath: string) => {
     const owner = recordedOwners.get(document.id);
-    if (owner === undefined || placeKey(owner.place) !== placeKey(place)) return false;
-    const own = nestedTitle(place, owner.path);
-    return own === undefined || titleIn(place, titlePath) !== titleIn(place, own);
+    if (owner === undefined || placeKey(owner.place) !== placeKey(place) || titlePath.includes(SEGMENT)) return false;
+    const own = nestedTitle(place, owner.path)?.split(SEGMENT);
+    return own !== undefined && own.length > 1 && document.title.normalize('NFC') === (own.at(-1) as string).normalize('NFC');
   };
-  // A changed document recorded for a file, away from that file's title path, leaves out only that file (below), not
-  // the files of the titles it holds there.
+  // A changed document that waits for its file's folder's page leaves out only that file (below), not the files of the
+  // title it holds at the top level.
   const changedRecorded = new Set(input.places.flatMap(({ place, documents }) => {
     const titlePath = listedTitlePaths(documents, SEGMENT);
-    return documents.filter((document) => changed.has(document.id) && awayFromOwner(place, document, titlePath(document))).map((document) => document.id);
+    return documents.filter((document) => changed.has(document.id) && waiting(place, document, titlePath(document))).map((document) => document.id);
   }));
-  const touched = touchedTitles({ places: input.places, changed: new Map([...changed].filter(([id]) => !changedRecorded.has(id))) });
+  // Its title there is exempt; a title it holds now elsewhere (renamed or moved during the read) is touched as usual.
+  const touchedByOthers = touchedTitles({ places: input.places, changed: new Map([...changed].filter(([id]) => !changedRecorded.has(id))) });
+  const touchedByAny = touchedTitles(input);
+  const waitingTitles = new Set(input.places.flatMap(({ place, documents }) => {
+    const titlePath = listedTitlePaths(documents, SEGMENT);
+    return documents.filter((document) => changedRecorded.has(document.id)).map((document) => titleIn(place, titlePath(document)));
+  }));
+  const touched = (place: Place, title: string) => touchedByOthers(place, title) || (touchedByAny(place, title) && !waitingTitles.has(titleIn(place, title)));
   // Titles of left-out files, by place: their documents stay untouched.
   const leftOutTitles = new Map<string, string>();
   const holdTitles = (place: Place, path: string) => {
@@ -289,18 +300,17 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   }
   const matched = new Set<string>();
   const matchedPages = new Set<string>();
-  // The documents an unfinished run recorded for files, still with the titles the run gives those files, but where
-  // titles would not find them for those files (at the top level, waiting for their folders' pages): neither they nor
-  // their files are matched by title. The confirmed run takes such a document by its id as a document it created;
-  // one whose file is not synchronized this run stays as it is. One a person gave another title is matched by it.
+  // The documents an unfinished run recorded for files that wait for those files' folders' pages (`waiting`): neither
+  // they nor their files are matched by title. The confirmed run takes such a document by its id as a document it
+  // created; one whose file is not synchronized this run stays as it is. One a person gave another title or moved
+  // under a page is matched by its title, like any document.
   const held = new Set<string>();
   const heldFiles = new Set<string>();
   for (const { place, documents } of input.places) {
     const titlePath = listedTitlePaths(documents, SEGMENT);
     for (const document of documents) {
       const owner = recordedOwners.get(document.id);
-      if (owner === undefined || !live(document) || changed.has(document.id) || !awayFromOwner(place, document, titlePath(document))) continue;
-      if (document.title.normalize('NFC') !== pathTitleChain(zoneFolders.get(placeKey(place)) ?? '', owner.path).at(-1)?.normalize('NFC')) continue;
+      if (owner === undefined || !live(document) || changed.has(document.id) || !waiting(place, document, titlePath(document))) continue;
       held.add(document.id);
       if (leftOut.has(owner.path)) continue;
       heldFiles.add(owner.path);
@@ -343,7 +353,10 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
         continue;
       }
       const file = filesByTitle.get(key);
-      if (file !== undefined && !matched.has(file.path) && !heldFiles.has(file.path)) {
+      // A document with the title path of a file whose waiting document the run adopts stays as it is: the run
+      // writes that file into the adopted one.
+      if (file !== undefined && heldFiles.has(file.path)) continue;
+      if (file !== undefined && !matched.has(file.path)) {
         matched.add(file.path);
         plan.overwrite.push({ path: file.path, title: file.title, place, documentId: document.id });
         continue;
