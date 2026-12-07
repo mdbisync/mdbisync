@@ -352,7 +352,7 @@ describe('sync: the tracked branch to Linear', () => {
     const folders = await folderPages();
     const map = await ids();
     const zoneOf = (path: string) => zones.find((zone) => path.startsWith(`${zone}/`)) as string;
-    const pageIdOf = (folder: string) => folders[folder]?.id ?? map[`${folder}/README.md`]?.id;
+    const pageIdOf = (folder: string) => folders[folder]?.id ?? map[`${folder}/README.md`]?.id ?? map[`${folder}.md`]?.id;
     const parentOf = (folder: string) => (zones.includes(folder) ? null : pageIdOf(folder));
     const at = (id: string | undefined) => world.linear.documents.find((d) => d.id === id);
     const check = (what: string, document: FakeDocument | undefined, parent: string | null | undefined, zone: string) => {
@@ -969,20 +969,28 @@ describe('sync: the tracked branch to Linear', () => {
     }
   }
 
-  for (const folders of ['b', 'b/c/d']) {
-    it(`keeps one folder page after git moves a trashed folder with ${folders}`, async () => {
+  for (const [folders, textKind] of [['b', 'README'], ['b/c/d', 'README'], ['b/c/d', 'heading'], ['b/c/d', 'sibling']] as const) {
+    it(`keeps one folder page after git moves a trashed folder with ${folders} and ${textKind} text`, async () => {
       const from = 'eng/notes/a';
       const to = 'eng/notes/x/a';
       const path = `${from}/${folders}/page.md`;
-      await commit({ [`${from}/README.md`]: `# A\n\nThe folder's text. ${CANARY}\n`, [path]: `# Page\n\nA note in the folder. ${CANARY}\n` });
+      const suffix = textKind === 'sibling' ? '.md' : '/README.md';
+      const source = from + suffix;
+      const destination = to + suffix;
+      const original = textKind === 'heading' ? '# a\n' : `---\nowner: example\n---\n\n# A\n\nThe folder's text. ${CANARY}\n\nCheck the inventory before sending the weekly order.\n\nAsk the site team about any items that have arrived since Monday.\n`;
+      const leafText = `# Page\n\nA note in the folder. ${CANARY}\n`;
+      await commit({ [source]: original, [path]: leafText });
       assert.equal((await sync()).result.exitCode, 0);
-      const a = await documentOf(`${from}/README.md`);
+      const a = await documentOf(source);
       const page = await documentOf(path);
       const before = await folderPages();
       const beforeIds = await ids();
 
       trashFolder(a);
-      await commit({}, [[from, to]]);
+      const moves: Array<[string, string]> = [[from, to]];
+      if (textKind === 'sibling') moves.push([source, destination]);
+      const edited = textKind === 'sibling' ? original + '\nAn additional paragraph written in git.\n' : original;
+      await commit(edited === original ? {} : { [destination]: edited }, moves);
 
       const restored = await sync();
       assert.equal(restored.result.exitCode, 0, restored.result.stderr);
@@ -991,15 +999,16 @@ describe('sync: the tracked branch to Linear', () => {
       const next = await sync();
       assert.equal(next.result.exitCode, 0, next.result.stderr);
       assert.deepEqual(next.report.sync?.failed ?? [], []);
+      assert.deepEqual(next.report.sync?.conflicts ?? [], []);
 
       const x = await pageOf('eng/notes/x');
-      assert.deepEqual(live().filter((document) => document.parentDocumentId === x.id && document.title === 'a').map((document) => document.id), [a.id]);
+      assert.deepEqual(live().filter((document) => document.parentDocumentId === x.id && document.title === 'a').map((document) => document.id), [a.id], JSON.stringify([restored.report.sync, next.report.sync]));
       assert.equal(next.report.sync?.complete, true);
       const state = await ids();
       assert.equal(state[`${to}/${folders}/page.md`]?.id, page.id);
       assert.deepEqual(
         Object.fromEntries(Object.entries(state).map(([path, { id }]) => [path, id])),
-        Object.fromEntries(Object.entries(beforeIds).map(([path, { id }]) => [path.startsWith(`${from}/`) ? to + path.slice(from.length) : path, id])),
+        Object.fromEntries(Object.entries(beforeIds).map(([path, { id }]) => [path === source ? destination : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path, id])),
       );
       const expected = Object.fromEntries(Object.entries(before).flatMap(([folder, entry]) => {
         if (!folder.startsWith(`${from}/`)) return [[folder, entry]];
@@ -1014,8 +1023,10 @@ describe('sync: the tracked branch to Linear', () => {
       await assertTree();
       await assertConverged();
       world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
-      assert.equal((await sync()).report.pullRequest?.merged !== null, true);
       assert.equal((await sync()).result.exitCode, 0);
+      assert.equal((await sync()).result.exitCode, 0);
+      assert.ok(world.github.pullRequests.every((pr) => pr.merged));
+      assert.equal(await show(`refs/heads/main:${destination}`), edited);
       await assertIdempotent();
     });
   }
