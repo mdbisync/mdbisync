@@ -109,6 +109,67 @@ describe('confirmed initial sync from git to Linear', () => {
   const readIds = async () => JSON.parse(await show('refs/mdbisync/ids:ids.json')) as Record<string, IdEntry>;
   const live = (world: FakeWorld) => world.linear.documents.filter((d) => d.trashed !== true && d.archivedAt === undefined);
 
+  it('puts a folder\'s documents under the page its left-out README matched, with that page\'s text untouched', async () => {
+    await fixture.seed({
+      'eng/guide/README.md': `# Guide\n\nWater is wet.[^1] ${CANARY}\n\n[^1]: A note.`,
+      'eng/guide/child.md': `# Child\n\n${CANARY}`,
+    });
+    const world = fakeWorld();
+    world.linear.documents = [{ id: 'doc-guide', title: 'guide', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z', content: `Guide in Linear. ${CANARY}` }];
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.ok(report.summary?.leftOut.includes('eng/guide/README.md'));
+    const guides = live(world).filter((d) => d.title === 'guide' && d.teamId === 'team-eng');
+    assert.deepEqual(guides.map((d) => d.id), ['doc-guide'], 'a second guide page');
+    assert.equal(guides[0]?.content, `Guide in Linear. ${CANARY}`);
+    const childId = (await readIds())['eng/guide/child.md']?.id;
+    const child = world.linear.documents.find((d) => d.id === childId);
+    assert.equal(child?.parentDocumentId, 'doc-guide');
+    // Recorded as the page of a folder without a text, as the sync keeps a folder whose text is left out.
+    const folders = JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>;
+    assert.equal(folders['eng/guide']?.id, 'doc-guide');
+  });
+
+  it('does not take a page the left-out README matched when it moved away before the run read it', async () => {
+    await fixture.seed({
+      'eng/guide/README.md': `# Guide\n\nWater is wet.[^1] ${CANARY}\n\n[^1]: A note.`,
+      'eng/guide/child.md': `# Child\n\n${CANARY}`,
+    });
+    const world = fakeWorld();
+    world.linear.documents = [{ id: 'doc-guide', title: 'guide', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z', content: `Guide in Linear. ${CANARY}` }];
+    const guide = world.linear.documents[0]!;
+    world.linear.beforeQuery = (operation) => {
+      if (operation !== 'GetDocuments') return;
+      delete world.linear.beforeQuery;
+      delete guide.teamId;
+      guide.projectId = 'project-api';
+      touch(guide);
+    };
+    const { result } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const childId = (await readIds())['eng/guide/child.md']?.id;
+    const child = world.linear.documents.find((d) => d.id === childId);
+    assert.notEqual(child?.parentDocumentId, 'doc-guide');
+    const page = world.linear.documents.find((d) => d.id === child?.parentDocumentId);
+    assert.equal(page?.teamId, 'team-eng');
+    assert.equal(page?.title, 'guide');
+    assert.equal(guide.content, `Guide in Linear. ${CANARY}`);
+  });
+
+  it('puts a folder\'s documents under the page its README matched when the run leaves that README out while writing', async () => {
+    await fixture.seed({ 'eng/guide/README.md': `# Guide\n\n${CANARY}`, 'eng/guide/child.md': `# Child\n\n${CANARY}` });
+    const world = fakeWorld();
+    const nested = '> '.repeat(130) + CANARY;
+    world.linear.documents = [{ id: 'doc-guide', title: 'guide', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z', content: nested }];
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.ok(report.initialSync?.leftOutAtWrite.some((entry) => entry.path === 'eng/guide/README.md' && entry.rule === 'markdown-complexity'));
+    assert.deepEqual(live(world).filter((d) => d.title === 'guide').map((d) => d.id), ['doc-guide'], 'a second guide page');
+    assert.equal(world.linear.documents.find((d) => d.id === 'doc-guide')?.content, nested);
+    const childId = (await readIds())['eng/guide/child.md']?.id;
+    assert.equal(world.linear.documents.find((d) => d.id === childId)?.parentDocumentId, 'doc-guide');
+  });
+
   it('a README added to a folder recorded in folders.json takes its page over on a second run', async () => {
     const world = fakeWorld();
     assert.equal((await run(world)).result.exitCode, 0);
@@ -189,6 +250,10 @@ describe('confirmed initial sync from git to Linear', () => {
 
     assert.equal(report.writtenCount, SYNCED_PATHS.length);
     assert.deepEqual(report.initialSync?.created, SYNCED_PATHS);
+    // The page of `eng/backend/`, counted apart from the documents (the dry run counts it the same way).
+    assert.deepEqual(report.initialSync?.createdPages, ['eng/backend']);
+    assert.deepEqual(report.summary?.plan.folderPages, ['eng/backend']);
+    assert.match(summary, /^- created 5 documents, and 1 folder page holding only its folder's name;$/m);
     assert.equal(report.record?.hasTrackedParent, true);
     assert.equal(report.record?.reformattedCount, 0);
     assert.deepEqual(report.summary?.leftOut, ['combined/Guide.md', 'combined/guide.md', 'eng/notes/formula.md']);
@@ -309,6 +374,78 @@ describe('confirmed initial sync from git to Linear', () => {
     const leftOut = report.initialSync?.leftOutAtWrite.filter((entry) => entry.rule === 'changed-during-run').map((entry) => entry.path).sort();
     assert.deepEqual(leftOut, ['eng/doc-retired.md', 'eng/notes/plan.md']);
     assert.ok(report.initialSync?.created.includes('eng/backend/notes.md'));
+  });
+
+  it('trashes a page without a file only after its pages, and keeps it with a page edited since the plan read it', async () => {
+    const world = fakeWorld();
+    world.linear.documents = [
+      { id: 'doc-guide', title: 'guide', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z', content: `Guide. ${CANARY}` },
+      { id: 'doc-page', title: 'child', teamId: 'team-eng', parentDocumentId: 'doc-guide', createdAt: '2026-01-01T00:00:02Z', content: `Child. ${CANARY}` },
+    ];
+    const child = world.linear.documents[1]!;
+    afterTextRead(world, () => { child.content = `Edited. ${CANARY}`; touch(child); });
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(child.trashed, undefined, 'the edited page went to the trash');
+    assert.equal(child.archivedAt, undefined, 'the edited page was archived with its parent');
+    assert.equal(child.content, `Edited. ${CANARY}`);
+    const guide = world.linear.documents.find((d) => d.id === 'doc-guide');
+    assert.equal(guide?.trashed, undefined, 'the page holding an edited page went to the trash');
+    assert.deepEqual(report.initialSync?.trashed, []);
+    assert.deepEqual(report.initialSync?.leftOutAtWrite.map((entry) => [entry.path, entry.rule]), [['eng/doc-page.md', 'changed-during-run'], ['eng/doc-guide.md', 'changed-during-run']]);
+  });
+
+  it('trashes the pages of a page without a file before the page, each on its own', async () => {
+    const world = fakeWorld();
+    world.linear.documents = [
+      { id: 'doc-guide', title: 'guide', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z', content: `Guide. ${CANARY}` },
+      { id: 'doc-page', title: 'child', teamId: 'team-eng', parentDocumentId: 'doc-guide', createdAt: '2026-01-01T00:00:02Z', content: `Child. ${CANARY}` },
+    ];
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.initialSync?.trashed, ['eng/doc-guide.md', 'eng/doc-page.md']);
+    // Each in the trash on its own, so each restores on its own.
+    for (const id of ['doc-guide', 'doc-page']) assert.equal(world.linear.documents.find((d) => d.id === id)?.trashed, true, id);
+  });
+
+  it('keeps a page without a file when a page arrives under it after the plan', async () => {
+    const world = fakeWorld();
+    world.linear.documents = [
+      { id: 'doc-guide', title: 'guide', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z', content: `Guide. ${CANARY}` },
+      { id: 'doc-page', title: 'child', teamId: 'team-eng', parentDocumentId: 'doc-guide', createdAt: '2026-01-01T00:00:02Z', content: `Child. ${CANARY}` },
+    ];
+    world.linear.writes.reject = (name) => {
+      if (name === 'CreateDocument' && !world.linear.documents.some((d) => d.id === 'doc-new')) {
+        world.linear.documents.push({ id: 'doc-new', title: 'new', teamId: 'team-eng', parentDocumentId: 'doc-guide', createdAt: '2026-01-01T00:00:03Z', content: `New. ${CANARY}` });
+      }
+      return false;
+    };
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.initialSync?.trashed, ['eng/doc-page.md']);
+    const guide = world.linear.documents.find((d) => d.id === 'doc-guide');
+    assert.equal(guide?.trashed, undefined);
+    assert.deepEqual(report.initialSync?.leftOutAtWrite, [{ path: 'eng/doc-guide.md', rule: 'changed-during-run' }]);
+    assert.equal(world.linear.documents.find((d) => d.id === 'doc-new')?.archivedAt, undefined);
+  });
+
+  it('keeps a document without a file that got its first page after the plan', async () => {
+    const world = fakeWorld();
+    world.linear.documents = [{ id: 'doc-leaf', title: 'leaf', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z', content: `Leaf. ${CANARY}` }];
+    let attached = false;
+    world.linear.writes.reject = (name) => {
+      if (name === 'CreateDocument' && !attached) {
+        attached = true;
+        world.linear.documents.push({ id: 'doc-new', title: 'new', teamId: 'team-eng', parentDocumentId: 'doc-leaf', createdAt: '2026-01-01T00:00:03Z', content: `New. ${CANARY}` });
+      }
+      return false;
+    };
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.ok(attached);
+    assert.deepEqual(report.initialSync?.trashed, []);
+    assert.equal(world.linear.documents.find((d) => d.id === 'doc-leaf')?.trashed, undefined);
+    assert.equal(world.linear.documents.find((d) => d.id === 'doc-new')?.archivedAt, undefined);
   });
 
   for (const operation of ['UpdateDocument', 'TrashDocument'] as const) {
@@ -1247,6 +1384,38 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.equal(second.result.exitCode, 0, second.result.stderr);
     assert.equal(world.linear.documents.find((d) => d.id === 'doc-retired')?.trashed, true);
     await assertConverged(world);
+  });
+
+  for (const [again, gone] of [[true, 'trashed'], [false, 'trashed'], [false, 'moved to another project']] as const) it(`a resumed run puts a folder's documents under ${again ? 'a live page of its title' : 'a new page'} when the page the stopped run made was ${gone}`, async () => {
+    const world = fakeWorld();
+    world.linear.writes.reject = (operation, variables) =>
+      operation === 'CreateDocument' && (variables.input as { title: string }).title === 'notes';
+    const first = await run(world);
+    assert.equal(first.report.code, 'write-failed');
+    const made = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/backend']?.id;
+    const page = world.linear.documents.find((d) => d.id === made)!;
+    if (gone === 'trashed') {
+      page.trashed = true;
+      page.archivedAt = '2026-02-01T00:00:00Z';
+    } else {
+      delete page.teamId;
+      page.projectId = 'project-api';
+    }
+    touch(page);
+    if (again) world.linear.documents.push({ id: 'doc-backend-again', title: 'backend', teamId: 'team-eng', createdAt: '2026-02-02T00:00:00Z', content: '# backend\n' });
+
+    delete world.linear.writes.reject;
+    const second = await run(world);
+    assert.equal(second.result.exitCode, 0, second.result.stderr);
+    assert.equal(second.report.resumed, true);
+    const backend = live(world).filter((d) => d.title === 'backend' && d.teamId === 'team-eng');
+    assert.equal(backend.length, 1, 'one live backend page');
+    if (again) assert.equal(backend[0]?.id, 'doc-backend-again');
+    else assert.notEqual(backend[0]?.id, made);
+    const notesId = (await readIds())['eng/backend/notes.md']?.id;
+    assert.equal(world.linear.documents.find((d) => d.id === notesId)?.parentDocumentId, backend[0]?.id);
+    const folders = JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>;
+    assert.equal(folders['eng/backend']?.id, backend[0]?.id);
   });
 
   it('runs each body through the transforms before writing, and their inverses before recording', async () => {

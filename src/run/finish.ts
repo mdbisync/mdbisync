@@ -184,6 +184,8 @@ export interface SyncReport {
 export interface ConfirmedReport {
   complete: boolean;
   created: string[];
+  /** Folders without a text the run gave a new page. */
+  createdPages: string[];
   overwritten: string[];
   unchanged: string[];
   skippedCompleted: string[];
@@ -401,6 +403,7 @@ function toConfirmedReport(result: ConfirmedResult): ConfirmedReport {
   return {
     complete: result.complete,
     created: result.created,
+    createdPages: result.createdPages,
     overwritten: result.overwritten,
     unchanged: result.unchanged,
     skippedCompleted: result.skippedCompleted,

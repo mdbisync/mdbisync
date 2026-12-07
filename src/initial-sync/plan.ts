@@ -187,8 +187,6 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   // folder without a text.
   const titlePaths = new Map<string, string>();
   const pageSlots = new Map<string, string>();
-  /** Every parent folder, with its place and its text file if it has one, in repository paths. */
-  const parentFolders = new Map<string, { place: Place; text: string | undefined }>();
   for (const { place, folder } of annotatedPlaces(mapping.zones)) {
     const nesting = mapping.nesting.get(folder);
     if (nesting === undefined) continue;
@@ -204,7 +202,6 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     };
     const inZone = (relative: string) => (folder === '' ? relative : `${folder}/${relative}`);
     for (const parent of nesting.folders) {
-      parentFolders.set(inZone(parent.folder), { place, text: parent.text === undefined ? undefined : inZone(parent.text) });
       if (parent.text !== undefined) titlePaths.set(inZone(parent.text), folderPath(parent.folder));
       else {
         pageSlots.set(titleIn(place, folderPath(parent.folder)), inZone(parent.folder));
@@ -414,14 +411,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   if (plan.parents !== undefined) plan.parents = byPath(plan.parents);
   plan.leftOut = byPath([...leftOut.values()]);
   pages.sort((a, b) => compare(a.folder, b.folder));
-  const kept = new Set(pages.map((page) => page.folder));
-  // A folder gets a new page as the writer makes them: while a synchronized file lies below it, when its text is not
-  // one (none, or left out) and no page in Linear is kept for it or matched by its left-out text.
-  const syncedPaths = synced.map((document) => document.path);
-  plan.newPages = [...parentFolders]
-    .filter(([folder, { text }]) => !kept.has(folder) && syncedPaths.some((path) => path.startsWith(`${folder}/`))
-      && (text === undefined || (!syncedPaths.includes(text) && leftOut.get(text)?.documentId === undefined)))
-    .map(([folder, { place }]) => ({ folder, place })).sort((a, b) => compare(a.folder, b.folder));
+  plan.newPages = newFolderPages(mapping, plan);
   return plan;
 }
 
@@ -438,6 +428,27 @@ export function provenancePlan(plan: InitialSyncPlan): { create: CreateEntry[]; 
 export function plannedAdditions(plan: InitialSyncPlan): Array<{ place: Place }> {
   const adopted = new Set((plan.adopted ?? []).map((entry) => entry.path));
   return [...plan.create.filter((entry) => !adopted.has(entry.path)), ...(plan.newPages ?? [])];
+}
+
+/**
+ * The folders a run gives a new page, as the writer makes them: while a file the plan writes lies below one, when its
+ * text is not written (none, or left out) and no page in Linear is kept for it or matched by its left-out text.
+ */
+export function newFolderPages(mapping: RepositoryMapping, plan: Pick<InitialSyncPlan, 'create' | 'overwrite' | 'leftOut' | 'pages'>): Array<{ folder: string; place: Place }> {
+  const kept = new Set((plan.pages ?? []).map((page) => page.folder));
+  const written = new Set([...plan.create, ...plan.overwrite].map((entry) => entry.path));
+  const leftOut = new Map(plan.leftOut.map((entry) => [entry.path, entry]));
+  const pages: Array<{ folder: string; place: Place }> = [];
+  for (const { place, folder: zone } of annotatedPlaces(mapping.zones)) {
+    const inZone = (relative: string) => (zone === '' ? relative : `${zone}/${relative}`);
+    for (const parent of mapping.nesting.get(zone)?.folders ?? []) {
+      const folder = inZone(parent.folder);
+      const text = parent.text === undefined ? undefined : inZone(parent.text);
+      if (kept.has(folder) || ![...written].some((path) => path.startsWith(`${folder}/`))) continue;
+      if (text === undefined || (!written.has(text) && leftOut.get(text)?.documentId === undefined)) pages.push({ folder, place });
+    }
+  }
+  return pages.sort((a, b) => compare(a.folder, b.folder));
 }
 
 /**
