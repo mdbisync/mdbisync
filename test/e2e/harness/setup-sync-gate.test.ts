@@ -12,8 +12,8 @@ import { after, describe, it } from 'node:test';
 import type { LiveWorld, RunContext } from './context.ts';
 import { runEngine, stderrTail, writeEngineEvidence, type EngineCall, type EngineResult } from './engine.ts';
 import { runNames } from './isolation.ts';
-import { classify, EnvBlockedError, NotImplementedError, ProductError } from './results.ts';
-import { setupState, setupSyncFailure } from './runner.ts';
+import { classify, EnvBlockedError, ProductError, runGate, type ScenarioResult } from './results.ts';
+import { SETUP_TIMEOUT_MS, setupDeadlineError, setupState, setupSyncFailure } from './runner.ts';
 import type { Step } from './spec.ts';
 import { runStep } from './steps.ts';
 
@@ -45,6 +45,7 @@ function standIn(name: string, options: { stderr: string; report?: unknown; exit
 function setupRun(engine: string, refs: string[]) {
   const runDir = mkdtempSync(join(root, 'run-'));
   const steps: Step[] = [];
+  let phase = 'setup state';
   const live = {
     sandbox: { runRefs: async () => refs.map((ref) => ({ ref, oid: '0'.repeat(40), runId: names.runId })) },
     engineApp: { clientId: 'client-id', clientSecret: SECRET },
@@ -62,6 +63,7 @@ function setupRun(engine: string, refs: string[]) {
     observations: new Map(),
     signal: new AbortController().signal,
     engineClone: async () => runDir,
+    phase: (next: string) => { phase = next; },
     log: () => {},
   } as unknown as RunContext;
   const tools: { runStep(ctx: RunContext, step: Step): Promise<void> } = { runStep: async (stepCtx, step) => { steps.push(step); await runStep(stepCtx, step); } };
@@ -70,10 +72,27 @@ function setupRun(engine: string, refs: string[]) {
     assert.ok(error instanceof EnvBlockedError, `setup should stop as env-blocked, not with ${String(error)}`);
     return error;
   };
-  return { ctx, steps, runDir, tools, setup };
+  return { ctx, steps, runDir, tools, setup, phase: () => phase };
 }
 
 describe('setup initial sync gate', () => {
+  it('fails a mixed batch and names the scenario whose setup initial sync failed', async () => {
+    const engine = standIn('batch-failed-setup', { stderr: 'initial-sync: could not read the inputs\n', exitCode: 1 });
+    const { ctx, setup } = setupRun(engine, []);
+    const base: Omit<ScenarioResult, 'result'> = {
+      id: ctx.scenario.id, level: 'L2', slice: 'smoke', mode: 'local', runId: ctx.names.runId,
+      startedAt: new Date().toISOString(), durationMs: 0, engineRequests: 0,
+      harnessRequests: 0, harnessAppRequests: 0, budgetWaitMs: 0, checks: [], cleanup: { ok: true },
+    };
+    const failed = { ...base, ...classify(await setup(), true) };
+    const passing = { ...base, id: 'L2-01', ...classify(undefined, false) };
+    const blocked = { ...base, id: 'L2-02', ...classify(new EnvBlockedError('budget'), false) };
+    assert.deepEqual(runGate([passing, failed, blocked]), {
+      ok: false,
+      messages: [`setup initial sync failed: ${failed.id}`],
+    });
+  });
+
   it('stops as env-blocked when the initial sync made no request, wrote no report and exited non-zero', async () => {
     const engine = standIn('no-request', { stderr: `error: could not read the inputs (${SECRET}, ${MINTED})\n`, exitCode: 1 });
     const { ctx, steps, runDir, setup } = setupRun(engine, []);
@@ -126,30 +145,66 @@ describe('setup initial sync gate', () => {
     assert.equal((await run.setup()).message, "setup's initial sync did not succeed: ran out of time, wrote no readable report; stderr: initial-sync: writing documents");
   });
 
-  it('keeps a command that is not implemented as it is', async () => {
+  it('marks an unimplemented setup initial sync as a gate failure even for an expected-red scenario', async () => {
     // The engine's answer for a command that has not landed: its declared exit code and message.
     const engine = standIn('not-implemented', { stderr: 'initial-sync: not implemented\n', exitCode: 11 });
-    const run = setupRun(engine, []);
-    const error = await setupState(run.ctx, run.ctx.live!, run.tools).then(() => undefined, (caught: unknown) => caught);
-    assert.ok(error instanceof NotImplementedError, String(error));
+    const { setup } = setupRun(engine, []);
+    assert.deepEqual(classify(await setup(), true), {
+      result: 'env-blocked',
+      reason: "setup's initial sync did not succeed: exited with 11, wrote no readable report; stderr: initial-sync: not implemented",
+      setupInitialSyncFailed: true,
+    });
   });
 
-  it('keeps the step\'s own error when the initial sync succeeded or did not run', async () => {
+  it('keeps the step\'s own error when the initial sync succeeded', async () => {
     const ok = standIn('ok', { stderr: '', report: { ok: true, code: null, initialSync: { complete: true } }, exitCode: 0 });
-    const after = setupRun(ok, [LINEAR_REF]);
-    const snapshot = new Error('the world could not be read after the run');
-    after.tools.runStep = async (ctx, next) => { await runStep(ctx, next); throw snapshot; };
-    assert.equal(await setupState(after.ctx, after.ctx.live!, after.tools).then(() => undefined, (caught: unknown) => caught), snapshot);
-    const before = setupRun(ok, [LINEAR_REF]);
-    const clone = new Error('the engine clone could not be made');
-    before.tools.runStep = async () => { throw clone; };
-    assert.equal(await setupState(before.ctx, before.ctx.live!, before.tools).then(() => undefined, (caught: unknown) => caught), clone);
+    for (const error of [new Error('failed snapshot'), new EnvBlockedError('failed snapshot')]) {
+      const after = setupRun(ok, [LINEAR_REF]);
+      after.tools.runStep = async (ctx, next) => { await runStep(ctx, next); throw error; };
+      await assert.rejects(setupState(after.ctx, after.ctx.live!, after.tools), (caught) => caught === error);
+    }
+  });
+
+  it('marks a setup initial sync that cannot start as a gate failure', async () => {
+    const run = setupRun('unused', []);
+    const error = new EnvBlockedError('the engine clone could not be made');
+    run.tools.runStep = async () => { throw error; };
+    assert.deepEqual(classify(await run.setup(), false), {
+      result: 'env-blocked', reason: error.message, setupInitialSyncFailed: true,
+    });
+  });
+
+  it('only marks the setup deadline while the initial sync is in progress', async () => {
+    const ok = standIn('deadline', { stderr: '', report: { ok: true }, exitCode: 0 });
+    const run = setupRun(ok, [LINEAR_REF]);
+    const deadlineOutcome = () => classify(setupDeadlineError(run.phase(), SETUP_TIMEOUT_MS, 0, run.ctx.engine), false);
+    assert.equal(deadlineOutcome().setupInitialSyncFailed, undefined);
+    run.tools.runStep = async (ctx, step) => {
+      assert.equal(deadlineOutcome().setupInitialSyncFailed, true);
+      await runStep(ctx, step);
+      // The step may still be taking a snapshot after the successful engine run.
+      assert.equal(deadlineOutcome().setupInitialSyncFailed, undefined);
+    };
+    const snapshot = new Error('the starting pull requests could not be read');
+    const live = run.ctx.live!;
+    const runRefs = live.sandbox.runRefs;
+    live.sandbox.runRefs = async () => {
+      if (run.phase() === 'verify initial sync') assert.equal(deadlineOutcome().setupInitialSyncFailed, true);
+      return runRefs.call(live.sandbox);
+    };
+    Object.assign(live, { rest: { pullRequests: async () => { throw snapshot; } } });
+    await assert.rejects(setupState(run.ctx, live, run.tools), (caught) => caught === snapshot);
+    assert.equal(deadlineOutcome().setupInitialSyncFailed, undefined);
   });
 
   it('keeps an out-of-space stop as env-blocked and adds the run\'s exit and stderr', async () => {
     const engine = standIn('no-space', { stderr: `error: ENOSPC: no space left on device, write (${SECRET})\n`, exitCode: 1 });
     const { setup } = setupRun(engine, [LINEAR_REF]);
-    assert.equal((await setup()).message, "the engine's initial-sync run ran out of disk space (ENOSPC: No space left on device); the initial sync exited with 1; stderr: error: ENOSPC: no space left on device, write ([masked])");
+    assert.deepEqual(classify(await setup(), false), {
+      result: 'env-blocked',
+      reason: "the engine's initial-sync run ran out of disk space (ENOSPC: No space left on device); the initial sync exited with 1; stderr: error: ENOSPC: no space left on device, write ([masked])",
+      setupInitialSyncFailed: true,
+    });
   });
 
   it('stops as env-blocked when the state refs cannot be read after the initial sync', async () => {

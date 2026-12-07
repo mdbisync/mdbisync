@@ -195,10 +195,14 @@ node test/e2e/harness/cli.ts sweep                            # remove leftovers
 `Ctrl-C` lets the running scenarios finish with their cleanup and skips the
 rest; a second `Ctrl-C` stops at once and keeps shared reservations for
 verified recovery.
-`run` exits with 1 when a scenario or its cleanup fails, or when a scenario
-on the expected-red list passes, and 0 otherwise, even when scenarios are
-env-blocked or expected-red. When one of these fails the run, it first prints
-a `run fails:` line for each reason, with the ids. Any command also exits with 1
+`run` exits with 1 when a scenario, its setup initial sync, or its cleanup
+fails, or when a scenario on the expected-red list passes. A failed setup
+initial sync counts even when the scenario is reported as `env-blocked`.
+Rerun the batch if a Linear outage stopped the sync. Other `env-blocked`
+results and `expected-red` results allow the run to pass.
+On failure, `run` prints a `run fails:` line for each reason, with the
+scenario ids. The run report and evidence summary also list failed setup
+initial syncs. Any command also exits with 1
 when the harness itself stops with an error, 2 for an unknown command and
 130 after a second `Ctrl-C`.
 

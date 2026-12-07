@@ -136,6 +136,7 @@ export async function runOnFakeServices(t: TestContext, scenario: Scenario, docu
       },
       proxy: null, owned: new OwnershipLedger(join(fixture.root, 'state'), names.runId), checkpoints: new CheckpointControl(join(fixture.root, 'hooks')),
       engine: { results: [], setupRuns: 0, env: {}, restores: [] }, edits: [], ownCommits: [], observations: new Map(), sequence: 0, uiSteps: 0,
+      phase: () => t.signal.throwIfAborted(),
       log: (message: string) => t.diagnostic(message), signal: t.signal, checkPollMs: 10, person: async () => person, personHooks: async () => {}, engineClone: async () => engine.dir,
     } as unknown as RunContext;
     const sync = async (command: 'sync' | 'initial-sync' | 'check' = 'sync', direction: 'git-to-linear' | 'linear-to-git' = 'git-to-linear', confirm = true) => {
