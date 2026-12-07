@@ -63,6 +63,21 @@ describe('the nesting oracle', () => {
     });
   }
 
+  it('rejects a page titled with the encoded spelling of its folder', () => {
+    const readme = 'docs/ops%2Frunbook/README.md';
+    const child = 'docs/ops%2Frunbook/agenda.md';
+    const files = new Set(['docs/README.md', readme, child]);
+    const map = ids({ [readme]: 'ops', [child]: 'agenda' });
+    const children = page('agenda', 'agenda', 'ops');
+    const correct = new Map([['ops', page('ops', 'ops/runbook', null)], ['agenda', children]]);
+    assert.deepEqual(nestingProblems(files, map, correct, folders, expectedPageOf, isFolderHeading), []);
+    const wrong = new Map([['ops', page('ops', 'ops%2Frunbook', null)], ['agenda', children]]);
+    assert.deepEqual(nestingProblems(files, map, wrong, folders, expectedPageOf, isFolderHeading), [
+      `${readme}: titled "ops%2Frunbook", not "ops/runbook"`,
+      `${child}: under ops%2Frunbook, not ops/runbook`,
+    ]);
+  });
+
   it('reports ids that lost their live document, and READMEs the sync added', () => {
     const tree = new Map([page('a', 'a', null), { ...page('b', 'b', null), trashed: true }].map((node) => [node.id, node]));
     assert.deepEqual(lostIds(ids({ 'docs/a.md': 'a', 'docs/b.md': 'b', 'docs/c.md': 'c' }), ids({ 'docs/a.md': 'a', 'docs/b.md': 'b' }), tree), ['docs/b.md', 'docs/c.md']);

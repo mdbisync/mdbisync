@@ -29,6 +29,7 @@
       "docs/handbook/faq/equipment.md",
       "eng/platform/README.md"
     ],
+    "createdPages": [],
     "overwritten": [
       "eng/platform/decisions/adr-001-route-cache-warm-up.md"
     ],

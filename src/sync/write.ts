@@ -746,6 +746,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           describe: describeLinearError,
           listed: (id) => inPlaces.get(id) ?? leftBehind.get(id),
           captured: (id) => options.captured?.get(id),
+          park: async (id) => {
+            if (park(id)) await pushIds();
+          },
         }, run);
       } finally {
         // A stop inside the pass still reports what it did and what failed.
@@ -1312,7 +1315,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   async function apply(change: DocumentChange): Promise<boolean> {
     if (change.kind === 'trash') return trash(change);
     const to = changePath(change);
-    if ((change.kind === 'create' || change.from !== change.to) && [...unplacedFolders].some((folder) => to.startsWith(`${folder}/`))) return skip(to, 'parent-waiting');
+    // A folder's text waits with its folder, a sibling `dir.md` too.
+    if ((change.kind === 'create' || change.from !== change.to) && [...unplacedFolders].some((folder) => to.startsWith(`${folder}/`) || textFolders.get(to) === folder)) return skip(to, 'parent-waiting');
     if (change.kind === 'keep') return keep(change);
     return create(change);
   }
@@ -1805,15 +1809,23 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     nextIds.delete(path);
   }
 
-  /** Records a page about to go to the top level with the parent it is under now, unless already recorded. */
-  function park(id: string): void {
+  /**
+   * Records a page about to go to the top level with the parent it is under now; an earlier record of a page under a
+   * parent now is replaced. True when the record changed.
+   */
+  function park(id: string): boolean {
     const parentId = givenParent(id, inPlaces.get(id)?.parentId);
-    if (!nextParked.has(id) && parentId !== null && parentId !== undefined) nextParked.set(id, parentId);
+    if (parentId === null || parentId === undefined || nextParked.get(id) === parentId) return false;
+    nextParked.set(id, parentId);
+    return true;
   }
 
-  /** The recorded pages that are still at the top level as this run leaves them, and live: the next run puts them back. */
+  /**
+   * The recorded pages that are still at the top level as this run leaves them, or may be (a move there not answered),
+   * and live: the next run puts them back, and drops a record whose page it finds under its parent.
+   */
   function parkedNow(): Map<string, string> {
-    return new Map([...nextParked].filter(([id]) => !trashedIds.has(id) && givenParent(id, inPlaces.get(id)?.parentId) === null));
+    return new Map([...nextParked].filter(([id]) => !trashedIds.has(id) && (givenParent(id, inPlaces.get(id)?.parentId) === null || placed?.detaching.has(id) === true)));
   }
 
   /** Pushes the id map on its own, with its lease, so a saved icon is durable before the mark replaces it. */
@@ -1910,7 +1922,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const replaced = resultFolders.has(folder);
       const page = all.find((document) => document.id === id);
       // Pages this run trashed (deeper folders' pages first) no longer hold their parent: the listing predates them.
-      if (page !== undefined && all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id))) {
+      // A page parked at the top level still holds its recorded parent: the next capture reads it there.
+      const parkedUnder = [...parkedNow().values()].includes(id);
+      if (page !== undefined && (parkedUnder || all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id)))) {
         kept(folder, 'pages-remain');
         continue;
       }
@@ -2000,10 +2014,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const fit = async (page: string, parent: string | null, apply: () => Promise<void>): Promise<boolean> => {
       const cut = tree.cut(page, tree.levelUnder(parent));
       if (cut.some((below) => !ends.has(below))) return false;
-      if (cut.some((below) => !nextParked.has(below))) {
-        for (const below of cut) park(below);
-        await pushIds();
-      }
+      // Every page in the way is recorded (`map`, so none is passed over), and pushed once when one changed.
+      if (cut.map(park).some(Boolean)) await pushIds();
       for (const below of cut) {
         await linear.updateDocument(below, { parentDocumentId: null });
         parentsGiven.set(below, null);
@@ -2079,6 +2091,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     let document = placed?.createdTexts.get(change.path);
     if (document !== undefined) result.created.push(change.path);
     else {
+      // Only a page in the synchronized places, or one this run made or placed, is filled: a reserved id is repository
+      // data and may name any document.
+      if (!inPlaces.has(id) && placed?.moved.has(id) !== true && placed?.done.has(id) !== true && !madeIds.has(id)) return skip(change.path, 'parent-waiting');
       const page = await linear.getDocument(id, { withContent: true });
       const rereadAt = performance.now();
       if (page === null || page.trashed || page.archivedAt !== null) return skip(change.path, 'missing-in-linear');
@@ -2089,6 +2104,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       if (movedSinceCapture(page) || (listed !== undefined && (page.parentId !== listed.parentId || (!carried && (page.projectId !== listed.projectId || page.teamId !== listed.teamId))))) {
         return skip(change.path, 'edited-in-linear');
       }
+      // Wherever the run read or left it, the page it fills is in the file's place now.
+      if (!resolves(file.place) || !inPlace(page, file.place)) return skip(change.path, 'edited-in-linear');
       if (!storedAs(page.content ?? '', body)) {
         if (!isGeneratedHeading(page.title, page.content ?? '')) return skip(change.path, 'edited-in-linear');
         await checkpoint('after-reread-before-write');

@@ -76,7 +76,7 @@ import { dropUnverifiedReleases } from './release-provenance.ts';
 import { cleanMergeAfterHookFixes, knownIdLookup, mergeBaseOf, mergeWithMarkers, takePaths, treeCommit } from './merge.ts';
 import { onlyHookFixes } from './fix-hooks.ts';
 import { destinationHolds, mergedHead, type MisplacedMerge, verifyMerge } from './merge-destination.ts';
-import { checkPushScope, codePath, UnverifiedHead, oneLine, pullRequestPathLines, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
+import { checkPushScope, codePath, UnverifiedHead, fittedDescription, oneLine, unverifiedList, unverifiedNote, unverifiedPaths, withUnverifiedNote } from './head-check.ts';
 import { message } from '../messages.ts';
 import { recordsUnmergedMove } from './tracked-places.ts';
 import { type PullRequestCode } from '../codes.ts';
@@ -840,30 +840,30 @@ function commitMerge(git: Git, tree: string, parents: [Oid, Oid], message: strin
 }
 
 /** Names, counts and GitHub's reason for a refused merge, and the notes on its head; never document content. */
-function pullRequestBody(paths: readonly string[], refusal: MergeRefusal | null, notes: { head: Oid; since: Date; held: RedMainHold | null; checks: readonly ExpectedCheck[]; unverified?: readonly string[]; rewriteNotes?: readonly string[]; recordMove?: boolean }): string {
-  const lines = [
+export function pullRequestBody(paths: readonly string[], refusal: MergeRefusal | null, notes: { head: Oid; since: Date; held: RedMainHold | null; checks: readonly ExpectedCheck[]; unverified?: readonly string[]; rewriteNotes?: readonly string[]; recordMove?: boolean }): string {
+  const intro = [
     'Changes made in Linear, on their way to this branch.',
     '',
     'The sync merges this pull request with a merge commit once every check on its head has finished and passed, and adds later Linear changes while checks run. A head with passing checks gets a merge attempt before fresh captures join the next batch.',
     '',
     `Files changed: ${paths.length}.`,
   ];
-  if (paths.length > 0) lines.push('', ...pullRequestPathLines(paths));
-  else if (notes.recordMove === true) lines.push('', 'It records that the sync took in a folder moved to another Linear place, so later syncs read only the new place.');
-  if (notes.rewriteNotes?.length) lines.push('', 'Images converted to links or removed:', ...notes.rewriteNotes);
+  if (paths.length === 0 && notes.recordMove === true) intro.push('', 'It records that the sync took in a folder moved to another Linear place, so later syncs read only the new place.');
+  const tail: string[] = [];
   if (refusal !== null) {
-    lines.push(
+    tail.push(
       '',
       `GitHub refused to merge head \`${refusal.head.slice(0, 12)}\` (${refusalText(refusal)}). If it refuses this head again for the same reason, the sync reports a setup error.`,
       `<!-- merge refused: head=${refusal.head} base=${refusal.base} status=${refusal.status} reason=${encodeURIComponent(refusal.reason)} -->`,
     );
   }
-  if (notes.unverified !== undefined && notes.unverified.length > 0) lines.push('', unverifiedNote(notes.unverified));
+  if (notes.unverified !== undefined && notes.unverified.length > 0) tail.push('', unverifiedNote(notes.unverified));
   if (notes.held !== null) {
-    lines.push('', `Waiting: ${codeNames(notes.held.checks)} also failed on the tracked branch's tip, so this change is not to blame. The sync merges the tracked branch in once it passes there.`, redMainNote(notes.held));
+    tail.push('', `Waiting: ${codeNames(notes.held.checks)} also failed on the tracked branch's tip, so this change is not to blame. The sync merges the tracked branch in once it passes there.`, redMainNote(notes.held));
   }
-  lines.push('', headNote(notes.head, notes.since, notes.checks));
-  return `${lines.join('\n')}\n`;
+  tail.push('', headNote(notes.head, notes.since, notes.checks));
+  // The file list and the image notes fit GitHub's limit around the hidden notes the sync reads back.
+  return fittedDescription(`${intro.join('\n')}${paths.length > 0 ? '\n\n' : ''}`, paths, notes.rewriteNotes ?? [], `${tail.join('\n')}\n`);
 }
 
 /** The hidden note a refused merge leaves; the reason is URI-encoded, so it cannot end the comment. */
