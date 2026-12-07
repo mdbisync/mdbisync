@@ -400,6 +400,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     ...(options.unacceptedIds === undefined ? {} : { unaccepted: options.unacceptedIds }),
     reservedIds: new Set(reserved.values()),
     reserved,
+    restoringTexts: new Set(merge.changes.flatMap((change) => change.kind === 'create' && change.restore !== undefined ? [change.path] : [])),
     newId,
     limit: placementLimit,
   });
@@ -1450,20 +1451,27 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     const before = seen ?? inPlaces.get(removed.id);
     if (before === undefined) return skip(change.path, 'missing-in-linear');
     if ((seen === undefined && !removed.trashed && removed.archivedAt === null) || !unchangedSince(removed, before)) return skip(change.path, 'edited-in-linear');
+    const parentId = parentIdOf(file.nesting.parent, documentIds);
+    if (parentId === undefined) return skip(change.path, 'parent-waiting');
     if (removed.trashed || removed.archivedAt !== null) {
       // Linear would refuse the body only after the restore: refuse it before anything changes there.
       const refusal = lengthRefusal({ content: body }, linear.facts);
       if (refusal !== undefined) throw new DocumentTooLongError('UpdateDocument', refusal);
       await linear.restoreDocument(removed.id);
+      result.changed = true;
       // Unarchiving changes status and may change the timestamp. The text and location should still be the same.
       const restored = await linear.getDocument(removed.id, { withContent: true });
       rereadAt = performance.now();
       if (restored === null || restored.trashed || restored.archivedAt !== null) return skip(change.path, 'missing-in-linear');
       if (restored.title !== removed.title || restored.projectId !== removed.projectId || restored.teamId !== removed.teamId
         || restored.parentId !== removed.parentId || restored.content !== removed.content) return skip(change.path, 'edited-in-linear');
+      if (textFolders.has(change.path)
+        && (restored.parentId !== parentId || restored.title.normalize('NFC') !== file.nesting.title.normalize('NFC') || !inPlace(restored, file.place))) {
+        // The next capture sees the restored pages in their original tree. Placement can then move the whole tree
+        // by id, including any generated folder pages that need to be moved out of the way of the depth limit.
+        return skip(change.path, 'parent-waiting');
+      }
     }
-    const parentId = parentIdOf(file.nesting.parent, documentIds);
-    if (parentId === undefined) return skip(change.path, 'parent-waiting');
     // Setting only the project or team would take a page out from under its parent: the parent decides the place.
     const where = parentId === null ? { ...placePatch(file.place), parentDocumentId: null } : { parentDocumentId: parentId };
     await checkpoint('after-reread-before-write');
