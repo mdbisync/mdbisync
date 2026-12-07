@@ -133,6 +133,7 @@ document IDs appear as inline code.
 | Table | What it means |
 | --- | --- |
 | Create | A file without a document. It will get a new document in the team or project in the **In Linear** column. |
+| Keep from the unfinished run | A file whose document an unfinished run created, named in the **Document** column by id. The run keeps it for the file instead of creating another. Shown only when there is one. |
 | Create folder pages | A folder with documents to create or overwrite, without a `README.md` the run writes (none, or one left out), that no page matches. It will get a page holding its name as a heading, in the team or project in the **In Linear** column. Shown only when there is one. |
 | Overwrite | A file with a document. The document, named in the **Document** column by id, will get the file's text. A document that already holds it is not written. |
 | Move to trash | A document without a file. It will go to Linear's trash. The **Path** column names it by its id, `<folder>/<document id>.md`: its title comes from Linear alone, and the security hooks never read it, so the summary and the report do not show it. A newer document with the title of a file in the same place is listed at that file's path. |
@@ -303,8 +304,11 @@ A document an earlier run created for a file stays that file's while it
 waits at the top level for its folder's page, even when another file there
 has its title. When git renamed that file since (a move git detects as a
 rename, also with small edits) within the same team or project, the document
-goes with the renamed file and takes its title; when the file was deleted, or changed so much that git sees
-a new file, the document stays where it is and no other file takes it.
+goes with the renamed file and takes its title; when the file was deleted,
+or changed so much that git sees a new file, the document stays where it is
+and no other file takes it. The run knows such a document by the title and
+the team or project it was created with, also after its folder's annotation
+changed or the run stopped again before moving it.
 A folder page an earlier run created that is no longer live in the team or
 project (trashed, archived or moved away) is replaced: by a live page that
 matches the folder, or else by a new page.

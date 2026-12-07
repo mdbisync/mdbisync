@@ -332,3 +332,12 @@ async function zonesAt(git: Git, commit: string, readmes: readonly string[]): Pr
 async function blobEntries(git: Git, commit: string, readmes: readonly string[]): Promise<TreeEntry[]> {
   return (await listPaths(git, commit, readmes, MAPPING_TREE_BYTES)).filter((entry) => entry.type === 'blob');
 }
+
+/**
+ * The folder's zone at `commit`, as its README chain annotates it there: undefined when no annotation holds it, null
+ * when an annotation in the chain cannot be read.
+ */
+export async function zoneAt(git: Git, commit: Oid, folder: string): Promise<Zone | undefined | null> {
+  const zones = await zonesAt(git, commit, annotationChain(folder));
+  return zones === undefined ? null : nearestZone(zones, folder);
+}

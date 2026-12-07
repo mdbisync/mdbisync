@@ -81,10 +81,11 @@ export interface InitialSyncPlan {
   adopted?: Array<{ path: string; documentId: string; from?: string }>;
   /**
    * Files this run leaves out whose document an unfinished run created and left waiting at the top level: the
-   * confirmed run keeps that document, moves it under its folder's page and reserves its id for the file, so the first
-   * sync takes it in at the file's path. Absent: none.
+   * confirmed run keeps that document and moves it under its folder's page. `unchanged` when git's file is what the
+   * unfinished run wrote it from (`PlanInput.resumedUnchanged`): proven by its receipt too, the document is recorded as
+   * the file's. Else its id is reserved for the file, and the first sync takes it in beside the file. Absent: none.
    */
-  waitingForLeftOut?: Array<{ path: string; documentId: string }>;
+  waitingForLeftOut?: Array<{ path: string; documentId: string; unchanged?: true }>;
   /** Folders without a text that no listed page matches: the run creates a page for each, in its place. */
   newPages?: Array<{ folder: string; place: Place }>;
   /**
@@ -122,10 +123,18 @@ export interface PlanInput {
   resumedIds?: ReadonlyMap<string, string>;
   /**
    * Files git renamed since the tracked commits of the unfinished sync's runs, old path to new: a document recorded for
-   * the old path, waiting at the top level, is the renamed file's, unless the new path has a recorded document of its
-   * own. One recorded for a file gone since stays as it is.
+   * the old path, waiting at the top level, is the renamed file's, unless a live document is recorded for the new path.
+   * One recorded for a file gone since stays as it is.
    */
   resumedRenames?: ReadonlyMap<string, string>;
+  /**
+   * By recorded id, the title path and place its document was created with: those of the first path an id was recorded
+   * for, in the tree of the run that recorded it. A waiting document keeps them until the placement pass moves it,
+   * whatever git did to its file and its folder's annotation since. Without them, the recorded path's in this tree.
+   */
+  resumedCreated?: ReadonlyMap<string, { title: string; place: Place }>;
+  /** Recorded paths whose file git holds as at every tracked commit of the unfinished sync's runs. */
+  resumedUnchanged?: ReadonlySet<string>;
 }
 
 /** Every place an annotation makes: each project, and each team zone (a team folder without a project). */
@@ -249,27 +258,20 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     const zone = zoneOf(path);
     return titlePaths.get(path) ?? (zone !== undefined && isMarkdownPath(path) ? pathTitleChain(zone.folder, path).join(SEGMENT) : undefined);
   };
-  const recordedPaths = new Set(input.resumedIds?.keys() ?? []);
-  // A file renamed onto a path recorded too keeps that path's own document. A recorded path's earlier names: paths git
-  // renamed to it that the record no longer holds (an earlier resume took the rename in, then stopped before it moved
-  // and retitled the document).
-  // Renamed again since, the recorded path and its earlier name end up at the same path.
-  const earlierNames = new Map<string, string[]>();
-  for (const [old, renamed] of input.resumedRenames ?? []) {
-    if (recordedPaths.has(old)) continue;
-    for (const path of recordedPaths) {
-      if (path === renamed || input.resumedRenames?.get(path) === renamed) earlierNames.set(path, [...(earlierNames.get(path) ?? []), old]);
-    }
-  }
-  // Its place is undefined when no zone holds its path now (its annotation went too): it is held in any place.
-  const recordedOwners = new Map<string, { recorded: string; file?: string; place?: Place; titles: string[] }>();
+  // A file renamed onto a path whose recorded document is live keeps that path's own document. An id recorded there
+  // with no live document (its create never happened) does not.
+  const listedIds = new Set(input.places.flatMap(({ documents }) => documents.map((document) => document.id)));
+  const recordedLive = new Set([...(input.resumedIds ?? [])].filter(([, id]) => listedIds.has(id)).map(([path]) => path));
+  const recordedOwners = new Map<string, { recorded: string; file?: string; place: Place; titles: string[] }>();
   for (const [path, id] of input.resumedIds ?? []) {
-    const place = mappedFiles.get(path)?.place ?? zoneOf(path)?.place;
+    const created = input.resumedCreated?.get(id);
+    const place = created?.place ?? mappedFiles.get(path)?.place ?? zoneOf(path)?.place;
+    if (place === undefined) continue;
     const renamed = input.resumedRenames?.get(path);
-    const now = renamed !== undefined && !recordedPaths.has(renamed) ? renamed : path;
+    const now = renamed !== undefined && !recordedLive.has(renamed) ? renamed : path;
     const file = mappedFiles.get(now);
-    const titles = [path, ...(earlierNames.get(path) ?? [])].flatMap((name) => titleOf(name) ?? (place === undefined && isMarkdownPath(name) ? [pathTitleChain('', name).join(SEGMENT)] : []));
-    recordedOwners.set(id, { recorded: path, ...(file === undefined ? {} : { file: now }), ...(place === undefined ? {} : { place }), titles });
+    const titles = created !== undefined ? [created.title] : (titleOf(path) === undefined ? [] : [titleOf(path) as string]);
+    recordedOwners.set(id, { recorded: path, ...(file === undefined ? {} : { file: now }), place, titles });
   }
   /**
    * Whether a listed document recorded for a file waits for that file's folder's page: at the top level of the file's
@@ -278,7 +280,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
    */
   const waiting = (place: Place, document: LinearDocument, titlePath: string) => {
     const owner = recordedOwners.get(document.id);
-    if (owner === undefined || (owner.place !== undefined && placeKey(owner.place) !== placeKey(place)) || titlePath.includes(SEGMENT)) return false;
+    if (owner === undefined || placeKey(owner.place) !== placeKey(place) || titlePath.includes(SEGMENT)) return false;
     return owner.titles.some((title) => {
       const own = title.split(SEGMENT);
       return own.length > 1 && document.title.normalize('NFC') === (own.at(-1) as string).normalize('NFC');
@@ -362,7 +364,8 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       const file = owner.file === undefined ? undefined : mappedFiles.get(owner.file);
       if (file === undefined || file.place === undefined || placeKey(file.place) !== placeKey(place)) continue;
       if (leftOut.has(file.path)) {
-        (plan.waitingForLeftOut ??= []).push({ path: file.path, documentId: document.id });
+        (plan.waitingForLeftOut ??= []).push({ path: file.path, documentId: document.id,
+          ...(owner.recorded === file.path && input.resumedUnchanged?.has(file.path) === true ? { unchanged: true as const } : {}) });
         continue;
       }
       heldFiles.add(file.path);
