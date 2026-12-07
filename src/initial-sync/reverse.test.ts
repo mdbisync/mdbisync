@@ -277,27 +277,29 @@ describe('initial sync from Linear to the tracked branch', () => {
     return edited;
   };
 
+  const zonePath = (zone: string, path: string) => zone === '' ? path : `${zone}/${path}`;
+  const seedZone = async (zone: string, files: Record<string, string>) => {
+    const annotation = '---\nlinear-team: ENG\n---\n\n# Engineering\n';
+    const main = await fixture.remote.text(['rev-parse', 'refs/heads/main']);
+    const changes = new Map(Object.entries({
+      '.pre-commit-config.yaml': PRE_COMMIT,
+      [zonePath(zone, 'README.md')]: annotation,
+      ...Object.fromEntries(Object.entries(files).map(([path, text]) => [zonePath(zone, path), text])),
+    }));
+    const tip = await commitTree(fixture.remote, {
+      parents: [main], base: null, changes, message: 'Set up the zone',
+      identity: { name: 'A person', email: 'person@example.com' },
+    });
+    await fixture.remote.run(['update-ref', 'refs/heads/main', tip, main]);
+  };
+
   for (const zone of ['', 'eng']) {
     const label = zone === '' ? 'the repository root' : 'a subfolder zone';
-    const inZone = (path: string) => zone === '' ? path : `${zone}/${path}`;
-    const annotation = '---\nlinear-team: ENG\n---\n\n# Engineering\n';
+    const inZone = (path: string) => zonePath(zone, path);
     const place = { teamId: 'team-eng' };
-    const seedZone = async (files: Record<string, string>) => {
-      const main = await fixture.remote.text(['rev-parse', 'refs/heads/main']);
-      const changes = new Map(Object.entries({
-        '.pre-commit-config.yaml': PRE_COMMIT,
-        [inZone('README.md')]: annotation,
-        ...Object.fromEntries(Object.entries(files).map(([path, text]) => [inZone(path), text])),
-      }));
-      const tip = await commitTree(fixture.remote, {
-        parents: [main], base: null, changes, message: 'Set up the zone',
-        identity: { name: 'A person', email: 'person@example.com' },
-      });
-      await fixture.remote.run(['update-ref', 'refs/heads/main', tip, main]);
-    };
 
     it(`round-trips leading dashes through git in ${label}`, async () => {
-      await seedZone({});
+      await seedZone(zone, {});
       const world = fakeWorld();
       const parent = doc('doc-notes', '-notes', place, '# Notes\n\nMeeting notes.\n');
       world.linear.documents = [
@@ -324,7 +326,7 @@ describe('initial sync from Linear to the tracked branch', () => {
     });
 
     it(`reads leading %2D on initial sync from git in ${label}`, async () => {
-      await seedZone({
+      await seedZone(zone, {
         '%2Ddraft.md': '# Draft\n',
         '%2Dnotes/README.md': '# Notes\n\nMeeting notes.\n',
         '%2Dnotes/%2Dagenda.md': '# Agenda\n',
@@ -340,6 +342,36 @@ describe('initial sync from Linear to the tracked branch', () => {
         [`${prefix}draft`, `${prefix}notes`, '%2Dagenda'],
       );
       assert.equal(at('%2Dnotes/%2Dagenda.md')?.parentDocumentId, ids[inZone('%2Dnotes/README.md')]);
+    });
+  }
+
+  for (const [label, body] of [['without a README', '# -draft\n'], ['with a README', '# Draft\n\nWorking notes.\n']] as const) {
+    it(`rebuilds lost IDs for a leading-dash root page ${label} without duplicating its subtree`, async () => {
+      await seedZone('', {});
+      const world = fakeWorld();
+      const place = { teamId: 'team-eng' };
+      world.linear.documents = [
+        doc('doc-readme', 'README', place, '# Engineering\n'),
+        doc('doc-draft', '-draft', place, body),
+        { ...doc('doc-agenda', 'agenda', place, '# Agenda\n'), parentDocumentId: 'doc-draft' },
+      ];
+      const imported = await run(world);
+      assert.equal(imported.result.exitCode, 0, imported.result.stderr);
+      await merge(world);
+      const folders = () => show('refs/mdbisync/ids:folders.json').catch(() => undefined);
+      const before = { ids: await readIds(), folders: await folders(), documents: structuredClone(world.linear.documents) };
+      assert.equal(before.ids['%2Ddraft/agenda.md'], 'doc-agenda');
+      if (label === 'with a README') assert.equal(before.ids['%2Ddraft/README.md'], 'doc-draft');
+      else assert.deepEqual(JSON.parse(before.folders ?? '{}'), { '%2Ddraft': { id: 'doc-draft' } });
+      await fixture.remote.run(['update-ref', '-d', 'refs/mdbisync/ids']);
+
+      const rebuilt = await run(world, {}, 'sync');
+      assert.equal(rebuilt.result.exitCode, 0, rebuilt.result.stderr);
+      assert.ok(rebuilt.report.capture?.rebuiltIds);
+      assert.deepEqual(await readIds(), before.ids);
+      assert.equal(await folders(), before.folders);
+      assert.deepEqual(world.linear.documents, before.documents);
+      assert.equal(await fixture.remote.text(['diff', '--name-status', 'refs/heads/main', 'refs/mdbisync/linear']), '');
     });
   }
 
