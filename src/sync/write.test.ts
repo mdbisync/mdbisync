@@ -849,6 +849,51 @@ describe('sync: the tracked branch to Linear', () => {
     await assertIdempotent();
   });
 
+  it('a five-level tree git moves under a new folder flattens its deepest page first, then moves: nothing waits', async () => {
+    const path = 'eng/notes/a/b/c/d/page.md';
+    await commit({ [path]: `# Page\n\nFour folders down. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const a = await pageOf('eng/notes/a');
+    const c = await pageOf('eng/notes/a/b/c');
+    const page = await documentOf(path);
+
+    await commit({}, [['eng/notes/a', 'eng/notes/x/a']]);
+    const moved = await sync();
+    assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+    assert.deepEqual(moved.report.sync?.failed ?? [], []);
+    const x = await pageOf('eng/notes/x');
+    const after = await documentOf('eng/notes/x/a/b/c/d/page.md');
+    assert.equal(after.id, page.id);
+    assert.deepEqual([after.title, after.parentDocumentId], ['d/page', c.id]);
+    assert.deepEqual([(await pageOf('eng/notes/x/a')).id, (await pageOf('eng/notes/x/a')).parentDocumentId], [a.id, x.id]);
+    await assertTree();
+    await assertConverged();
+    await assertIdempotent();
+  });
+
+  it('a five-level tree with a README git moves to another project under a new folder flattens its deepest page first, then moves', async () => {
+    const path = 'eng/notes/a/b/c/d/page.md';
+    await commit({ [path]: `# Page\n\nFour folders down. ${CANARY}\n`, 'eng/notes/a/README.md': `# a\n\nWhat a holds. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const a = await documentOf('eng/notes/a/README.md');
+    const c = await pageOf('eng/notes/a/b/c');
+    const page = await documentOf(path);
+
+    await commit({}, [['eng/notes/a', 'combined/x/a']]);
+    const moved = await sync();
+    assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+    assert.deepEqual([moved.report.sync?.failed ?? [], moved.report.sync?.skipped ?? []], [[], []]);
+    const handbook = (await documentOf('combined/guide.md')).projectId;
+    const x = await pageOf('combined/x');
+    const after = await documentOf('combined/x/a/b/c/d/page.md');
+    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd/page', c.id, handbook]);
+    const text = await documentOf('combined/x/a/README.md');
+    assert.deepEqual([text.id, text.parentDocumentId, text.projectId], [a.id, x.id, handbook]);
+    await assertTree();
+    await assertConverged();
+    await assertIdempotent();
+  });
+
   it('a README added to a folder becomes the text of its page; removed while files remain, the page stays with its heading', async () => {
     await commit({ 'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n` });
     assert.equal((await sync()).result.exitCode, 0);

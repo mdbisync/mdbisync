@@ -19,7 +19,7 @@
 // The plan is pure; the writer runs it.
 
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
-import { type Nesting, type ZoneNesting, childFolder, generatedHeading } from '../mapping/nesting.ts';
+import { MAX_LEVELS, type Nesting, type ZoneNesting, childFolder, generatedHeading } from '../mapping/nesting.ts';
 import { documentPath, isUntitled, keptPath, titlePath } from './paths.ts';
 
 /** The most updates and creates one run's pass makes; the rest waits for the next run. */
@@ -50,12 +50,14 @@ export interface ZoneMigrationInput {
   listed: ReadonlyMap<string, ListedDocument>;
   /** Ids reserved for documents a run may not have created yet: one Linear does not list is created, not missing. */
   reservedIds?: ReadonlySet<string>;
+  /** Plain files git moved or renamed, by path: their own writes move them, unless a deeper move needs them first. */
+  movedFiles?: ReadonlyMap<string, string>;
 }
 
 /**
  * Put a document under a parent, with a title, in one update. `parentId` null is the top level of the zone's place
  * (with its project or team). A move Linear refuses with `Page depth exceeded` goes to the top level first, then
- * under its parent.
+ * under its parent; a move whose subtree is too deep goes after the steps that flatten it (`postponeOverDepthMoves`).
  */
 export interface MoveStep {
   kind: 'move';
@@ -116,6 +118,53 @@ interface Resolved {
   id: string;
   /** The nearest step of this run on the way up, its own included: pages below wait for it. */
   waitFor?: string;
+}
+
+/**
+ * Linear checks a move against the page's whole subtree as it is now. A page git moves deeper, whose pages are still
+ * as deep as before (`a/b/c/d/page.md` moved to `x/a/b/c/d/page.md`: `page` goes under `c` as `d/page`), fits only
+ * once those pages are corrected. So the files git moved below it are moved first, by the pass (their own writes then
+ * find them in place), and its move goes last: the steps that waited for it wait for what it waited for.
+ */
+function postponeOverDepthMoves(plan: ZoneMigrationPlan, input: ZoneMigrationInput, parents: ReadonlyMap<string, Resolved>): void {
+  const folderOf = new Map([...parents].map(([folder, { id }]) => [id, folder]));
+  const children = new Map<string, string[]>();
+  for (const document of input.listed.values()) {
+    if (document.removed || document.parentId === null) continue;
+    children.set(document.parentId, [...(children.get(document.parentId) ?? []), document.id]);
+  }
+  const below = (id: string): Set<string> => {
+    const found = new Set<string>([id]);
+    for (const at of found) for (const child of children.get(at) ?? []) found.add(child);
+    return found;
+  };
+  const height = (id: string, seen = new Set<string>()): number => {
+    if (seen.has(id)) return 0;
+    seen.add(id);
+    return 1 + Math.max(0, ...(children.get(id) ?? []).map((child) => height(child, seen)));
+  };
+  for (const step of [...plan.steps]) {
+    if (step.kind !== 'move') continue;
+    const parentFolder = step.parentId === null ? null : folderOf.get(step.parentId);
+    if (parentFolder === undefined) continue;
+    const level = parentFolder === null ? 1 : parentFolder.split('/').length + 1;
+    if (level + height(step.id) - 1 <= MAX_LEVELS) continue;
+    const waitFor = (above: string | undefined) => (above === undefined ? [] : above === step.id ? step.after : [above]);
+    const flatten: MigrationStep[] = [];
+    const subtree = below(step.id);
+    for (const [path, nesting] of input.nesting.documents) {
+      const id = input.movedFiles?.get(path);
+      const document = id === undefined ? undefined : input.listed.get(id);
+      if (id === undefined || id === step.id || !subtree.has(id) || document === undefined || document.removed || !document.asRecorded || nesting.parent === null) continue;
+      const parent = parents.get(nesting.parent);
+      if (parent === undefined) continue;
+      const title = documentPath(nesting.parent, document.title, id, new Set(), path) === path ? document.title : nesting.title;
+      if (document.parentId === parent.id && document.title === title) continue;
+      flatten.push({ kind: 'move', id, path, parentId: parent.id, title, folderText: false, after: waitFor(parent.waitFor) });
+    }
+    plan.steps = [...plan.steps.filter((other) => other !== step), ...flatten, step];
+    for (const other of plan.steps) if (other !== step && other.after.includes(step.id)) other.after = [...other.after.filter((id) => id !== step.id), ...step.after];
+  }
 }
 
 /**
@@ -252,6 +301,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     if (id === undefined || unmade(id)) continue;
     place(path, id, nesting, false, path, path.slice(0, -'.md'.length), false);
   }
+  postponeOverDepthMoves(plan, input, parents);
   return plan;
 }
 

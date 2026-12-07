@@ -29,6 +29,7 @@ import { fixText, joinFile, sameAsLinear, splitFile } from '../format/index.ts';
 import { MarkdownLimitError } from '../format/markdown.ts';
 import { type DocumentPatch, type LinearClient, type LinearDocument, DocumentTooLongError, LinearCreateEditedError, LinearError, LinearStoppedError, describeLinearError, lengthRefusal } from '../linear/index.ts';
 import { type Place, childFolder, generatedHeading, isGeneratedHeading } from '../mapping/index.ts';
+import { MAX_LEVELS } from '../mapping/nesting.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { projectKey } from '../setup/index.ts';
 import { type FailedWrite, type InitialSyncPlan, type LeftOutAtWrite, type WriteStop, keptAnnotationsTrailers, placeId, readKeptAnnotations } from '../initial-sync/index.ts';
@@ -364,6 +365,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     zones: merge.resultZones,
     nesting: merge.resultNesting,
     ids: placedIds(),
+    movedFiles: movedPlainFiles(),
     folders: new Map([...nextFolders, ...leftOutTextPages, ...madeTextPages]),
     synchronized: new Set(merge.result.keys()),
     listed: (place) => containers.get(containerKey(context, place)) ?? [],
@@ -1256,6 +1258,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     } else {
       if (!(await unchangedSinceCapture(document, change.from))) return skip(change.to, 'edited-in-linear');
       await checkpoint('after-reread-before-write');
+      if (folderPage && change.place && typeof patch.parentDocumentId === 'string') await flattenBelow(change, file.nesting.parent);
       // A recorded observation of the text: a rename or move changes the update time it holds.
       const recorded = ids.get(change.from);
       const blob = linearFiles.get(change.from);
@@ -1615,6 +1618,52 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     }
     for (const change of merge.changes) if (change.kind === 'create') kept.delete(change.path);
     return kept;
+  }
+
+  /**
+   * Linear checks a move against the page's whole subtree as it is now. A folder's page that git moves to another
+   * place, deeper, with its pages still as deep as before (`a/b/c/d/page.md` moved to `x/a/b/c/d/page.md` in another
+   * project: `page` goes under `c` as `d/page`), fits only once those pages are corrected. The files git moved below
+   * it whose new parent is a page below it too go there first, in the place they are in: the move then carries them,
+   * and their own writes find them in place. A run that stops between leaves each file's path as its title path names it.
+   */
+  async function flattenBelow(change: KeepChange, parentFolder: string | null): Promise<void> {
+    const zone = [...merge.resultNesting.keys()].filter((folder) => folder === '' || change.to.startsWith(`${folder}/`)).sort((a, b) => b.length - a.length)[0];
+    if (zone === undefined || parentFolder === null) return;
+    const level = (zone === '' ? parentFolder : parentFolder.slice(zone.length + 1)).split('/').length + 1;
+    const children = new Map<string, string[]>();
+    for (const document of inPlaces.values()) {
+      if (document.trashed || document.archivedAt !== null || document.parentId === null) continue;
+      children.set(document.parentId, [...(children.get(document.parentId) ?? []), document.id]);
+    }
+    const height = (id: string, seen = new Set<string>()): number => {
+      if (seen.has(id)) return 0;
+      seen.add(id);
+      return 1 + Math.max(0, ...(children.get(id) ?? []).map((child) => height(child, seen)));
+    };
+    if (level + height(change.id) - 1 <= MAX_LEVELS) return;
+    const below = new Set([change.id]);
+    for (const at of below) for (const child of children.get(at) ?? []) below.add(child);
+    for (const other of [...merge.changes, ...merge.unchanged]) {
+      if (other.kind !== 'keep' || other.id === change.id || !below.has(other.id) || textFolders.has(other.to)) continue;
+      const moved = merge.result.get(other.to) as SideFile;
+      const parentId = parentIdOf(moved.nesting.parent, documentIds);
+      const listed = inPlaces.get(other.id);
+      if (typeof parentId !== 'string' || !below.has(parentId) || listed === undefined || movedSinceCapture(listed)) continue;
+      const title = moved.nesting.title.normalize('NFC');
+      if (listed.parentId === parentId && listed.title.normalize('NFC') === title) continue;
+      await linear.updateDocument(other.id, { title, parentDocumentId: parentId });
+      parentsGiven.set(other.id, parentId);
+    }
+  }
+
+  /** Plain files git moved or renamed in their place: their own writes move them (see `placedIds`). */
+  function movedPlainFiles(): Map<string, string> {
+    const moved = new Map<string, string>();
+    for (const change of [...merge.changes, ...merge.unchanged]) {
+      if (change.kind === 'keep' && !change.place && (change.title || change.parent) && !textFolders.has(change.to)) moved.set(change.to, change.id);
+    }
+    return moved;
   }
 
   /**

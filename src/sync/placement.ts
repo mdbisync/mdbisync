@@ -34,6 +34,11 @@ export interface PlacementInput {
    * as a folder without a text.
    */
   synchronized?: ReadonlySet<string>;
+  /**
+   * Plain files git moved or renamed in their place, by repository path: their own writes move them, after the pass.
+   * The pass moves one first only when a page above it could not move deeper with it (see `postponeOverDepthMoves`).
+   */
+  movedFiles?: ReadonlyMap<string, string>;
 }
 
 /** A step of the pass in repository paths, with the place its document lives in. */
@@ -77,6 +82,11 @@ export function planPlacement(input: PlacementInput): Placement {
       const id = input.ids.get(inZone(path));
       if (id !== undefined) ids.set(path, id);
     }
+    const movedFiles = new Map<string, string>();
+    for (const path of nesting.documents.keys()) {
+      const id = input.movedFiles?.get(inZone(path));
+      if (id !== undefined) movedFiles.set(path, id);
+    }
     const folders = new Map<string, string>();
     for (const parent of nesting.folders) {
       const entry = input.folders.get(inZone(parent.folder));
@@ -103,7 +113,7 @@ export function planPlacement(input: PlacementInput): Placement {
       const document = seenDocuments.get(id);
       return document === undefined ? undefined : { seen: { title: document.title, parentId: document.parentId, projectId: document.projectId, teamId: document.teamId } };
     };
-    const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds }, left, input.newId);
+    const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds, movedFiles }, left, input.newId);
     left -= plan.steps.length;
     placement.plans.push(plan);
     for (const step of plan.steps) {
