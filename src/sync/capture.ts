@@ -350,6 +350,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
         // A parent whose entry a lane or a mark holds keeps its file: its suspension and saved decoration live there.
         hasText: (id) => { const entry = byId.get(id)?.entry; return entry !== undefined && (entry.saved !== undefined || keptForLane(entry)) ? true : readTexts.get(id); },
         folderInRecord: (folder) => recordFolders.has(folder),
+        encodeRecordedRootDash: true,
         // A folder another annotation maps (a project folder in a team folder) is that zone's, never a parent's.
         // Nor a name a file of the record holds: no page could be put below a file.
         allowsFolder: (id, folder) => !mapping.zones.has(folder) && !recordFiles.has(pathKey(folder)) && !invalidZone(byNestedId.get(id)!, `${folder}/${ANNOTATION_FILE}`),

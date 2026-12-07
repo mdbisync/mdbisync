@@ -18,7 +18,7 @@ import type { RunContext } from './context.ts';
 import { REPO_ROOT } from './engine.ts';
 import { EnvBlockedError } from './results.ts';
 import type { IdMap } from '../../../src/state/index.ts';
-import { childFolder, isGeneratedHeading, nestZone, type ZoneNesting } from '../../../src/mapping/nesting.ts';
+import { childFolder, folderTitle, isGeneratedHeading, nestZone, type ZoneNesting } from '../../../src/mapping/nesting.ts';
 
 /** Levels Linear allows, the top one included ("Page depth exceeded" past it). */
 const PAGE_DEPTH = 5;
@@ -36,15 +36,14 @@ export interface Page {
 }
 
 /**
- * Where a synchronized file's document belongs: under the parents titled
- * `chain` (top level first) in its zone, titled `title`. `folderText` marks a
- * file that is a folder's text (`dir/README.md`, or `dir.md`): its document
- * is the parent of that folder's pages.
+ * Where a synchronized file's document belongs: under `chain` (zone-relative
+ * folder names, top level first), titled `title`. For a folder text, `folder`
+ * is the zone-relative path of the folder the document represents.
  */
 export interface ExpectedPage {
   chain: string[];
   title: string;
-  folderText: boolean;
+  folder?: string;
 }
 
 /** The expected page of a path, or null for a path that maps to no document of its own. */
@@ -129,10 +128,11 @@ export function chainOf(tree: ReadonlyMap<string, Page>, page: Page): Page[] {
  * Whether the parent at `index` of an expected chain of folders fits a page's title: the folder is the title, or
  * the product's folder name for it under the folders before it (`childFolder`).
  */
-function segmentFits(chain: readonly string[], index: number, title: string): boolean {
-  if (chain[index] === title) return true;
+function segmentFits(chain: readonly string[], index: number, title: string, rootZone: boolean): boolean {
+  const name = chain[index] as string;
+  if (name === title) return folderTitle(name, rootZone && index === 0) === name;
   try {
-    return childFolder(index === 0 ? null : chain.slice(0, index).join('/'), title) === chain.slice(0, index + 1).join('/');
+    return childFolder(index === 0 ? null : chain.slice(0, index).join('/'), title, rootZone) === chain.slice(0, index + 1).join('/');
   } catch {
     return false;
   }
@@ -188,18 +188,23 @@ export function nestingProblems(
       continue;
     }
     // A folder text's title is its folder's name, read as the product names a folder for a title.
-    const titled = expected.folderText ? segmentFits([...expected.chain, expected.title], expected.chain.length, page.title) : pathFitsTitle(expected.title, page.title, page.id);
+    const zone = zoneOf(path);
+    const rootZone = zone === '';
+    const titled = expected.folder === undefined ? pathFitsTitle(expected.title, page.title, page.id)
+      : segmentFits(expected.folder.split('/'), expected.chain.length, page.title, rootZone);
     if (!titled) problems.push(`${path}: titled "${page.title}", not "${expected.title}"`);
     const chain = chainOf(tree, page);
-    const fits = chain.length === expected.chain.length && chain.every((node, index) => segmentFits(expected.chain, index, node.title));
-    if (!fits) problems.push(`${path}: under ${chain.map((node) => node.title).join(' › ') || 'the top level'}, not ${expected.chain.join(' › ') || 'the top level'}`);
+    const fits = chain.length === expected.chain.length && chain.every((node, index) => segmentFits(expected.chain, index, node.title, rootZone));
+    if (!fits) {
+      const titles = expected.chain.map((name, index) => folderTitle(name, rootZone && index === 0));
+      problems.push(`${path}: under ${chain.map((node) => node.title).join(' › ') || 'the top level'}, not ${titles.join(' › ') || 'the top level'}`);
+    }
     if (chain.some((node) => placeKey(node) !== placeKey(page))) problems.push(`${path}: a parent is in another container`);
     // Each folder on the way, by its zone and its folders: one page for all files below it. Only a page in its
     // place speaks for its folders: a misplaced one is reported above, not taken for a second page of a folder.
-    const zone = zoneOf(path);
     if (fits) for (const [index, node] of chain.entries()) note(`${zone}|${expected.chain.slice(0, index + 1).join('/')}`, node.id);
-    if (expected.folderText) {
-      const key = `${zone}|${[...expected.chain, expected.title].join('/')}`;
+    if (expected.folder !== undefined) {
+      const key = `${zone}|${expected.folder}`;
       if (fits) note(key, page.id);
       folderTexts.set(key, path);
     }
@@ -239,7 +244,7 @@ function zoneNesting(zone: string, folders: readonly Folder[], files: ReadonlySe
   if (nesting === undefined) {
     const paths = [...files].filter((path) => owningFolder(path, folders)?.folder === zone).map((path) => underZone(path, zone));
     // The zone's own README.md is its annotation, not a document.
-    nesting = nestZone(paths.filter((path) => path !== 'README.md'));
+    nesting = nestZone(paths.filter((path) => path !== 'README.md'), zone === '');
     byZone.set(zone, nesting);
   }
   return nesting;
@@ -258,9 +263,9 @@ export const expectedPageOf: ExpectPage = (path, folders, files) => {
   const nesting = zoneNesting(zone.folder, folders, files);
   const relative = underZone(path, zone.folder);
   const folder = nesting.folders.find((candidate) => candidate.text === relative);
-  if (folder !== undefined) return { chain: chainOfFolder(folder.parent), title: folder.title, folderText: true };
+  if (folder !== undefined) return { chain: chainOfFolder(folder.parent), title: folder.title, folder: folder.folder };
   const document = nesting.documents.get(relative);
-  return document === undefined ? null : { chain: chainOfFolder(document.parent), title: document.title, folderText: false };
+  return document === undefined ? null : { chain: chainOfFolder(document.parent), title: document.title };
 };
 
 /** Whether a page's text is only the generated heading of its title (`isGeneratedHeading`). */

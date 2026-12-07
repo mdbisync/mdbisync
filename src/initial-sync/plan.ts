@@ -6,7 +6,7 @@
 import { type ContainerCapacity } from '../run/capacity.ts';
 import { lintInTree } from '../format/index.ts';
 import { LINEAR_FACTS, type LinearDocument, type LinearFacts, lengthRefusal } from '../linear/index.ts';
-import { MAX_LEVELS, type MappedDocument, type Place, type RepositoryMapping, type Zone, childFolder, folderTitle, isMarkdownPath, nestingOf } from '../mapping/index.ts';
+import { MAX_LEVELS, type MappedDocument, type Place, type RepositoryMapping, type Zone, folderTitle, isMarkdownPath, nestingOf } from '../mapping/index.ts';
 import { type ResolvedTargets, projectKey } from '../setup/index.ts';
 import { message } from '../messages.ts';
 import { documentPath, titleFile, titleFolder } from '../sync/paths.ts';
@@ -175,8 +175,6 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   // folder without a text.
   const titlePaths = new Map<string, string>();
   const pageSlots = new Map<string, string>();
-  /** Every parent folder, with its place and its text file if it has one, in repository paths. */
-  const parentFolders = new Map<string, { place: Place; text: string | undefined }>();
   for (const { place, folder } of annotatedPlaces(mapping.zones)) {
     const nesting = mapping.nesting.get(folder);
     if (nesting === undefined) continue;
@@ -192,7 +190,6 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     };
     const inZone = (relative: string) => (folder === '' ? relative : `${folder}/${relative}`);
     for (const parent of nesting.folders) {
-      parentFolders.set(inZone(parent.folder), { place, text: parent.text === undefined ? undefined : inZone(parent.text) });
       if (parent.text !== undefined) titlePaths.set(inZone(parent.text), folderPath(parent.folder));
       else {
         pageSlots.set(titleIn(place, folderPath(parent.folder)), inZone(parent.folder));
@@ -345,15 +342,29 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   if (plan.parents !== undefined) plan.parents = byPath(plan.parents);
   plan.leftOut = byPath([...leftOut.values()]);
   pages.sort((a, b) => compare(a.folder, b.folder));
-  const kept = new Set(pages.map((page) => page.folder));
-  // A folder gets a new page as the writer makes them: while a synchronized file lies below it, when its text is not
-  // one (none, or left out) and no page in Linear is kept for it or matched by its left-out text.
-  const syncedPaths = synced.map((document) => document.path);
-  plan.newPages = [...parentFolders]
-    .filter(([folder, { text }]) => !kept.has(folder) && syncedPaths.some((path) => path.startsWith(`${folder}/`))
-      && (text === undefined || (!syncedPaths.includes(text) && leftOut.get(text)?.documentId === undefined)))
-    .map(([folder, { place }]) => ({ folder, place })).sort((a, b) => compare(a.folder, b.folder));
+  plan.newPages = newFolderPages(mapping, plan);
   return plan;
+}
+
+/**
+ * The folders a run gives a new page, as the writer makes them: while a file the plan writes lies below one, when its
+ * text is not written (none, or left out) and no page in Linear is kept for it or matched by its left-out text.
+ */
+export function newFolderPages(mapping: RepositoryMapping, plan: Pick<InitialSyncPlan, 'create' | 'overwrite' | 'leftOut' | 'pages'>): Array<{ folder: string; place: Place }> {
+  const kept = new Set((plan.pages ?? []).map((page) => page.folder));
+  const written = new Set([...plan.create, ...plan.overwrite].map((entry) => entry.path));
+  const leftOut = new Map(plan.leftOut.map((entry) => [entry.path, entry]));
+  const pages: Array<{ folder: string; place: Place }> = [];
+  for (const { place, folder: zone } of annotatedPlaces(mapping.zones)) {
+    const inZone = (relative: string) => (zone === '' ? relative : `${zone}/${relative}`);
+    for (const parent of mapping.nesting.get(zone)?.folders ?? []) {
+      const folder = inZone(parent.folder);
+      const text = parent.text === undefined ? undefined : inZone(parent.text);
+      if (kept.has(folder) || ![...written].some((path) => path.startsWith(`${folder}/`))) continue;
+      if (text === undefined || (!written.has(text) && leftOut.get(text)?.documentId === undefined)) pages.push({ folder, place });
+    }
+  }
+  return pages.sort((a, b) => compare(a.folder, b.folder));
 }
 
 /**
@@ -439,14 +450,16 @@ export function titleChainPath(zone: string, titles: readonly string[]): string 
 
 /** The folder a chain of parent titles names below its zone folder. */
 export function titleChainFolder(zone: string, parents: readonly string[]): string {
-  const folders = parents.map((title, index) => index === 0 ? childFolder(null, title) : titleFolder(title));
+  const folders = parents.map((title, index) => titleFolder(title, zone === '' && index === 0));
   return [zone, ...folders].filter((part) => part !== '').join('/');
 }
 
 /** The titles a file's path below its zone folder gives: its folders' page titles and its own title. */
 export function pathTitleChain(zone: string, path: string): string[] {
-  const own = nestingOf(zone === '' ? path : path.slice(zone.length + 1));
-  return [...(own.parent === null ? [] : own.parent.split('/').map(folderTitle)), own.title];
+  const rootZone = zone === '';
+  const own = nestingOf(rootZone ? path : path.slice(zone.length + 1), rootZone);
+  const parents = own.parent?.split('/').map((name, index) => folderTitle(name, rootZone && index === 0)) ?? [];
+  return [...parents, own.title];
 }
 
 /**
