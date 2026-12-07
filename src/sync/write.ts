@@ -122,6 +122,8 @@ export interface WriteOptions {
   captured?: ReadonlyMap<string, LinearDocument>;
   /** Documents capture could not take into Git. */
   blockedIds?: ReadonlySet<string>;
+  /** Documents capture left out or blocked this run: Git does not hold them as Linear does, so they are not corrected. */
+  unacceptedIds?: ReadonlySet<string>;
 }
 
 export type { SkipReason } from '../codes.ts';
@@ -370,6 +372,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     synchronized: new Set(merge.result.keys()),
     listed: (place) => containers.get(containerKey(context, place)) ?? [],
     ...(options.captured === undefined ? {} : { captured: options.captured }),
+    ...(options.unacceptedIds === undefined ? {} : { unaccepted: options.unacceptedIds }),
     reservedIds: new Set(reserved.values()),
     newId,
     limit: placementLimit,
@@ -1569,7 +1572,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
           if (!isGeneratedHeading(read.title, read.content ?? '')) continue;
           // Renamed or moved since capture or since the listing (out of the synchronized places too): the page and
           // its entry stay for the next capture.
-          if (movedSinceCapture(read) || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
+          if (options.unacceptedIds?.has(id) === true || movedSinceCapture(read) || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
             skip(`${folder}/`, 'edited-in-linear');
             continue;
           }

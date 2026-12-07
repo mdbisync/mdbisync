@@ -24,6 +24,11 @@ export interface PlacementInput {
   listed: (place: Place) => readonly LinearDocument[];
   /** The documents as this run's capture read them, by id: one changed since waits for the next run. */
   captured?: ReadonlyMap<string, LinearDocument>;
+  /**
+   * Documents this run's capture left out or blocked: Git does not hold them as Linear does (a folder page renamed to
+   * a name the security hooks refused or have not seen keeps its recorded folder). Their corrections wait.
+   */
+  unaccepted?: ReadonlySet<string>;
   /** Ids reserved for documents an earlier run may not have created yet. */
   reservedIds: ReadonlySet<string>;
   newId: () => string;
@@ -98,7 +103,7 @@ export function planPlacement(input: PlacementInput): Placement {
       title: document.title,
       parentId: document.parentId,
       removed: document.trashed || document.archivedAt !== null,
-      asRecorded: captured === undefined || sameAsCaptured(document, captured.get(document.id)),
+      asRecorded: input.unaccepted?.has(document.id) !== true && (captured === undefined || sameAsCaptured(document, captured.get(document.id))),
     }]));
     // A folder capture named for a page whose title another parent there took first (`guides~<hash of its id>`) reads
     // as that page's title: the page keeps it, and is not renamed to the folder's spelling.
