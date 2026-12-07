@@ -325,7 +325,7 @@ this time:
 | `suspended` | Waits for its suspended changes to reach the main branch. |
 | `renamed-to-unwritable` | Its file was renamed to one that is in conflict or left out; the document stays as it is until that is fixed. |
 | `parent-waiting` | Its folder's page in Linear is not in place yet; a later run writes it once the page is. |
-| `pages-remain` | Pages are still under it in Linear; a later run sends it to the trash once they are gone. |
+| `pages-remain` | Pages are still under it in Linear, so it stays live. A later sync can trash it once the pages are gone. |
 
 A skipped folder (`<folder>` or `<folder>/`) marked `edited-in-linear` is one
 whose page was renamed, put under another page, or moved to another project

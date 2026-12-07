@@ -428,7 +428,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   let placed: PlacementRun | undefined;
   /** This run's own moves, by id: the parent each write gave a document. */
   const parentsGiven = new Map<string, string | null>();
-  /** Folder pages a fresh listing found pages under, just before their trash: they wait for those pages. */
+  /** Documents whose final reread found live children: their trash waits for the next run. */
   const pagesArrivedUnder = new Set<string>();
   /** Documents this run trashed, or found gone when it went to trash them. */
   const trashedIds = new Set<string>();
@@ -444,7 +444,7 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
   let marksLeft = false;
   /** Documents whose observation `markHeldOver` moved to the update time its mark left: `record` signs it anew. */
   const remarked = new Set<string>();
-  /** Folder text trashes that wait for the pages under them: retried once those go. */
+  /** Document trashes that wait for their children: retried once those go. */
   const waitingForPages = new Set<TrashChange>();
   await findGoneRestores();
   for (const path of merge.conflicts) if (merge.result.has(path) || merge.linear.has(path) || ids.has(path)) result.skipped.push({ path, reason: 'conflict' });
@@ -1254,17 +1254,6 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       || [...parentsGiven].some(([child, parent]) => parent === id && !trashedIds.has(child));
   }
 
-  /**
-   * Whether a page is under a page now, as Linear lists them again; such a page holds its parent for the run. Linear's
-   * listed parent counts as well as the one this run gave: someone may have moved a page back since the run moved it.
-   */
-  async function pagesArrived(id: string): Promise<boolean> {
-    const listing = [...(await readContainerDocuments(context)).values()].flat();
-    if (!listing.some((document) => !document.trashed && document.archivedAt === null && !trashedIds.has(document.id) && (document.parentId === id || givenParent(document.id, document.parentId) === id))) return false;
-    pagesArrivedUnder.add(id);
-    return true;
-  }
-
   /** Whether a document is in the project, or the team zone, of a place. */
   function inPlace(document: LinearDocument, place: Place): boolean {
     const where = placeId(targets, place);
@@ -1324,18 +1313,18 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       nextFolders.set(kept, { id: change.id });
       return true;
     }
-    // A folder's page whose pages did not all go (a move or trash of one was skipped or failed) waits for them.
-    if (tipTexts.has(change.path) && pagesRemain(change.id)) {
+    // A document whose pages did not all go (a move or trash of one was skipped or failed) waits for them.
+    if (pagesRemain(change.id)) {
       waitingForPages.add(change);
       return skip(change.path, 'pages-remain');
     }
-    const document = await linear.getDocument(change.id, { withContent: true });
+    const document = await linear.getDocument(change.id, { withContent: true, withLiveChildren: true });
     const rereadAt = performance.now();
     if (document !== null && !document.trashed && document.archivedAt === null) {
       if (movedSinceCapture(document) || !(await unchangedSinceCapture(document, change.path))) return skip(change.path, 'edited-in-linear');
-      // A page someone put under a folder's page since the run's listing would go to the trash with it: Linear does
-      // not tell a move by the page it moves under, so the places are listed again right before the trash.
-      if (tipTexts.has(change.path) && await pagesArrived(change.id)) {
+      // Linear archives pages when their parent is trashed, even if they arrived after the run's listing.
+      if (document.hasLiveChildren) {
+        pagesArrivedUnder.add(change.id);
         waitingForPages.add(change);
         return skip(change.path, 'pages-remain');
       }
@@ -1884,7 +1873,9 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    * (one a person added in Linear) stays, and so does its entry.
    */
   async function removeGoneFolders(): Promise<void> {
-    const gone = [...nextFolders.keys()].filter((folder) => !resultFolders.has(folder) || textPageOf(folder) !== undefined)
+    // A folder whose move is waiting keeps its old entry until the next run.
+    const held = new Set([...followed].filter(([to]) => unplacedFolders.has(to)).map(([, from]) => from));
+    const gone = [...nextFolders.keys()].filter((folder) => !held.has(folder) && (!resultFolders.has(folder) || textPageOf(folder) !== undefined))
       .sort((a, b) => b.split('/').length - a.split('/').length || compare(a, b));
     if (gone.length === 0) return;
     const listing = await readContainerDocuments(context);
@@ -1900,13 +1891,13 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       const page = all.find((document) => document.id === id);
       // Pages this run trashed (deeper folders' pages first) no longer hold their parent: the listing predates them.
       if (page !== undefined && all.some((document) => document.parentId === id && !document.trashed && document.archivedAt === null && !trashedIds.has(document.id))) {
-        if (replaced) kept(folder, 'pages-remain');
+        kept(folder, 'pages-remain');
         continue;
       }
       if (page !== undefined && !page.trashed && page.archivedAt === null) {
         // A page someone wrote in since it was made is kept. The next capture takes its text in: as the folder's README
         // when the folder is gone, or as the README of a suffixed folder of its own when the folder has its text.
-        const read = await linear.getDocument(id, { withContent: true });
+        const read = await linear.getDocument(id, { withContent: true, withLiveChildren: true });
         if (read !== null && !read.trashed && read.archivedAt === null) {
           if (!isGeneratedHeading(read.title, read.content ?? '')) {
             if (replaced) kept(folder, 'edited-in-linear');
@@ -1920,13 +1911,16 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
             continue;
           }
           // A page someone put under it since the listing would go with it (Linear archives a trashed page's pages).
-          if (replaced && await pagesArrived(id)) {
+          if (read.hasLiveChildren) {
             kept(folder, 'pages-remain');
             continue;
           }
           await linear.trashDocument(id);
           trashedIds.add(id);
-          result.trashed.push(`${folder}/`);
+          const path = `${folder}/`;
+          const at = result.skipped.findIndex((entry) => entry.path === path && entry.reason === 'pages-remain');
+          if (at >= 0) result.skipped.splice(at, 1);
+          result.trashed.push(path);
         }
       }
       nextFolders.delete(folder);

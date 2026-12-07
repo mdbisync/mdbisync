@@ -1155,6 +1155,94 @@ describe('sync: the tracked branch to Linear', () => {
     assert.deepEqual([page.trashed, other.trashed], [undefined, undefined]);
   });
 
+  it('a removed leaf document stays when a page moves under it during the write', async () => {
+    const guidePath = 'eng/notes/guide.md';
+    await commit({
+      [guidePath]: `# Guide\n\nHow to do things. ${CANARY}\n`,
+      'eng/notes/other.md': `# Other\n\nElsewhere. ${CANARY}\n`,
+    });
+    assert.equal((await sync()).result.exitCode, 0);
+    const guide = await documentOf(guidePath);
+    const other = await documentOf('eng/notes/other.md');
+    await commit({ [guidePath]: null });
+    world.linear.beforeQuery = (operation, variables) => {
+      if (operation !== 'GetDocument' || variables.id !== guide.id) return;
+      delete world.linear.beforeQuery;
+      other.parentDocumentId = guide.id;
+      touch(other);
+    };
+    const { result, report, writes } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(guide.trashed, undefined);
+    assert.equal(other.archivedAt, undefined);
+    assert.equal(other.parentDocumentId, guide.id);
+    assert.ok(!writes.includes('TrashDocument'));
+    assert.deepEqual(report.sync?.skipped, [{ path: guidePath, reason: 'pages-remain' }]);
+    assert.equal((await ids())[guidePath]?.id, guide.id);
+
+    delete other.parentDocumentId;
+    touch(other);
+    const retried = await sync();
+    assert.equal(retried.result.exitCode, 0, retried.result.stderr);
+    assert.deepEqual(retried.report.sync?.trashed, [guidePath]);
+    assert.equal(guide.trashed, true);
+    assert.equal(other.archivedAt, undefined);
+  });
+
+  it('a removed generated page stays when a page moves under it during cleanup', async () => {
+    await commit({
+      'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n`,
+      'eng/notes/other.md': `# Other\n\nElsewhere. ${CANARY}\n`,
+    });
+    assert.equal((await sync()).result.exitCode, 0);
+    const guide = await pageOf('eng/notes/guides');
+    const other = await documentOf('eng/notes/other.md');
+    await commit({ 'eng/notes/guides/install.md': null });
+    world.linear.beforeQuery = (operation, variables) => {
+      if (operation !== 'GetDocument' || variables.id !== guide.id) return;
+      delete world.linear.beforeQuery;
+      other.parentDocumentId = guide.id;
+      touch(other);
+    };
+    const { result, report } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(report.complete, true);
+    assert.equal(guide.trashed, undefined);
+    assert.equal(other.archivedAt, undefined);
+    assert.equal(other.parentDocumentId, guide.id);
+    assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'pages-remain' }]);
+    assert.deepEqual(report.sync?.trashed, ['eng/notes/guides/install.md']);
+    assert.equal((await folderPages())['eng/notes/guides']?.id, guide.id);
+  });
+
+  for (const restored of [false, true]) {
+    it(`a removed generated page reports a ${restored ? 'restored' : 'moved'} child seen during cleanup`, async () => {
+      const installPath = 'eng/notes/guides/install.md';
+      await commit({
+        [installPath]: `# Install\n\nRun the installer. ${CANARY}\n`,
+        'eng/notes/other.md': `# Other\n\nElsewhere. ${CANARY}\n`,
+      });
+      assert.equal((await sync()).result.exitCode, 0);
+      const guide = await pageOf('eng/notes/guides');
+      const install = await documentOf(installPath);
+      const child = restored ? install : await documentOf('eng/notes/other.md');
+      await commit({ [installPath]: null });
+      world.linear.beforeQuery = (operation) => {
+        if (operation !== 'ListDocuments' || !install.trashed) return;
+        delete world.linear.beforeQuery;
+        delete child.trashed;
+        delete child.archivedAt;
+        child.parentDocumentId = guide.id;
+        touch(child);
+      };
+      const { result, report } = await sync();
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.equal(guide.trashed, undefined);
+      assert.equal(child.archivedAt, undefined);
+      assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'pages-remain' }]);
+    });
+  }
+
   it('a removed folder\'s page someone wrote in since it was made stays, for capture to take in', async () => {
     await commit({ 'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n` });
     assert.equal((await sync()).result.exitCode, 0);
@@ -1945,18 +2033,20 @@ describe('sync: the tracked branch to Linear', () => {
       }
     });
 
-    it('a removed folder with a README and a folder without one under it goes to the trash in one run', async () => {
-      await commit({ 'eng/notes/guides/README.md': readme('guides'), 'eng/notes/guides/setup/install.md': file('install') });
+    it('a removed tree with generated pages above and below a README goes to the trash in one run', async () => {
+      await commit({ 'eng/notes/manuals/guides/README.md': readme('guides'), 'eng/notes/manuals/guides/setup/install.md': file('install') });
       assert.equal((await sync()).result.exitCode, 0);
-      const guides = await documentOf('eng/notes/guides/README.md');
-      const setup = await pageOf('eng/notes/guides/setup');
-      await commit({ 'eng/notes/guides/README.md': null, 'eng/notes/guides/setup/install.md': null });
+      const manuals = await pageOf('eng/notes/manuals');
+      const guides = await documentOf('eng/notes/manuals/guides/README.md');
+      const setup = await pageOf('eng/notes/manuals/guides/setup');
+      await commit({ 'eng/notes/manuals/guides/README.md': null, 'eng/notes/manuals/guides/setup/install.md': null });
       const removed = await sync();
       assert.equal(removed.result.exitCode, 0, removed.result.stderr);
       assert.equal(removed.report.complete, true);
       assert.deepEqual(removed.report.sync?.skipped, []);
-      assert.deepEqual([guides.trashed, setup.trashed], [true, true]);
-      assert.equal((await folderPages())['eng/notes/guides/setup'], undefined);
+      assert.deepEqual([manuals.trashed, guides.trashed, setup.trashed], [true, true, true]);
+      assert.equal((await folderPages())['eng/notes/manuals'], undefined);
+      assert.equal((await folderPages())['eng/notes/manuals/guides/setup'], undefined);
       await settled();
     });
 
