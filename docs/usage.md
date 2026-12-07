@@ -117,7 +117,9 @@ under a project folder `notes/` is the document `install` under the page
 beside the folder with exactly its name is (`guides.md` beside `guides/`);
 with both, the `README.md` is the text and the file beside it is left out and
 reported. A folder with neither gets a page with only its name as a heading,
-and the page goes to the trash when the folder is gone. Linear nests pages five levels deep, so a file
+and the page goes to the trash when the folder is gone, or when a file
+renamed to the folder's `README.md` brings its own document, which becomes
+the page. Linear nests pages five levels deep, so a file
 at the fifth level or deeper is a page under the fourth folder's page, titled
 with the rest of its path joined by ` › `: `notes/a/b/c/d/e/f.md` is the page
 `e › f` under `d`. Only titles of fifth-level pages are read this way; a ` › `
