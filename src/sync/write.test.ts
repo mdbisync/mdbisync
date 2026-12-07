@@ -364,7 +364,8 @@ describe('sync: the tracked branch to Linear', () => {
     };
     for (const [folder, { id }] of Object.entries(folders)) {
       const document = at(id);
-      const name = folder.slice(folder.lastIndexOf('/') + 1);
+      // A folder that shares its title with another under the same parent carries a `~<hash>` suffix its title has not.
+      const name = folder.slice(folder.lastIndexOf('/') + 1).replace(/~[0-9a-f]{12}$/, '');
       check(`${folder}/`, document, parentOf(dirname(folder)), zoneOf(folder));
       assert.equal(document?.title, name, `${folder}/: title`);
       if (!written.includes(folder)) assert.equal(document?.content, `# ${name}\n`, `${folder}/: heading`);
@@ -1644,6 +1645,113 @@ describe('sync: the tracked branch to Linear', () => {
       assert.equal(page.projectId, 'project-archive');
       assert.equal(page.content, heading);
       assert.ok(held.report.sync?.skipped.some((entry) => entry.path === 'eng/notes/topics/README.md' && entry.reason === 'edited-in-linear'), JSON.stringify(held.report.sync?.skipped));
+    });
+
+    it('the page made for a folder whose README is left out is the folder\'s page: a rename renames it', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      const first = await sync();
+      assert.deepEqual(first.report.sync?.leftOutAtWrite.map((entry) => entry.path), ['eng/notes/guides/README.md']);
+      const page = await pageOf('eng/notes/guides');
+      assert.equal(page.content, '# guides\n');
+      await commit({}, [['eng/notes/guides', 'eng/notes/subjects']]);
+      await sync();
+      assert.equal(page.title, 'subjects');
+      assert.equal((await folderPages())['eng/notes/subjects']?.id, page.id);
+      assert.deepEqual(live().filter((d) => d.title === 'guides' || d.title === 'subjects').map((d) => d.id), [page.id]);
+      assert.equal((await documentOf('eng/notes/subjects/one.md')).parentDocumentId, page.id);
+    });
+
+    it('text written in Linear on the page of a folder whose README is left out meets git\'s README as a conflict', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      const gits = `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`;
+      await commit({ 'eng/notes/guides/README.md': gits, 'eng/notes/guides/one.md': file('one') });
+      const first = await sync();
+      assert.equal(first.result.exitCode, 0, first.result.stderr);
+      const page = await pageOf('eng/notes/guides');
+      assert.equal(page.content, '# guides\n');
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      // Never Linear's text in place of git's README: the pull request carries both, between conflict markers.
+      const proposed = await show('refs/heads/mdbisync/linear:eng/notes/guides/README.md');
+      assert.match(proposed, /\*\*Sync conflict: git version\*\*[\s\S]*!\[Big\]\(\.\.\/\.\.\/media\/big\.png\)[\s\S]*\*\*Sync conflict: Linear version\*\*[\s\S]*Written in Linear\./);
+      // And never a second document for the folder.
+      assert.deepEqual(live().filter((d) => d.title === 'guides').map((d) => d.id), [page.id]);
+      assert.equal((await documentOf('eng/notes/guides/README.md')).id, page.id);
+      // The pull request merges the conflict into git. git's text still cannot reach Linear, so the run is done with the
+      // README left out, and the flag stays.
+      await settle();
+      assert.match(await show('refs/heads/main:eng/notes/guides/README.md'), /Sync conflict: git version/);
+      assert.equal((await ids())['eng/notes/guides/README.md']?.overLeftOut, true);
+      // A later Linear edit of the page meets git's text as a conflict again: git's text is never dropped silently.
+      page.content = `# guides\n\nWritten again in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      const readme = await show('refs/heads/main:eng/notes/guides/README.md');
+      assert.match(readme, /!\[Big\]\(\.\.\/\.\.\/media\/big\.png\)/);
+      assert.match(readme, /Written again in Linear\./);
+      // A person resolves it in git: the page takes the resolution.
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\nResolved. ${CANARY}\n` });
+      await settle();
+      assert.match(page.content ?? '', /Resolved\./);
+      await settled();
+      assert.equal((await ids())['eng/notes/guides/README.md']?.overLeftOut, undefined);
+    });
+
+    // Left out at write (an image over the upload limit) or by the merge itself (a footnote, which Linear cannot hold).
+    for (const [kind, gits, kept] of [
+      ['left out at write', `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, /!\[Big\]/],
+      ['left out by the merge', `# Guides\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n`, /\[\^1\]: A source\./],
+    ] as const) {
+      it(`a partial run keeps a README ${kind} where its record had it when git renamed its folder; the next run moves it`, async () => {
+        await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+        await commit({ 'eng/notes/guides/README.md': gits, 'eng/notes/guides/one.md': file('one') });
+        assert.equal((await sync()).result.exitCode, 0);
+        const page = await pageOf('eng/notes/guides');
+        page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+        touch(page);
+        await settle();
+        assert.equal((await ids())['eng/notes/guides/README.md']?.overLeftOut, true);
+        // git renames the folder, and a new file's create fails: the run is partial.
+        await commit({ 'eng/notes/other.md': file('other') }, [['eng/notes/guides', 'eng/notes/manuals']]);
+        world.linear.writes.reject = (operation, variables) => operation === 'CreateDocument' && (variables.input as { title?: string } | undefined)?.title === 'other';
+        const partial = await sync();
+        delete world.linear.writes.reject;
+        assert.equal(partial.report.complete, false);
+        // The record keeps the README, and its id, where it had them: never an id without its file.
+        const at = Object.entries(await ids()).find(([, entry]) => entry.id === page.id)?.[0];
+        assert.equal(at, 'eng/notes/guides/README.md');
+        assert.match(await show(`refs/mdbisync/linear:${at}`), /Sync conflict: git version/);
+        await settle();
+        const settledIds = await ids();
+        assert.equal(settledIds['eng/notes/manuals/README.md']?.id, page.id);
+        assert.equal(settledIds['eng/notes/manuals/README.md']?.overLeftOut, true);
+        assert.equal(settledIds['eng/notes/guides/README.md'], undefined);
+        assert.match(await show('refs/mdbisync/linear:eng/notes/manuals/README.md'), kept);
+        assert.equal(page.title, 'manuals');
+      });
+    }
+
+    it('text written in Linear on such a page while git renames its folder still meets git\'s README as a conflict', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      // Before the next run, git renames the folder and the page is written in Linear.
+      await commit({}, [['eng/notes/guides', 'eng/notes/manuals']]);
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      const readme = await show('refs/heads/main:eng/notes/manuals/README.md');
+      assert.match(readme, /\*\*Sync conflict: git version\*\*[\s\S]*!\[Big\]\(\.\.\/\.\.\/media\/big\.png\)[\s\S]*\*\*Sync conflict: Linear version\*\*[\s\S]*Written in Linear\./);
+      assert.equal(await show('refs/heads/main:eng/notes/guides/README.md').catch(() => undefined), undefined);
+      assert.deepEqual(live().filter((d) => d.id === page.id || d.title === 'guides' || d.title === 'manuals').map((d) => d.id), [page.id]);
+      // No commit of git's history ever held the README with Linear's text alone.
+      for (const commit of (await fixture.remote.text(['rev-list', 'refs/heads/main', '--', 'eng/notes/manuals/README.md'])).split('\n').filter(Boolean)) {
+        assert.match(await show(`${commit}:eng/notes/manuals/README.md`), /!\[Big\]/, `${commit} dropped git's README`);
+      }
     });
 
     it('a removed folder with a README and a folder without one under it goes to the trash in one run', async () => {
@@ -3439,15 +3547,13 @@ describe('sync: the tracked branch to Linear', () => {
     const BIG = 'eng/media/big.png';
     const OVERSIZE = `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n`;
     const STEPS = 8;
-    /**
-     * The READMEs a step adds. One left out at write (a footnote, a link to a file over the upload limit) keeps every
-     * later run partial; MDS-033-14 makes it count as done, and adds `left-out` and `oversize` back here.
-     */
-    const README_KINDS: ReadonlyArray<'plain' | 'left-out' | 'oversize'> = ['plain'];
+    /** The READMEs a step adds: plain, left out by the lint (a footnote), or left out at write (an oversize link). */
+    const README_KINDS: ReadonlyArray<'plain' | 'left-out' | 'oversize'> = ['plain', 'left-out', 'oversize'];
 
     const range = process.env.MDBISYNC_FOLDER_SEEDS?.match(/^(\d+)-(\d+)$/);
     const seeds = range === null || range === undefined
-      ? [1, 2, 3, 4, 5, 6]
+      // The last seven left a folder's README out for good, which kept every later run partial (MDS-033-14).
+      ? [1, 2, 3, 4, 5, 6, 161, 36, 18, 76, 261, 246, 145]
       : Array.from({ length: Number(range[2]) - Number(range[1]) + 1 }, (_, index) => Number(range[1]) + index);
 
     /** A small seeded generator (mulberry32). */
@@ -3598,10 +3704,20 @@ describe('sync: the tracked branch to Linear', () => {
               if (!near(folder)) page.content = `${(page.content ?? '').trimEnd()}\n\nA line written in Linear.`;
               touch(page);
             };
+            /** git's README texts that Linear never had (left out at write), for pages written in Linear this step. */
+            const guarded: Array<{ path: string; text: string }> = [];
+            const guard = async (folder: string) => {
+              const path = readme(folder);
+              const entry = (await ids())[path];
+              if (near(folder) || (entry !== undefined && entry.overLeftOut !== true)) return;
+              const text = await show(`refs/heads/main:${path}`).catch(() => undefined);
+              if (text !== undefined) guarded.push({ path, text });
+            };
             const writeIn = async () => {
               const all = await pages();
               if (all.length === 0) return;
               const { folder, page } = random.pick(all);
+              await guard(folder);
               change(folder, page);
               log.push(`  linear: ${near(folder) ? 'touched' : 'wrote in'} ${page.title}`);
             };
@@ -3630,12 +3746,18 @@ describe('sync: the tracked branch to Linear', () => {
               const all = await pages();
               if (all.length > 0) {
                 const { folder, page } = random.pick(all);
+                await guard(folder);
                 afterCapture(() => change(folder, page));
                 log.push(`  linear: ${near(folder) ? 'touches' : 'writes in'} ${page.title} after the capture`);
               }
             }
             await settle(log);
             delete world.linear.beforeQuery;
+            // A Linear edit of a page whose README git left out yields a conflict, never Linear's text in place of git's.
+            for (const { path, text } of guarded) {
+              const now = await show(`refs/heads/main:${path}`);
+              for (const line of text.split('\n').filter((line) => line.trim() !== '')) assert.ok(now.includes(line), `${path} lost git's line ${JSON.stringify(line)}:\n${now}`);
+            }
             await assertTree();
             await assertConverged();
           }

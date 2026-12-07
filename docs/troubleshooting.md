@@ -371,8 +371,15 @@ the reason is fixed. The summaries list each with its rules. A file left
 out for its Markdown (a lint rule below the table) is also in the
 [format problems pull request](sync-cycle.md#the-format-problems-pull-request),
 which holds what `mdbisync fix` writes for it and lists what is left to fix
-by hand:
+by hand.
 
+A folder's `README.md` that is left out does not keep the sync from
+completing: the folder's page keeps its generated heading. Text written on
+that page in Linear meanwhile never replaces the README: the sync pull
+request brings it in as a [conflict](conflicts.md) on `README.md`, with
+both texts. Once the README can be written, the page takes git's text again.
+
+| Rule | Meaning | What to do |
 | Rule | Meaning | What to do |
 | --- | --- | --- |
 | `duplicate-title` | Two or more files map to one document title (their names differ only in letter case or Unicode normalization). | Rename all but one of them. |
