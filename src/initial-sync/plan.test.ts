@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { LINEAR_FACTS, type LinearDocument } from '../linear/index.ts';
 import { type Place, type RepositoryMapping, candidateFiles, collectAnnotations, mapFiles, resolveZones } from '../mapping/index.ts';
 import { type TreeEntry } from '../state/objects.ts';
-import { type PlaceDocuments, annotatedPlaces, planInitialSync } from './plan.ts';
+import { type PlaceDocuments, annotatedPlaces, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
 import { renderDryRun, toPlanReport } from './summary.ts';
 import { planLinearToGit } from './reverse.ts';
 import { rebuildIds } from '../sync/rebuild.ts';
@@ -323,8 +323,48 @@ describe('planInitialSync: nested title paths', () => {
     const child = listed('child', 'A');
     const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [child] }],
       resumedIds: new Map([['eng/0/A.md', 'child']]), changed: new Map([['child', { ...child, content: 'Edited.' }]]) });
-    assert.deepEqual(plan.leftOut.find((entry) => entry.path === 'eng/0/A.md'), { path: 'eng/0/A.md', rules: ['changed-during-run'], lines: [], documentId: 'child' });
+    assert.deepEqual(plan.leftOut.find((entry) => entry.path === 'eng/0/A.md'), { path: 'eng/0/A.md', rules: ['changed-during-run'], lines: [] });
     assert.equal(plan.create.some((entry) => entry.path === 'eng/0/A.md'), false);
+    // The other file of its title is not touched by it.
+    assert.ok(plan.create.some((entry) => entry.path === 'eng/A.md'));
+    assert.equal(plan.leftOut.some((entry) => entry.path === 'eng/A.md'), false);
+  });
+
+  // The child's file now fails a lint rule, or collides with a new `eng/0/a.md`.
+  for (const [why, files] of [
+    ['fails a lint rule', { 'eng/0/A.md': '# Child\n\nA claim.[^1]\n\n[^1]: A source.\n' }],
+    ['collides with another file', { 'eng/0/A.md': '# Child\n', 'eng/0/a.md': '# Other\n' }],
+  ] as const) it(`a resumed plan gives no other file the recorded document of a file that ${why}`, () => {
+    const tree = mapTree({ ...ENG_ZONE, ...files, 'eng/0/README.md': '# Zero\n', 'eng/A.md': '# Root\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }], resumedIds: new Map([['eng/0/A.md', 'child']]) });
+    assert.ok(plan.leftOut.some((entry) => entry.path === 'eng/0/A.md'));
+    assert.ok(plan.create.some((entry) => entry.path === 'eng/A.md'));
+    assert.equal([...plan.overwrite, ...plan.trash, ...plan.leftOut].some((entry) => entry.documentId === 'child'), false);
+  });
+
+  it('a resumed plan counts a file whose recorded document it adopts as no new document', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }], resumedIds: new Map([['eng/0/A.md', 'child']]) });
+    assert.deepEqual(plan.adopted, [{ path: 'eng/0/A.md', documentId: 'child' }]);
+    assert.deepEqual(plannedAdditions(plan).length, plan.create.length - 1 + (plan.newPages?.length ?? 0));
+  });
+
+  it('a resumed plan keeps the guard of a changed recorded document at its own title path', () => {
+    // The recorded document of `eng/A.md` is gone between the listing and the read; another `A` is still live.
+    const tree = mapTree({ ...ENG_ZONE, 'eng/A.md': '# Root\n' });
+    const recorded = listed('recorded', 'A');
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [recorded, listed('other', 'A')] }],
+      resumedIds: new Map([['eng/A.md', 'recorded']]), changed: new Map([['recorded', null]]) });
+    assert.ok(plan.leftOut.some((entry) => entry.path === 'eng/A.md' && entry.rules.includes('changed-during-run')));
+    assert.deepEqual([...plan.overwrite, ...plan.trash].map((entry) => entry.documentId), []);
+  });
+
+  it('a resumed plan checks the links of an adopted file as those of a file with a document', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }], resumedIds: new Map([['eng/0/A.md', 'child']]) });
+    const provenance = provenancePlan(plan);
+    assert.deepEqual(provenance.overwrite, [{ path: 'eng/0/A.md', documentId: 'child' }]);
+    assert.equal(provenance.create.some((entry) => entry.path === 'eng/0/A.md'), false);
   });
 
   it('a page whose pages git does not have goes to the trash with them', () => {

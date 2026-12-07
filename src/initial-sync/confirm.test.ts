@@ -862,6 +862,78 @@ describe('confirmed initial sync from git to Linear', () => {
       await assertNested(world);
       assert.equal((await readIds())['eng/0/A.md']?.id, child?.id);
     });
+
+    it('keeps the child\'s document out of another file when the child\'s file is left out on resume', async () => {
+      await fixture.seed(NESTED);
+      const world = fakeWorld();
+      const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '2' };
+      Object.assign(process.env, hooks);
+      try {
+        assert.equal((await run(world)).report.code, 'stopped');
+      } finally {
+        for (const name of Object.keys(hooks)) delete process.env[name];
+      }
+      const child = (await readIds())['eng/0/A.md']?.id as string;
+      assert.equal(world.linear.documents.find((d) => d.id === child)?.content, body('eng/0/A.md'), 'the child was not written');
+      // The child's file now fails a lint rule, so the resumed run leaves it out.
+      await fixture.seed({ 'eng/0/A.md': `# Child\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n` });
+
+      const { result, report } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      const ids = await readIds();
+      assert.equal(ids['eng/0/A.md'], undefined);
+      const root = world.linear.documents.find((d) => d.id === ids['eng/A.md']?.id);
+      assert.deepEqual([root?.id === child, root?.content, root?.parentDocumentId], [false, body('eng/A.md'), undefined]);
+      assert.deepEqual([world.linear.documents.find((d) => d.id === child)?.content, report.initialSync?.trashed], [body('eng/0/A.md'), []]);
+    });
+  });
+
+  // `eng/0/1/README.md` and `eng/0/1/x.md` come before `eng/0/README.md`: the page `1` waits at the top level, where the
+  // folder `eng/1` has its page `1` with its own `x`.
+  it('a file under a folder text that waits at the top level waits there too, and a killed run resumes with its document', async () => {
+    const DEEP = {
+      'eng/0/1/README.md': `# One\n\nThe folder. ${CANARY}`,
+      'eng/0/1/x.md': `# X\n\nDeep. ${CANARY}`,
+      'eng/0/README.md': `# Zero\n\nThe folder. ${CANARY}`,
+      'eng/1/x.md': `# X\n\nShallow. ${CANARY}`,
+    } as const;
+    await fixture.seed(DEEP);
+    const world = fakeWorld();
+    const values = env();
+    const inputs = readInputs((name) => values[environmentName(name) as keyof typeof values] ?? '');
+    const stateRefs = async () => Object.fromEntries(Object.entries(await refs()).filter(([ref]) => ref.startsWith('refs/mdbisync/')));
+    let left: Record<string, string> | undefined;
+    const killed = new Error('killed');
+    const checkpoint = async (name: string) => {
+      if (name !== 'document-created-before-ids-push' || left !== undefined) return;
+      if (!world.linear.documents.some((d) => d.content === DEEP['eng/0/1/x.md'])) return;
+      left = await stateRefs();
+      throw killed;
+    };
+    await assert.rejects(runPreflight('initial-sync', inputs, { git: new Git(cwd), warn: () => undefined, log: () => undefined, fetch: fakeFetch(world) }, async (context) => {
+      await confirmInitialSync(context, { config: inputs.state, stopAfterDocuments: undefined, checkpoint });
+    }), (error) => error === killed);
+    assert.ok(left !== undefined, 'the deep file was not created');
+    // Not under the page `1` that waits at the top level, where its title path would be `eng/1/x.md`'s.
+    const deep = world.linear.documents.find((d) => d.content === DEEP['eng/0/1/x.md']);
+    assert.equal(deep?.parentDocumentId, undefined);
+    const now = await stateRefs();
+    for (const ref of Object.keys(now)) if (left[ref] === undefined) await fixture.remote.run(['update-ref', '-d', ref]);
+    for (const [ref, oid] of Object.entries(left)) await fixture.remote.run(['update-ref', ref, oid]);
+
+    const { result } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const ids = await readIds();
+    const document = (path: string) => world.linear.documents.find((d) => d.id === ids[path]?.id && d.trashed !== true);
+    const zero = document('eng/0/README.md');
+    const one = document('eng/0/1/README.md');
+    assert.deepEqual([zero?.title, zero?.parentDocumentId, one?.title, one?.parentDocumentId], ['0', undefined, '1', zero?.id]);
+    assert.deepEqual([document('eng/0/1/x.md')?.id, document('eng/0/1/x.md')?.parentDocumentId, document('eng/0/1/x.md')?.content], [deep?.id, one?.id, DEEP['eng/0/1/x.md']]);
+    const shallow = document('eng/1/x.md');
+    const page = world.linear.documents.find((d) => d.id === shallow?.parentDocumentId);
+    assert.deepEqual([shallow?.content, page?.title, page?.parentDocumentId], [DEEP['eng/1/x.md'], '1', undefined]);
+    const keys = live(world).map((d) => `${d.projectId ?? d.teamId}/${d.parentDocumentId ?? ''}/${d.title}`);
+    assert.equal(new Set(keys).size, keys.length, 'duplicate documents');
   });
 
   it('a rate limit stops the run; what it wrote is recorded and the next run finishes', async () => {

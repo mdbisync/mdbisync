@@ -72,9 +72,9 @@ import {
   showCommit,
 } from '../state/index.ts';
 import { type Checkpoint, checkpoint as testCheckpoint, testStopAfterDocuments } from '../test-hooks.ts';
-import { type CreateEntry, type InitialSyncPlan, type OverwriteEntry, SEGMENT, annotatedPlaces, listedTitlePaths, pathTitleChain, placeId, placeKey, planInitialSync } from './plan.ts';
+import { type CreateEntry, type InitialSyncPlan, type OverwriteEntry, SEGMENT, annotatedPlaces, listedTitlePaths, pathTitleChain, placeId, placeKey, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
 import { type Place, generatedHeading } from '../mapping/index.ts';
-import { readPlanSources, unchangedSince } from './run.ts';
+import { readPlanSources, resumedIds, unchangedSince } from './run.ts';
 import { provenanceUnknownTrailer, readPlainLinkProvenance } from './provenance.ts';
 import { provenanceUnknownPathTrailer } from '../sync/pull-repairs.ts';
 import { LINK_PROVENANCE_UNKNOWN } from './uploads.ts';
@@ -233,9 +233,9 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const resumed = (await readInitialSyncProgress(git, expected.ids)) !== null;
   const previous = await readIds(git, expected.ids);
   const sources = await readPlanSources(context, { withContent: true });
-  // A resumed run matches the stopped run's documents by the ids it recorded before it compares titles.
-  const plan = planInitialSync(resumed ? { ...sources.input, resumedIds: recordedIds(previous) } : sources.input);
-  plan.capacity = assessCapacity(context, sources.containers, [...plan.create, ...(plan.newPages ?? [])], options.documentCap);
+  // A resumed run keeps the stopped run's documents by the ids it recorded, as the dry run plans it.
+  const plan = planInitialSync({ ...sources.input, ...(await resumedIds(context)) });
+  plan.capacity = assessCapacity(context, sources.containers, plannedAdditions(plan), options.documentCap);
   const texts = sources.input.texts;
   /** The pages of folders without a text: a resumed run keeps those the stopped run made. */
   const folders: FolderIds = await readFolders(git, expected.ids);
@@ -247,7 +247,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   const filed = new Set(plan.overwrite.map((entry) => entry.documentId));
   for (const [folder, entry] of folders) if (filed.has(entry.id)) folders.delete(folder);
   // Which links came from Linear, rebuilt by document identity before anything is uploaded, and kept in the ids recorded.
-  const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, plan, 'git-to-linear');
+  const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, provenancePlan(plan), 'git-to-linear');
   const withPlainFiles = (path: string, entry: IdEntry): IdEntry => {
     const plain = provenance.plainFiles.get(path);
     return plain === undefined ? entry : { ...entry, plainFiles: [...plain].sort(compare) };
@@ -808,9 +808,10 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const text = folderTexts.get(folder);
     if (text !== undefined) {
       const written = rememberedDocuments.get(text);
-      return written !== undefined && (result.created.includes(text) || result.overwritten.includes(text) || result.unchanged.includes(text) || result.skippedCompleted.includes(text)) && written.parentId === (await parentIdOf(text) ?? null)
-        ? written.id
-        : undefined;
+      if (written === undefined || !(result.created.includes(text) || result.overwritten.includes(text) || result.unchanged.includes(text) || result.skippedCompleted.includes(text))) return undefined;
+      // A text that itself waits at the top level for its folder's page is not in place: its pages wait too.
+      const above = await parentIdOf(text);
+      return above !== undefined && written.parentId === above ? written.id : undefined;
     }
     // A recorded page this run created, or one Linear listed live; another is a later run's to sort out.
     const recorded = folders.get(folder);

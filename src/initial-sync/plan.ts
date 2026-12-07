@@ -73,6 +73,11 @@ export interface InitialSyncPlan {
   leftOut: LeftOutEntry[];
   /** Absent: none. */
   pages?: PageEntry[];
+  /**
+   * Files to create whose document an unfinished run created and recorded (`PlanInput.resumedIds`): the confirmed run
+   * takes each by its id, so it is no new document in its container. Absent: none.
+   */
+  adopted?: Array<{ path: string; documentId: string }>;
   /** Folders without a text that no listed page matches: the run creates a page for each, in its place. */
   newPages?: Array<{ folder: string; place: Place }>;
   /**
@@ -219,7 +224,26 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     return pathTitleChain(zone, path).join(SEGMENT);
   };
   const changed = input.changed ?? new Map<string, LinearDocument | null>();
-  const touched = touchedTitles(input);
+  // The file each document an unfinished run recorded is for (`resumedIds`): any file it maps, synchronized or not.
+  const recordedOwners = new Map<string, { path: string; place: Place }>();
+  for (const file of [...mapping.documents, ...mapping.leftOut, ...mapping.unsynced]) {
+    const id = input.resumedIds?.get(file.path);
+    if (id !== undefined && file.place !== undefined) recordedOwners.set(id, { path: file.path, place: file.place });
+  }
+  /** Whether a listed document recorded for a file sits where titles would not find it for that file. */
+  const awayFromOwner = (place: Place, document: LinearDocument, titlePath: string) => {
+    const owner = recordedOwners.get(document.id);
+    if (owner === undefined || placeKey(owner.place) !== placeKey(place)) return false;
+    const own = nestedTitle(place, owner.path);
+    return own === undefined || titleIn(place, titlePath) !== titleIn(place, own);
+  };
+  // A changed document recorded for a file, away from that file's title path, leaves out only that file (below), not
+  // the files of the titles it holds there.
+  const changedRecorded = new Set(input.places.flatMap(({ place, documents }) => {
+    const titlePath = listedTitlePaths(documents, SEGMENT);
+    return documents.filter((document) => changed.has(document.id) && awayFromOwner(place, document, titlePath(document))).map((document) => document.id);
+  }));
+  const touched = touchedTitles({ places: input.places, changed: new Map([...changed].filter(([id]) => !changedRecorded.has(id))) });
   // Titles of left-out files, by place: their documents stay untouched.
   const leftOutTitles = new Map<string, string>();
   const holdTitles = (place: Place, path: string) => {
@@ -244,20 +268,13 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   }
   const live = (document: LinearDocument) => !document.trashed && document.archivedAt === null;
   const synced: MappedDocument[] = [];
-  // A document an unfinished run recorded for a file that changed during this run's read: the file waits too, so it
-  // gets no second document.
-  const changedRecord = (path: string) => {
-    const id = input.resumedIds?.get(path);
-    return id !== undefined && changed.has(id) ? id : undefined;
-  };
+  // A file whose recorded document changed away from its title path during this run's read waits too, so it gets no
+  // second document.
+  const changedOwners = new Set([...changedRecorded].map((id) => recordedOwners.get(id)?.path));
   for (const document of mapping.documents) {
     lint(document.path, document.nesting.title);
     if (touchedFile(document.place, document.path)) leaveOut(document.path, ['changed-during-run']);
-    const record = changedRecord(document.path);
-    if (record !== undefined) {
-      leaveOut(document.path, ['changed-during-run']);
-      (leftOut.get(document.path) as LeftOutEntry).documentId ??= record;
-    }
+    if (changedOwners.has(document.path)) leaveOut(document.path, ['changed-during-run']);
     if (leftOut.has(document.path)) holdTitles(document.place, document.path);
     else synced.push(document);
   }
@@ -272,25 +289,22 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   }
   const matched = new Set<string>();
   const matchedPages = new Set<string>();
-  // The documents an unfinished run recorded for files that still have the titles this run gives those files, but
-  // that titles would not match to them (at the top level, waiting for their folders' pages): left to the confirmed
-  // run, which takes each by its id as a document it created. Neither they nor their files are matched by title.
-  // One a person gave another title is matched by its title.
-  const recordedFiles = new Map(synced.flatMap((file) => {
-    const id = input.resumedIds?.get(file.path);
-    return id === undefined ? [] : [[id, file] as const];
-  }));
+  // The documents an unfinished run recorded for files, still with the titles the run gives those files, but where
+  // titles would not find them for those files (at the top level, waiting for their folders' pages): neither they nor
+  // their files are matched by title. The confirmed run takes such a document by its id as a document it created;
+  // one whose file is not synchronized this run stays as it is. One a person gave another title is matched by it.
   const held = new Set<string>();
   const heldFiles = new Set<string>();
   for (const { place, documents } of input.places) {
     const titlePath = listedTitlePaths(documents, SEGMENT);
     for (const document of documents) {
-      const file = recordedFiles.get(document.id);
-      if (file === undefined || !live(document) || changed.has(document.id) || placeKey(file.place) !== placeKey(place)) continue;
-      if (document.title.normalize('NFC') !== file.nesting.title.normalize('NFC')) continue;
-      if (filesByTitle.get(titleIn(place, titlePath(document)))?.path === file.path) continue;
+      const owner = recordedOwners.get(document.id);
+      if (owner === undefined || !live(document) || changed.has(document.id) || !awayFromOwner(place, document, titlePath(document))) continue;
+      if (document.title.normalize('NFC') !== pathTitleChain(zoneFolders.get(placeKey(place)) ?? '', owner.path).at(-1)?.normalize('NFC')) continue;
       held.add(document.id);
-      heldFiles.add(file.path);
+      if (leftOut.has(owner.path)) continue;
+      heldFiles.add(owner.path);
+      (plan.adopted ??= []).push({ path: owner.path, documentId: document.id });
     }
   }
   const occupied = new Set([...mapping.documents, ...mapping.leftOut, ...mapping.unsynced].map((file) => file.path));
@@ -310,7 +324,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     const shown = (document: LinearDocument) => titlePath(document).replaceAll(SEGMENT, '/');
     const oldestFirst = [...documents].sort((a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id));
     for (const document of oldestFirst) {
-      if (!live(document) || held.has(document.id)) continue;
+      if (!live(document) || held.has(document.id) || changedRecorded.has(document.id)) continue;
       const key = titleIn(place, titlePath(document));
       // A title a changed document holds is taken by nothing this run: no document of it is written, trashed or
       // imported. A changed document without a file is reported by its id (see `wouldBeAt`).
@@ -393,6 +407,21 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       && (text === undefined || (!syncedPaths.includes(text) && leftOut.get(text)?.documentId === undefined)))
     .map(([folder, { place }]) => ({ folder, place })).sort((a, b) => compare(a.folder, b.folder));
   return plan;
+}
+
+/**
+ * The plan as the link provenance reads it: a file whose recorded document the run adopts has an existing document,
+ * as an overwritten file has, so its links are checked the same way.
+ */
+export function provenancePlan(plan: InitialSyncPlan): { create: CreateEntry[]; overwrite: Array<{ path: string; documentId: string }> } {
+  const adopted = new Set((plan.adopted ?? []).map((entry) => entry.path));
+  return { create: plan.create.filter((entry) => !adopted.has(entry.path)), overwrite: [...plan.overwrite, ...(plan.adopted ?? [])] };
+}
+
+/** What a confirmed run adds to its containers: the files it creates, but for those it adopts, and the new pages. */
+export function plannedAdditions(plan: InitialSyncPlan): Array<{ place: Place }> {
+  const adopted = new Set((plan.adopted ?? []).map((entry) => entry.path));
+  return [...plan.create.filter((entry) => !adopted.has(entry.path)), ...(plan.newPages ?? [])];
 }
 
 /**

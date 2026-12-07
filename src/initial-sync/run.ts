@@ -6,7 +6,7 @@ import { assessCapacity, containerKey, readContainerDocuments } from '../run/cap
 import { type LinearDocument } from '../linear/index.ts';
 import { type RunContext } from '../run/preflight.ts';
 import { readBlobs, readIds, readInitialSyncProgress, readUploads } from '../state/index.ts';
-import { type InitialSyncPlan, type PlaceDocuments, type PlanInput, annotatedPlaces, leaveOutAtWrite, planInitialSync } from './plan.ts';
+import { type InitialSyncPlan, type PlaceDocuments, type PlanInput, annotatedPlaces, leaveOutAtWrite, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
 import { predictUploadLeaveOuts } from './uploads.ts';
 import { readPlainLinkProvenance } from './provenance.ts';
 
@@ -73,16 +73,16 @@ export async function planFromRepository(context: RunContext, options: { remote:
   const sources = await readPlanSources(context);
   const plan = planInitialSync({ ...sources.input, ...(await resumedIds(context)) });
   // Counted as the confirmed run counts them: before the uploads leave any document out.
-  plan.capacity = assessCapacity(context, sources.containers, [...plan.create, ...(plan.newPages ?? [])], options.cap);
+  plan.capacity = assessCapacity(context, sources.containers, plannedAdditions(plan), options.cap);
   const uploads = await readUploads(context.git, context.fetched.state.uploads, context.pushedKey);
   // The provenance the confirmed run rebuilds, so the dry run leaves out what it would.
-  const { plainFiles, unknown } = await readPlainLinkProvenance(context.git, context.fetched.state, context.fetched.tracked, plan, 'git-to-linear');
+  const { plainFiles, unknown } = await readPlainLinkProvenance(context.git, context.fetched.state, context.fetched.tracked, provenancePlan(plan), 'git-to-linear');
   return leaveOutAtWrite(plan, await predictUploadLeaveOuts(context.git, context.fetched.tracked, plan, sources.input.texts, uploads, { remote: options.remote, plainFiles, unknownProvenance: unknown }));
 }
 
 /**
  * The ids an unfinished initial sync recorded, by path, while the `ids` ref is at its progress commit: a resumed run
- * matches its documents by them before titles (`PlanInput.resumedIds`).
+ * keeps its documents by them, and matches none of them to another file by its title (`PlanInput.resumedIds`).
  */
 export async function resumedIds(context: RunContext): Promise<Pick<PlanInput, 'resumedIds'>> {
   const { git, fetched } = context;
