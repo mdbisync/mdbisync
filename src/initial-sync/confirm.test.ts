@@ -1166,6 +1166,42 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.equal(world.linear.documents.find((d) => d.id === id)?.content, written);
     });
 
+    // The stopped run wrote the folder's README; before the resume it fails a lint rule in git, or a person renames and
+    // edits its document in Linear (the run leaves the README out as changed during the run). Its document stays the folder's one
+    // page, and leaves the README's ids.
+    for (const change of ['left out in git', 'renamed and edited in Linear'] as const) {
+      it(`keeps a written README's document as its folder's only page when the README is ${change} on resume`, async () => {
+        await fixture.seed(NESTED);
+        const world = fakeWorld();
+        const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '3' };
+        Object.assign(process.env, hooks);
+        try {
+          assert.equal((await run(world)).report.code, 'stopped');
+        } finally {
+          for (const name of Object.keys(hooks)) delete process.env[name];
+        }
+        const page = (await readIds())['eng/0/README.md']?.id as string;
+        assert.ok(world.linear.documents.some((d) => d.id === page), 'the README was not written');
+        if (change === 'left out in git') await fixture.seed({ 'eng/0/README.md': `# Zero\n\nThe folder.[^1] ${CANARY}\n\n[^1]: A source.\n` });
+        else {
+          const document = world.linear.documents.find((d) => d.id === page)!;
+          document.title = 'Zero, renamed';
+          document.content = `Edited. ${CANARY}`;
+          touch(document);
+        }
+
+        const { result } = await run(world);
+        assert.equal(result.exitCode, 0, result.stderr);
+        const ids = await readIds();
+        assert.equal(Object.values(ids).some((entry) => entry.id === page), false);
+        assert.equal(Object.values(JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>).includes(page), false);
+        assert.equal((JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/0']?.id, page);
+        const live = world.linear.documents.filter((d) => d.trashed !== true);
+        assert.deepEqual(live.filter((d) => d.title === '0' || d.id === page).map((d) => d.id), [page]);
+        assert.equal(live.find((d) => d.id === ids['eng/0/A.md']?.id)?.parentDocumentId, page);
+      });
+    }
+
     it('keeps the child\'s document out of another file when the child\'s file is left out on resume', async () => {
       await fixture.seed(NESTED);
       const world = fakeWorld();

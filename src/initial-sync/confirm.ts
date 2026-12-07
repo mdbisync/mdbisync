@@ -287,9 +287,12 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
    */
   const keepMatchedPage = (path: string, documentId: string) => {
     const folder = textFolders.get(path);
-    if (folder === undefined || folders.has(folder) || !usablePage(folder, documentId)) return;
+    if (folder === undefined || folders.has(folder) || [...folders.values()].some((entry) => entry.id === documentId)
+      || !usablePage(folder, documentId)) return;
     leftOutTexts.add(path);
     folders.set(folder, { id: documentId });
+    // The folder's page now, no file's document: it leaves `ids` before the next push.
+    for (const [recorded, entry] of ids) if (entry.id === documentId) ids.delete(recorded);
   };
   // A page git now gives a file (a README added to its folder) is that file's document: its folder entry goes.
   const filed = new Set(plan.overwrite.map((entry) => entry.documentId));
@@ -555,6 +558,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   // A document the stopped run recorded for one file that the plan gives another file or a folder (a person renamed it
   // to that title) is no longer the first file's: each id stays on one path in every progress commit.
   const planned = new Map<string, string>([...(plan.pages ?? []).map((entry) => [entry.documentId, ''] as const),
+    // A left-out text's document its folder keeps as its page (above) is no file's.
+    ...[...folders.values()].map((entry) => [entry.id, ''] as const),
     ...[...plan.overwrite, ...(plan.adopted ?? []).filter((entry) => entry.from === undefined)].map((entry) => [entry.documentId, entry.path] as const)]);
   for (const [path, entry] of ids) {
     const owner = planned.get(entry.id);
@@ -653,6 +658,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
           skippedTitles.add(fileKey(item.entry.place, path));
           createdBefore.add(path);
+          // A folder's text keeps that document as its folder's page, as on every other leave-out: no second page.
+          keepMatchedPage(path, document.id);
           continue;
         }
         if (!beforeWriteReached) {
@@ -1049,7 +1056,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
       ...result.leftOutAtWrite.filter(({ path }) => created.has(path)).map(({ path }) => [path, documentIds.get(path) as string] as const),
       // So do the documents an unfinished run left waiting for files this run leaves out.
       ...(plan.waitingForLeftOut ?? []).filter(({ path }) => !keptForFile.has(path)).map(({ path, documentId }) => [path, documentId] as const),
-    ]);
+    // A left-out folder text's document its folder keeps as its page is recorded there, not reserved for the text.
+    ].filter(([, id]) => ![...folders.values()].some((entry) => entry.id === id)));
     // The record holds what Linear returned for each document written or found holding its body: the first
     // capture need not read those again when the title and place are the file's too. One a resumed run skipped
     // was not read, so it is read again.
