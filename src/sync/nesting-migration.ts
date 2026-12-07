@@ -20,7 +20,6 @@
 
 import { ANNOTATION_FILE } from '../mapping/annotations.ts';
 import { type Nesting, type ZoneNesting, childFolder, generatedHeading } from '../mapping/nesting.ts';
-import { type Correction, correctFirst, depthListing, overDepth } from './depth.ts';
 import { documentPath, isUntitled, keptPath, titlePath } from './paths.ts';
 
 /** The most updates and creates one run's pass makes; the rest waits for the next run. */
@@ -51,14 +50,20 @@ export interface ZoneMigrationInput {
   listed: ReadonlyMap<string, ListedDocument>;
   /** Ids reserved for documents a run may not have created yet: one Linear does not list is created, not missing. */
   reservedIds?: ReadonlySet<string>;
-  /** Plain files git moved or renamed, by path: their own writes move them, unless a deeper move needs them first. */
+  /** Plain files git moved or renamed, by path: their own writes move them; the pass moves one only to fit a deeper move. */
   movedFiles?: ReadonlyMap<string, string>;
+  /**
+   * Pages live in another synchronized place, as the capture read them: a folder's text page git moved here from
+   * there is taken here by the pass, with its pages, so the folders below it are placed in the same run.
+   */
+  elsewhere?: ReadonlySet<string>;
 }
 
 /**
  * Put a document under a parent, with a title, in one update. `parentId` null is the top level of the zone's place
  * (with its project or team). A move Linear refuses with `Page depth exceeded` goes to the top level first, then
- * under its parent; a move whose subtree is too deep goes after the steps that flatten it (`postponeOverDepthMoves`).
+ * under its parent; one whose subtree would be too deep goes after its deepest pages are taken out of the way
+ * (`fitSteps` in placement.ts).
  */
 export interface MoveStep {
   kind: 'move';
@@ -113,6 +118,20 @@ export interface ZoneMigrationPlan {
    * parent waits, or the limit cut the plan. The writer keeps their files' moves and records until a later run.
    */
   deferred: string[];
+  /**
+   * Where each existing page of the zone ends, by id: its parent (null: the top level), its title, its path, and the
+   * step it waits for. A page the pass takes out of the way of a deeper move goes there (`fitSteps` in placement.ts).
+   */
+  finals: Map<string, Final>;
+}
+
+export interface Final {
+  parentId: string | null;
+  title: string;
+  path: string;
+  /** A folder's page holding only its heading: the heading follows its title. */
+  heading?: boolean;
+  waitFor?: string;
 }
 
 interface Resolved {
@@ -122,46 +141,12 @@ interface Resolved {
 }
 
 /**
- * A page git moves deeper whose pages are still as deep as before (`overDepth`) goes last, after the steps that
- * correct them (`correctFirst`): the files git moved below it are moved first, by the pass (their own writes then find
- * them in place); the steps that waited for it wait for what it waited for.
- */
-function postponeOverDepthMoves(plan: ZoneMigrationPlan, input: ZoneMigrationInput, parents: ReadonlyMap<string, Resolved>): void {
-  const folderOf = new Map([...parents].map(([folder, { id }]) => [id, folder]));
-  const listing = depthListing([...input.listed.values()].map((document) => ({ id: document.id, parentId: document.parentId, live: !document.removed })));
-  const done = new Set<string>();
-  for (const step of [...plan.steps]) {
-    if (step.kind !== 'move') continue;
-    const parentFolder = step.parentId === null ? null : folderOf.get(step.parentId);
-    if (parentFolder === undefined) continue;
-    const level = parentFolder === null ? 1 : parentFolder.split('/').length + 1;
-    if (!overDepth(listing, step.id, level)) continue;
-    const waitFor = (above: string | undefined) => (above === undefined ? [] : above === step.id ? step.after : [above]);
-    const moves = new Map<string, MigrationStep>();
-    const candidates: Correction[] = [];
-    for (const [path, nesting] of input.nesting.documents) {
-      const id = input.movedFiles?.get(path);
-      const document = id === undefined ? undefined : input.listed.get(id);
-      if (id === undefined || document === undefined || document.removed || !document.asRecorded || nesting.parent === null) continue;
-      const parent = parents.get(nesting.parent);
-      if (parent === undefined) continue;
-      const title = documentPath(nesting.parent, document.title, id, new Set(), path) === path ? document.title : nesting.title;
-      candidates.push({ id, parentId: parent.id, title, current: { parentId: document.parentId, title: document.title } });
-      moves.set(id, { kind: 'move', id, path, parentId: parent.id, title, folderText: false, after: waitFor(parent.waitFor) });
-    }
-    const flatten = correctFirst(listing, step.id, level, candidates, done).map(({ id }) => moves.get(id) as MigrationStep);
-    plan.steps = [...plan.steps.filter((other) => other !== step), ...flatten, step];
-    for (const other of plan.steps) if (other !== step && other.after.includes(step.id)) other.after = [...other.after.filter((id) => id !== step.id), ...step.after];
-  }
-}
-
-/**
  * Plans the pass for one zone. `limit` is what is left of the run's steps; `newId` makes the id of a parent to
  * create. Folders come top-down before files, so a limit that cuts the plan never leaves a page without the
  * parent it needs.
  */
 export function planZoneMigration(input: ZoneMigrationInput, limit: number, newId: () => string): ZoneMigrationPlan {
-  const plan: ZoneMigrationPlan = { steps: [], reserve: new Map(), reserveTexts: new Map(), remaining: 0, blocked: [], deferred: [] };
+  const plan: ZoneMigrationPlan = { steps: [], reserve: new Map(), reserveTexts: new Map(), remaining: 0, blocked: [], deferred: [], finals: new Map() };
   /** Folders whose parent document is known for this run; a missing folder waits or is blocked. */
   const parents = new Map<string, Resolved>();
   const blockedFolders = new Set<string>();
@@ -189,6 +174,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
    */
   const place = (path: string, id: string, nesting: Nesting, folderText: boolean, file: string, stem: string, isFolder: boolean, heading = false): { state: 'placed' | 'pending' | 'waiting' | 'blocked'; waitFor?: string } => {
     const document = input.listed.get(id);
+    if (document === undefined && isFolder && input.elsewhere?.has(id) === true) return relocate(path, id, nesting);
     if (document === undefined || document.removed) {
       plan.blocked.push(path);
       return { state: 'blocked' };
@@ -214,6 +200,7 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     // created (cut by the limit, or below one that is) holds them back.
     const parentId = parent === null ? null : parent === 'waiting' ? undefined : parent.id;
     const above = parent === null || parent === 'waiting' ? undefined : parent.waitFor;
+    if (parentId !== undefined && document.asRecorded) plan.finals.set(id, { parentId, title, path, ...(heading ? { heading: true } : {}), ...(above === undefined ? {} : { waitFor: above }) });
     if (parentId !== undefined && document.parentId === parentId && same(document.title, title)) return { state: 'placed', ...(above === undefined ? {} : { waitFor: above }) };
     if (parentId === undefined || !document.asRecorded) {
       plan.remaining += 1;
@@ -222,6 +209,24 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     }
     if (add({ kind: 'move', id, path, parentId, title, folderText, ...(heading ? { heading: true } : {}) }, parent as Resolved | null)) return { state: 'pending', waitFor: id };
     if (isFolder) plan.deferred.push(path);
+    return { state: 'waiting' };
+  };
+
+  /**
+   * A folder's text page git moved here from another place: a reserved step takes it here with its pages (as for a
+   * folder page without a text), and the writer then writes its text.
+   */
+  const relocate = (path: string, id: string, nesting: Nesting): ReturnType<typeof place> => {
+    const parent = parentOf(nesting.parent);
+    if (parent === 'blocked') {
+      plan.blocked.push(path);
+      return { state: 'blocked' };
+    }
+    if (parent !== 'waiting') {
+      const step: CreateStep = { kind: 'create', id, folder: path, parentId: parent?.id ?? null, title: nesting.title, text: generatedHeading(nesting.title), reserved: true };
+      if (add(step, parent)) return { state: 'pending', waitFor: id };
+    } else plan.remaining += 1;
+    plan.deferred.push(path);
     return { state: 'waiting' };
   };
 
@@ -289,7 +294,17 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
     if (id === undefined || unmade(id)) continue;
     place(path, id, nesting, false, path, path.slice(0, -'.md'.length), false);
   }
-  postponeOverDepthMoves(plan, input, parents);
+  // Plain files git moved: their own writes move them, but a deeper move above them may need them in place first.
+  for (const [path, id] of input.movedFiles ?? []) {
+    const nesting = input.nesting.documents.get(path);
+    // One git moved here from another place is listed there: the pass checks it where it is (`fitSteps`).
+    const document = input.listed.get(id);
+    if (nesting === undefined || document?.removed === true || document?.asRecorded === false) continue;
+    const parent = nesting.parent === null ? null : parents.get(nesting.parent);
+    if (parent === undefined) continue;
+    const title = document !== undefined && documentPath(nesting.parent ?? '', document.title, id, new Set(), path) === path ? document.title : nesting.title;
+    plan.finals.set(id, { parentId: parent?.id ?? null, title, path, ...(parent?.waitFor === undefined ? {} : { waitFor: parent.waitFor }) });
+  }
   return plan;
 }
 

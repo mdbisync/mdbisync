@@ -10,8 +10,8 @@ import { LinearError, LinearGraphQLError, LinearStoppedError } from '../linear/e
 import { type Place, type Zone, type ZoneNesting, childFolder, generatedHeading, isGeneratedHeading, placeOf, zoneFolder } from '../mapping/index.ts';
 import { message } from '../messages.ts';
 import { type FolderIds } from '../state/index.ts';
-import { type Correction, correctFirst, depthListing, overDepth } from './depth.ts';
-import { MIGRATION_STEPS_PER_RUN, type MigrationCounts, type MigrationStep, type ZoneMigrationPlan, migrationCounts, planZoneMigration } from './nesting-migration.ts';
+import { PageTree } from './depth.ts';
+import { type Final, MIGRATION_STEPS_PER_RUN, type MigrationCounts, type MigrationStep, type ZoneMigrationPlan, migrationCounts, planZoneMigration } from './nesting-migration.ts';
 
 export interface PlacementInput {
   /** The merge result's zones, by annotated folder, and their nesting, by zone folder. */
@@ -65,6 +65,7 @@ export interface Placement {
 /** Plans the pass for every zone, in the order of their folders. */
 export function planPlacement(input: PlacementInput): Placement {
   const placement: Placement = { plans: [], steps: [], reserve: new Map(), reserveTexts: new Map(), deferred: [] };
+  const finals = new Map<string, Final & { place: Place }>();
   let left = input.limit ?? MIGRATION_STEPS_PER_RUN;
   const zoneOf = new Map<string, Zone>();
   for (const zone of input.zones.values()) zoneOf.set(zoneFolder(zone), zone);
@@ -119,7 +120,16 @@ export function planPlacement(input: PlacementInput): Placement {
       const document = seenDocuments.get(id);
       return document === undefined ? undefined : { seen: { title: document.title, parentId: document.parentId, projectId: document.projectId, teamId: document.teamId } };
     };
-    const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds, movedFiles }, left, input.newId);
+    const elsewhere = new Set<string>();
+    for (const other of input.zones.values()) {
+      if (placeKey(placeOf(other)) === placeKey(place)) continue;
+      for (const document of input.listed(placeOf(other))) {
+        const before = input.captured?.get(document.id);
+        if (!document.trashed && document.archivedAt === null && input.unaccepted?.has(document.id) !== true && (before === undefined || sameAsCaptured(document, before))) elsewhere.add(document.id);
+      }
+    }
+    const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds, movedFiles, elsewhere }, left, input.newId);
+    for (const [id, final] of plan.finals) finals.set(id, { ...final, path: inZone(final.path), place });
     left -= plan.steps.length;
     placement.plans.push(plan);
     for (const step of plan.steps) {
@@ -131,7 +141,7 @@ export function planPlacement(input: PlacementInput): Placement {
     for (const [path, id] of plan.reserveTexts) placement.reserveTexts.set(inZone(path), id);
     placement.deferred.push(...plan.deferred.map(inZone));
   }
-  flattenBeforeRelocations(placement, input);
+  fitSteps(placement, input, finals);
   return placement;
 }
 
@@ -145,49 +155,91 @@ function inZoneOf(zone: string, path: string): string {
 }
 
 /**
- * A reserved step takes a folder's page from another place, with the pages Linear holds below it there. When they
- * would end below the fifth level (`overDepth`), the files git moved below it whose new parent is below it too go
- * there first (`correctFirst`), in the place they are in: the step then carries them, and their own writes find them
- * in place. Moves within a place do the same in `postponeOverDepthMoves`.
+ * Keeps every step within Linear's five levels (see depth.ts). The steps are followed on the pages as Linear lists
+ * them, in order. Before a step whose page would take pages below the fifth level, those pages go to the top level of
+ * their place; after it, each goes where it ends (`finals`): its own later step takes it there, or one added at the
+ * end. A page of a folder git no longer has stays at the top level: the run trashes it after its writes. A step with a
+ * page in the way that the run cannot place (changed in Linear since the capture, or out of the synchronized
+ * folders) waits for a later run, and so do the steps that wait for it.
  */
-function flattenBeforeRelocations(placement: Placement, input: PlacementInput): void {
-  const zones = [...input.zones.values()];
-  const zoneFolderOf = (path: string): string | undefined => zones.map(zoneFolder)
-    .filter((folder) => folder === '' || path.startsWith(`${folder}/`)).sort((a, b) => b.length - a.length)[0];
-  const relative = (zone: string, path: string) => (zone === '' ? path : path.slice(zone.length + 1));
-  const pageOf = (folder: string): string | undefined => input.folders.get(folder)?.id ?? placement.reserve.get(folder)
-    ?? [`${folder}/README.md`, `${folder}.md`].map((text) => input.ids.get(text)).find((id) => id !== undefined);
-  const done = new Set<string>();
-  for (const step of [...placement.steps]) {
-    if (step.kind !== 'create' || !step.reserved) continue;
-    const target = placeKey(step.place);
-    const source = zones.map(placeOf).find((place) => placeKey(place) !== target && input.listed(place).some((document) => document.id === step.id && !document.trashed && document.archivedAt === null));
-    const zone = zoneFolderOf(step.folder);
-    if (source === undefined || zone === undefined) continue;
-    const live = input.listed(source).filter((document) => !document.trashed && document.archivedAt === null);
-    const listing = depthListing(live.map((document) => ({ id: document.id, parentId: document.parentId, live: true })));
-    const level = relative(zone, step.folder).split('/').length;
-    if (!overDepth(listing, step.id, level)) continue;
-    const moves = new Map<string, PlacementStep>();
-    const candidates: Correction[] = [];
-    for (const [path, id] of input.movedFiles ?? []) {
-      const document = live.find((listed) => listed.id === id);
-      const fileZone = zoneFolderOf(path);
-      const nesting = fileZone === undefined ? undefined : input.nesting.get(fileZone)?.documents.get(relative(fileZone, path));
-      const captured = input.captured?.get(id);
-      if (document === undefined || fileZone === undefined || nesting === undefined || nesting.parent === null) continue;
-      if (input.unaccepted?.has(id) === true || (captured !== undefined && !sameAsCaptured(document, captured))) continue;
-      const parentId = pageOf(inZoneOf(fileZone, nesting.parent));
-      if (parentId === undefined) continue;
-      candidates.push({ id, parentId, title: nesting.title, current: { parentId: document.parentId, title: document.title } });
-      moves.set(id, {
-        kind: 'move', id, path, parentId, title: nesting.title, folderText: false, after: [], place: source,
-        seen: { title: document.title, parentId: document.parentId, projectId: document.projectId, teamId: document.teamId },
+function fitSteps(placement: Placement, input: PlacementInput, finals: ReadonlyMap<string, Final & { place: Place }>): void {
+  const listed = new Map<string, { document: LinearDocument; place: Place }>();
+  const places = [...input.zones.values()].map(placeOf).filter((place, at, all) => all.findIndex((other) => placeKey(other) === placeKey(place)) === at);
+  for (const place of places) for (const document of input.listed(place)) if (!listed.has(document.id)) listed.set(document.id, { document, place });
+  const tree = new PageTree([...listed.values()].map(({ document }) => ({ id: document.id, parentId: document.parentId, title: document.title, live: !document.trashed && document.archivedAt === null })));
+  // The place of a top-level page; a page below one is in its place.
+  const topPlaces = new Map([...listed].map(([id, { place }]) => [id, place]));
+  const placeOfPage = (id: string): Place | undefined => {
+    let at = id;
+    for (let parent = tree.parentOf(at); parent !== null && parent !== undefined; parent = tree.parentOf(at)) at = parent;
+    return topPlaces.get(at);
+  };
+  const obsolete = new Map(places.flatMap((place) => obsoletePages(input, place)).map((page) => [page.id, page]));
+  /** A page as the capture read it and took it in: the pass may take it out of the way and put it back. */
+  const settled = (id: string): boolean => {
+    const document = listed.get(id)?.document;
+    const captured = input.captured?.get(id);
+    return document !== undefined && input.unaccepted?.has(id) !== true && (captured === undefined || sameAsCaptured(document, captured));
+  };
+  const steps = placement.steps;
+  for (let at = 0; at < steps.length; at += 1) {
+    const step = steps[at] as PlacementStep;
+    if (step.kind === 'create' && !tree.has(step.id)) {
+      tree.put(step.id, step.parentId, step.title);
+      topPlaces.set(step.id, step.place);
+      continue;
+    }
+    const cut = tree.cut(step.id, tree.levelUnder(step.parentId));
+    if (cut.some((id) => !settled(id) || (!finals.has(id) && !obsolete.has(id)))) {
+      steps.splice(at, 1);
+      at -= 1;
+      placement.deferred.push(step.kind === 'create' ? step.folder : step.path);
+      continue;
+    }
+    const aside: PlacementStep[] = cut.map((id) => {
+      const document = listed.get(id)?.document;
+      return {
+        kind: 'move', id, path: finals.get(id)?.path ?? (obsolete.get(id) as { folder: string }).folder, parentId: null, title: tree.titleOf(id) as string,
+        folderText: false, after: [...step.after], place: placeOfPage(id) as Place,
+        ...(document === undefined ? {} : { seen: { title: document.title, parentId: document.parentId, projectId: document.projectId, teamId: document.teamId } }),
+      };
+    });
+    for (const id of cut) {
+      topPlaces.set(id, placeOfPage(id) as Place);
+      tree.put(id, null, tree.titleOf(id) as string);
+    }
+    steps.splice(at, 0, ...aside);
+    at += aside.length;
+    tree.put(step.id, step.parentId, step.title);
+    if (step.parentId === null) topPlaces.set(step.id, step.place);
+    for (const id of cut) {
+      const final = finals.get(id);
+      if (final === undefined || steps.slice(at + 1).some((later) => later.id === id)) continue;
+      steps.push({
+        kind: 'move', id, path: final.path, parentId: final.parentId, title: final.title, folderText: false, place: final.place,
+        after: [step.id, ...(final.waitFor === undefined || final.waitFor === step.id ? [] : [final.waitFor])], ...(final.heading === true ? { heading: true } : {}),
       });
     }
-    const flatten = correctFirst(listing, step.id, level, candidates, done).map(({ id }) => moves.get(id) as PlacementStep);
-    placement.steps.splice(placement.steps.indexOf(step), 0, ...flatten);
   }
+}
+
+/**
+ * The pages of folders git no longer has, live in a place and as the capture read them: `folders.json` still names
+ * them, and the run trashes them after its writes (see `correctFirst`).
+ */
+function obsoletePages(input: PlacementInput, place: Place): { id: string; folder: string; title: string; projectId: string | null; teamId: string | null }[] {
+  const kept = new Set<string>();
+  for (const [zone, nesting] of input.nesting) for (const parent of nesting.folders) kept.add(inZoneOf(zone, parent.folder));
+  const listed = new Map(input.listed(place).map((document) => [document.id, document]));
+  const pages = [];
+  for (const [folder, entry] of input.folders) {
+    const document = listed.get(entry.id);
+    if (kept.has(folder) || document === undefined || document.trashed || document.archivedAt !== null || input.unaccepted?.has(entry.id) === true) continue;
+    const captured = input.captured?.get(entry.id);
+    if (captured !== undefined && !sameAsCaptured(document, captured)) continue;
+    pages.push({ id: entry.id, folder, title: document.title, projectId: document.projectId, teamId: document.teamId });
+  }
+  return pages;
 }
 
 const placeKey = (place: Place): string => (place.kind === 'project' ? `project:${place.team}/${place.project}` : `team:${place.team}`);
@@ -281,6 +333,9 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
 
   /** Whether the page is still as the run read it: listed (or seen by the planner) and captured. */
   function asRead(page: LinearDocument, step: PlacementStep, listed: { title: string; parentId: string | null; projectId: string | null; teamId: string | null } | undefined): boolean {
+    // A page an earlier step of this pass moved (out of the way of a deeper move): as that step left it.
+    const last = run.moved.get(step.id);
+    if (last !== undefined) return !changedSince(page, step, last);
     const captured = deps.captured?.(step.id);
     return (listed === undefined || !changedSince(page, step, listed)) && (captured === undefined || !changedSince(page, step, captured));
   }

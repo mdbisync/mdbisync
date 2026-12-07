@@ -943,6 +943,64 @@ describe('sync: the tracked branch to Linear', () => {
     await assertIdempotent();
   });
 
+  it('a five-level folder trashed in Linear while git moves it a level deeper comes back with its pages, which fit', async () => {
+    const path = 'eng/notes/a/b/c/d/page.md';
+    await commit({ 'eng/notes/a/README.md': `# a\n\nThe folder's text. ${CANARY}\n`, [path]: `# Page\n\nFour folders down. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const a = await documentOf('eng/notes/a/README.md');
+    const page = await documentOf(path);
+    // Trashed in Linear: its pages are archived with it, and restoring it brings them back.
+    const trashedAt = new Date(Date.now() + 60_000).toISOString();
+    const below = new Set([a.id]);
+    for (const at of below) for (const document of world.linear.documents) if (document.parentDocumentId === at) below.add(document.id);
+    for (const document of world.linear.documents) {
+      if (document.id === a.id) Object.assign(document, { trashed: true, archivedAt: trashedAt, updatedAt: trashedAt });
+      else if (below.has(document.id)) Object.assign(document, { archivedAt: trashedAt, archivedWith: a.id });
+    }
+    // Meanwhile git moves the folder under a new one.
+    await commit({}, [['eng/notes/a', 'eng/notes/x/a']]);
+
+    // It comes back with its pages, under `x`: the deepest goes to the top level first, and back where git has it.
+    const restored = await sync();
+    assert.equal(restored.result.exitCode, 0, restored.result.stderr);
+    assert.deepEqual([restored.report.sync?.failed ?? [], restored.report.sync?.restored], [[], ['eng/notes/x/a/README.md']]);
+    const folder = world.linear.documents.find((document) => document.id === a.id)!;
+    assert.deepEqual([folder.trashed ?? false, folder.parentDocumentId], [false, (await pageOf('eng/notes/x')).id]);
+    assert.equal(world.linear.documents.find((document) => document.id === page.id)?.archivedAt, undefined);
+    // The deepest page came back with its parent, so its own restore waits: the next run takes it in.
+    const next = await sync();
+    assert.equal(next.result.exitCode, 0, next.result.stderr);
+    assert.deepEqual(next.report.sync?.failed ?? [], []);
+  });
+
+  for (const [label, to] of [['in its project', 'eng/notes/x/y/a'], ['to another project', 'combined/x/y/a']] as const) {
+    it(`a five-level tree without READMEs git moves two levels deeper ${label} leaves its gone folders' pages first, then moves`, async () => {
+      const path = 'eng/notes/a/b/c/d/page.md';
+      await commit({ [path]: `# Page\n\nFour folders down. ${CANARY}\n` });
+      assert.equal((await sync()).result.exitCode, 0);
+      const a = await pageOf('eng/notes/a');
+      const b = await pageOf('eng/notes/a/b');
+      const c = await pageOf('eng/notes/a/b/c');
+      const d = await pageOf('eng/notes/a/b/c/d');
+      const page = await documentOf(path);
+
+      await commit({}, [['eng/notes/a', to]]);
+      const moved = await sync();
+      assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+      assert.deepEqual([moved.report.sync?.failed ?? [], moved.report.sync?.skipped ?? []], [[], []]);
+      // Below the fourth folder the rest of the path joins the title: `c` and `d` hold no page any more.
+      const after = await documentOf(`${to}/b/c/d/page.md`);
+      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'c/d/page', b.id]);
+      const folder = await pageOf(to);
+      assert.deepEqual([folder.id, folder.parentDocumentId], [a.id, (await pageOf(to.slice(0, -'/a'.length))).id]);
+      const gone = world.linear.documents.filter((document) => document.id === c.id || document.id === d.id);
+      assert.deepEqual(gone.map((document) => document.trashed === true), [true, true]);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+  }
+
   it('a README added to a folder becomes the text of its page; removed while files remain, the page stays with its heading', async () => {
     await commit({ 'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n` });
     assert.equal((await sync()).result.exitCode, 0);
@@ -2869,6 +2927,71 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal(report.code, 'state-moved');
     assert.equal(report.complete, false);
     assert.equal(await rev('refs/mdbisync/linear'), linearBefore, 'linear moved although the push was refused');
+  });
+
+  /**
+   * Deep moves: Linear holds five levels of pages, git paths go deeper. Each seed builds a tree one to seven folders
+   * deep, with READMEs in some folders, and moves one of its folders deeper or shallower, in its project or to another.
+   * The fake Linear refuses any step that would put a page below the fifth level, as Linear does: no write fails, the
+   * runs complete, and the page tree agrees with git. CI runs fixed seeds; `MDBISYNC_DEPTH_SEEDS=first-last`
+   * runs others.
+   */
+  describe('random deep moves', () => {
+    const range = process.env.MDBISYNC_DEPTH_SEEDS?.match(/^(\d+)-(\d+)$/);
+    const seeds = range === null || range === undefined
+      ? [1, 2, 3, 4, 5, 6, 7, 8]
+      : Array.from({ length: Number(range[2]) - Number(range[1]) + 1 }, (_, index) => Number(range[1]) + index);
+    /** A small seeded generator (mulberry32). */
+    const generator = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    for (const seed of seeds) {
+      it(`seed ${seed}`, async () => {
+        const next = generator(seed);
+        const below = (count: number) => Math.floor(next() * count);
+        const chain = Array.from({ length: 1 + below(7) }, (_, index) => `n${index + 1}`);
+        const folder = (count: number) => `eng/notes/${chain.slice(0, count).join('/')}`;
+        const files: Record<string, string> = { [`${folder(chain.length)}/page.md`]: `# Page\n\nThe deepest page. ${CANARY}\n` };
+        for (let level = 1; level <= chain.length; level += 1) {
+          if (next() < 0.4) files[`${folder(level)}/README.md`] = `# ${chain[level - 1]}\n\nThe text of a folder. ${CANARY}\n`;
+          if (next() < 0.3) files[`${folder(level)}/note${level}.md`] = `# Note\n\nA note on level ${level}. ${CANARY}\n`;
+        }
+        // One folder moves: to the top of a zone (shallower), or under up to three new folders (deeper).
+        const moved = 1 + below(chain.length);
+        const zone = next() < 0.5 ? 'eng/notes' : 'combined';
+        const extra = next() < 0.3 ? [] : ['x', 'y', 'z'].slice(0, 1 + below(3));
+        if (extra.length === 0 && zone === 'eng/notes' && moved === 1) extra.push('x');
+        const to = [zone, ...extra, chain[moved - 1]].join('/');
+        const label = `${chain.length} folders, ${Object.keys(files).filter((path) => path.endsWith('/README.md')).length} READMEs; ${folder(moved)} -> ${to}`;
+
+        await commit(files);
+        const first = await sync();
+        assert.equal(first.result.exitCode, 0, `${label}: ${first.result.stderr}`);
+        await commit({}, [[folder(moved), to]]);
+        // A folder whose README goes to another project takes its page along in the writer: new folders below it get
+        // their pages the next run. No run's write fails.
+        const waits: string[] = [];
+        for (let run = 0; ; run += 1) {
+          const { result, report } = await sync();
+          assert.ok(result.exitCode === 0 || result.exitCode === INCOMPLETE_EXIT_CODE, `${label}: ${result.stderr}`);
+          assert.deepEqual(report.sync?.failed ?? [], [], label);
+          if (report.complete) break;
+          waits.push(JSON.stringify([report.sync?.skipped, report.sync?.notAttempted, report.sync?.leftOutAtWrite]));
+          assert.ok(run < 2, `${label}: the runs did not complete: ${waits.join(' | ')}`);
+        }
+        await assertTree();
+        await assertConverged();
+        await assertIdempotent();
+      });
+    }
   });
 
   /**

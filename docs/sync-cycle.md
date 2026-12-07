@@ -124,10 +124,13 @@ no commit.
    text updates the document in place (Linear applies only the difference,
    so its comments and history stay); a renamed or moved file renames the
    document or moves it under its new folder's page, or to another project
-   or team, as git's rename detection finds it. A folder moved deeper, in
-   its project or team or to another, whose pages would end below Linear's
-   fifth level moves after its deepest pages are corrected, so the whole
-   move fits; a new or copied file creates a document; a removed
+   or team, as git's rename detection finds it. Linear holds five levels of
+   pages and refuses a move that would take any page below them, even for a
+   moment. So before a folder's page moves deeper (in its project or team or
+   to another, or as Linear restores it from the trash with its pages), the
+   pages that would end too deep go to the top level, and after it each goes
+   where git has it; the page of a folder git no longer has goes to the
+   trash. A new or copied file creates a document; a removed
    file moves its document to Linear's trash, from which it can be
    restored. Images the file links are uploaded once and reused.
 3. The run records what Linear returned and opens no pull request: the

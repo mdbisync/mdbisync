@@ -1,62 +1,94 @@
 /**
- * Linear's depth rule for a page that moves. Linear checks a move against the page's whole subtree as it is now, so a
- * page that goes deeper with its pages still as deep as before (`a/b/c/d/page.md` moved to `x/a/b/c/d/page.md`:
- * `page` goes under `c` as `d/page`) fits only once those pages are corrected. Every step that moves or re-parents a
- * page asks here whether it fits, and which of its pages to correct first: the placement pass's moves in a place
- * (`postponeOverDepthMoves`), its reserved folder pages taken to another place, and the writer's folder-text pages
- * taken to another place.
+ * Linear's depth rule for pages that move. Linear holds at most five levels of pages, and checks a move against the
+ * page's whole subtree as it is at that moment: a page that goes deeper with its pages still as deep as before
+ * (`a/b/c/d/page.md` moved to `x/a/b/c/d/page.md`) is refused, although where everything ends fits.
+ *
+ * `PageTree` follows the pages as Linear holds them while a run changes them: every page listed, generated folder
+ * pages included, and every move and create the run makes. Before a move that would end below the fifth level, the
+ * pages at the level that would be too deep (`cut`) go to the top level of their place first; once the move is made,
+ * each goes to where it ends, which the same rule checks again. A page whose folder git no longer has stays at the top
+ * level, and the run trashes it after its writes. The placement pass plans its steps through it (`fitSteps` in
+ * placement.ts), and the writer checks its own moves of a folder's page with it.
  */
 import { MAX_LEVELS } from '../mapping/nesting.ts';
 
-/** The live pages of one place, as Linear lists them now. */
-export interface DepthListing {
-  /** Live pages by parent. */
-  children: ReadonlyMap<string, readonly string[]>;
-}
-
-export function depthListing(documents: Iterable<{ id: string; parentId: string | null; live: boolean }>): DepthListing {
-  const children = new Map<string, string[]>();
-  for (const document of documents) {
-    if (!document.live || document.parentId === null) continue;
-    children.set(document.parentId, [...(children.get(document.parentId) ?? []), document.id]);
-  }
-  return { children };
-}
-
-/** Whether `id`'s subtree, as Linear holds it now, ends below the fifth level when `id` is at `level` (1 is the top). */
-export function overDepth(listing: DepthListing, id: string, level: number): boolean {
-  const height = (at: string, seen: Set<string>): number => {
-    if (seen.has(at)) return 0;
-    seen.add(at);
-    return 1 + Math.max(0, ...(listing.children.get(at) ?? []).map((child) => height(child, seen)));
-  };
-  return level + height(id, new Set()) - 1 > MAX_LEVELS;
-}
-
-/** A page that goes, and a document below it that git moved: the parent and title it is to have. */
-export interface Correction {
-  id: string;
-  parentId: string;
+interface Node {
+  parentId: string | null;
   title: string;
-  /** Where Linear holds it now. */
-  current: { parentId: string | null; title: string };
 }
 
-/**
- * The corrections to make before `id` moves to `level` (1 is the top level), or none when its subtree fits there.
- * Only documents below it whose new parent is below it too: the move then carries them. `done` holds what an earlier
- * step corrected first, so each document is corrected once, before the first step that needs it.
- */
-export function correctFirst(listing: DepthListing, id: string, level: number, candidates: Iterable<Correction>, done: Set<string>): Correction[] {
-  if (!overDepth(listing, id, level)) return [];
-  const below = new Set([id]);
-  for (const at of below) for (const child of listing.children.get(at) ?? []) below.add(child);
-  const first: Correction[] = [];
-  for (const candidate of candidates) {
-    if (candidate.id === id || done.has(candidate.id) || !below.has(candidate.id) || !below.has(candidate.parentId)) continue;
-    if (candidate.current.parentId === candidate.parentId && candidate.current.title === candidate.title) continue;
-    done.add(candidate.id);
-    first.push(candidate);
+export class PageTree {
+  private readonly nodes = new Map<string, Node>();
+  private readonly children = new Map<string | null, Set<string>>();
+
+  /** The live pages, as listed. */
+  constructor(pages: Iterable<{ id: string; parentId: string | null; title: string; live: boolean }>) {
+    const live = [...pages].filter((page) => page.live);
+    const ids = new Set(live.map((page) => page.id));
+    // A page whose parent is not live hangs nowhere Linear shows: it counts from the top.
+    for (const page of live) this.put(page.id, page.parentId !== null && ids.has(page.parentId) ? page.parentId : null, page.title);
   }
-  return first;
+
+  has(id: string): boolean {
+    return this.nodes.has(id);
+  }
+
+  parentOf(id: string): string | null | undefined {
+    return this.nodes.get(id)?.parentId;
+  }
+
+  titleOf(id: string): string | undefined {
+    return this.nodes.get(id)?.title;
+  }
+
+  /** The level a page has under `parentId`: 1 is the top level. A parent the tree does not hold counts as the top. */
+  levelUnder(parentId: string | null): number {
+    let level = 1;
+    const seen = new Set<string>();
+    for (let at = parentId; at !== null && this.nodes.has(at) && !seen.has(at); at = this.nodes.get(at)!.parentId) {
+      seen.add(at);
+      level += 1;
+    }
+    return level;
+  }
+
+  /** The levels a page's subtree spans, the page itself included. */
+  height(id: string): number {
+    let height = 0;
+    let level = [id];
+    const seen = new Set<string>();
+    while (level.length > 0) {
+      height += 1;
+      for (const at of level) seen.add(at);
+      level = level.flatMap((at) => [...(this.children.get(at) ?? [])].filter((child) => !seen.has(child)));
+    }
+    return height;
+  }
+
+  /** Whether `id` with its subtree, put at `level`, would end below the fifth level. */
+  overDepth(id: string, level: number): boolean {
+    return level + this.height(id) - 1 > MAX_LEVELS;
+  }
+
+  /**
+   * The pages to take out of `id`'s subtree so that it fits at `level`: those that would sit just below the fifth
+   * level, each with the pages under it. None when it fits.
+   */
+  cut(id: string, level: number): string[] {
+    if (!this.overDepth(id, level)) return [];
+    // `id` is at depth 1 of its subtree; depth `keep` lands on the fifth level, and its pages are the cut.
+    const keep = MAX_LEVELS - level + 1;
+    let at = [id];
+    for (let depth = 1; depth < keep; depth += 1) at = at.flatMap((page) => [...(this.children.get(page) ?? [])]);
+    return at.flatMap((page) => [...(this.children.get(page) ?? [])]);
+  }
+
+  /** A page the run created, or moved: under `parentId` (null: the top level), with its title. */
+  put(id: string, parentId: string | null, title: string): void {
+    const before = this.nodes.get(id);
+    if (before !== undefined) this.children.get(before.parentId)?.delete(id);
+    this.nodes.set(id, { parentId, title });
+    if (!this.children.has(parentId)) this.children.set(parentId, new Set());
+    this.children.get(parentId)!.add(id);
+  }
 }
