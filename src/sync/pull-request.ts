@@ -753,12 +753,17 @@ function markedMerger(git: Git, idsCommit: Oid | null, identity: CommitIdentity,
   const idsOnce = () => (lookup ??= readIds(git, idsCommit).then((ids) => ({ ids, knownId: knownIdLookup(git, idsCommit, ids) })));
   return async (linearSide, gitSide, parents, message, absentBase = new Map()) => {
     if (frozen.size > 0) linearSide = await treeCommit(git, await takePaths(git, linearSide, gitSide, frozen), linearSide);
-    // A file of `absentBase` whose folder git renamed meets git's at its new path: the Linear side moves it there too.
+    // A file of `absentBase` whose folder git renamed meets git's at its new path: the Linear side moves it there too,
+    // unless that side holds something there already (a person's file, a folder, a file in place of a folder above
+    // it). Then it stays where it is: both paths merge as added on both sides, so what is at the new path meets git's
+    // README as a conflict, and Linear's text stays at the old path for a person to place.
     const moved = [...absentBase].filter(([from, to]) => from !== to);
     if (moved.length > 0) {
       const entries = new Map((await listTree(git, linearSide)).map((entry) => [entry.path, entry]));
-      const placed = new Map(moved.flatMap(([from, to]) => [[from, null], [to, entries.get(from) ?? null]] as const));
-      linearSide = await treeCommit(git, await placeEntries(git, linearSide, placed), linearSide);
+      const occupied = (to: string) => entries.has(to) || [...entries.keys()].some((path) => path.startsWith(`${to}/`))
+        || to.split('/').slice(0, -1).some((_, index, parts) => entries.has(parts.slice(0, index + 1).join('/')));
+      const placed = new Map(moved.filter(([, to]) => !occupied(to)).flatMap(([from, to]) => [[from, null], [to, entries.get(from) ?? null]] as const));
+      if (placed.size > 0) linearSide = await treeCommit(git, await placeEntries(git, linearSide, placed), linearSide);
     }
     const absent = new Set([...absentBase].flat());
     const clean = absent.size > 0 ? null : await mergedTree(git, linearSide, gitSide);
