@@ -1,9 +1,8 @@
 // A lost `ids` ref, rebuilt by matching titles to paths: each synchronized
 // file of the `linear` record gets the document whose title is that file's
 // title under its folder's page in the file's place, pages before
-// the pages below them. A document still at the top level with its 1.0.x
-// title path matches by that path. A page that matches a folder without a
-// text goes back into `folders.json`. Live documents come first, the oldest of them
+// the pages below them. A page that matches a folder without a text goes
+// back into `folders.json`. Live documents come first, the oldest of them
 // as in initial sync; a trashed or archived document is matched only when
 // no live one has the title, so capture records its removal instead of the
 // write step creating it again. A file the sync leaves out now (lint
@@ -21,7 +20,7 @@
 
 import { lintRecorded } from '../format/index.ts';
 import { type DocumentPlace, type LinearClient, type LinearFacts, lengthRefusal } from '../linear/index.ts';
-import { type MappedDocument, type Nesting, type Place, childFolder, folderTitle } from '../mapping/index.ts';
+import { MAX_LEVELS, type MappedDocument, type Nesting, type Place, childFolder, folderTitle, levelUnder } from '../mapping/index.ts';
 import { type PlaceCheck } from './tracked-places.ts';
 import { INITIAL_RECORD_SUBJECTS } from '../initial-sync/index.ts';
 import { placeId } from '../initial-sync/plan.ts';
@@ -62,10 +61,7 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
   const placeKeyOf = (place: DocumentPlace) => ('projectId' in place ? `project:${place.projectId}` : `team:${place.teamId}`);
   /** A title under a parent folder (`null` at the top level) in a place. */
   const keyOf = (place: DocumentPlace, parent: string | null, title: string) => `${placeKeyOf(place)}\0${parent ?? ''}\0${title.normalize('NFC')}`;
-  /** A 1.0.x title path at the top level of a place. */
-  const legacyKeyOf = (place: DocumentPlace, title: string) => `${placeKeyOf(place)}\0${title.normalize('NFC')}`;
   const files = new Map<string, string>();
-  const legacyFiles = new Map<string, string>();
   /** Folders without a text, by their own place, parent folder and title. */
   const folderSlots = new Map<string, string>();
   /** Folders whose page is a text file's document, by that file. */
@@ -81,7 +77,6 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     if (files.has(keyOf(place, nesting.parent, nesting.title))) return;
     places.set(placeKeyOf(place), place);
     files.set(keyOf(place, nesting.parent, nesting.title), path);
-    if (!legacyFiles.has(legacyKeyOf(place, title))) legacyFiles.set(legacyKeyOf(place, title), path);
     const zone = path.slice(0, -(title.length + '.md'.length)).replace(/\/$/, '');
     const inPlace = byPlace.get(placeKeyOf(place));
     if (inPlace === undefined) byPlace.set(placeKeyOf(place), [{ zone, parent: nesting.parent, path }]);
@@ -94,7 +89,7 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
   const sides = new Map<Oid, Promise<Side>>();
   const leftOut: string[] = [...unmapped];
   for (const document of documents) {
-    if (lintRecorded(document.path, document.text, treeFiles).length > 0 || lengthRefusal({ title: document.title }, facts) !== undefined) {
+    if (lintRecorded(document.path, document.text, treeFiles).length > 0 || lengthRefusal({ title: document.nesting.title }, facts) !== undefined) {
       leftOut.push(document.path);
       continue;
     }
@@ -167,7 +162,7 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     const key = keyOf(place, parent, fileTitle(document.title));
     const suffixed = suffixedSlots.get(keyOf(place, parent, suffixedFolder(childFolder(null, document.title), document.id)));
     // The folder suffixed with this page's own id is its, before a plain one another page of its title may hold.
-    const path = suffixed !== undefined ? suffixed.text : files.get(key) ?? (parent === null ? legacyFiles.get(legacyKeyOf(place, fileTitle(document.title))) : undefined);
+    const path = suffixed !== undefined ? suffixed.text : files.get(key);
     const folder = suffixed !== undefined ? suffixed.folder : folderSlots.get(key);
     if (path !== undefined && !ids.has(path)) mapFile(path, document.id);
     else if (folder !== undefined && !folders.has(folder)) {
@@ -184,9 +179,10 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     const candidates = leftFiles.get(placeKeyOf(place)) ?? [];
     if (taken.has(document.id) || candidates.length === 0) continue;
     const occupied = (path: string) => new Set([...allPaths].filter((other) => other !== path));
+    // At the fifth level the title is a tail of names (see `documentPath`).
+    const atTail = (zone: string, own: string | null) => levelUnder(own === null ? null : own.slice(zone === '' ? 0 : zone.length + 1)) === MAX_LEVELS;
     const names = ({ zone, parent: own, path }: { zone: string; parent: string | null; path: string }) =>
-      (own === parent && documentPath(own ?? zone, document.title, document.id, occupied(path), path) === path)
-      || (parent === null && documentPath(zone, document.title, document.id, occupied(path), path) === path);
+      own === parent && documentPath(own ?? zone, document.title, document.id, occupied(path), path, undefined, atTail(zone, own)) === path;
     const index = candidates.findIndex(names);
     if (index < 0) continue;
     mapFile((candidates[index] as { path: string }).path, document.id);

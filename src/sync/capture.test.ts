@@ -30,7 +30,7 @@ import { captureCursorTrailer, readCaptureCheckpoints, withRecorded } from './re
 
 const markOf = (doc: {icon?: string | null, color?: string | null} | undefined) => ({icon: doc?.icon ?? null, color: doc?.color ?? null});
 import { RECORD_MESSAGE } from '../initial-sync/confirm.ts';
-import { documentPath, keptPath, titlePath } from './paths.ts';
+import { documentPath, keptPath, titleFile, titlePath } from './paths.ts';
 import { buildTree, checkRepoPath, isGitDirectoryName } from '../state/objects.ts';
 
 const png = await readFile(new URL('../../test/fixtures/assets/pixel.png', import.meta.url));
@@ -458,7 +458,9 @@ describe('capture from Linear', () => {
     const blockFirst = '---\nlinear-team: Docs\nlinear-project: Handbook\n---\n\nText.\n';
     world.linear.documents.push(
       {id:'notes', title:'notes', projectId:'project-api', content:blockFirst, createdAt:'2026-01-02T00:00:00Z'},
-      {id:'sub-readme', title:'sub/README', projectId:'project-api', content:blockFirst, createdAt:'2026-01-03T00:00:00Z'},
+      // The page `sub` has a page under it: its text is the folder's README.
+      {id:'sub-readme', title:'sub', projectId:'project-api', content:blockFirst, createdAt:'2026-01-03T00:00:00Z'},
+      {id:'sub-page', title:'page', projectId:'project-api', parentDocumentId:'sub-readme', content:'Page.\n', createdAt:'2026-01-04T00:00:00Z'},
     );
     const result = await run();
     assert.equal(result.ok, true);
@@ -809,7 +811,11 @@ describe('capture from Linear', () => {
   });
 
   it('captures a title that names the Git directory by its NTFS short name under an escaped path', async () => {
-    world.linear.documents.push({ id: 'hook', title: 'GIT~1/hooks/post-checkout', content: 'Hook.\n', projectId: 'project-api', createdAt: '2026-01-02T00:00:00Z' });
+    world.linear.documents.push(
+      { id: 'short', title: 'GIT~1', content: '# GIT~1\n', projectId: 'project-api', createdAt: '2026-01-02T00:00:00Z' },
+      { id: 'hooks', title: 'hooks', content: '# hooks\n', projectId: 'project-api', parentDocumentId: 'short', createdAt: '2026-01-03T00:00:00Z' },
+      { id: 'hook', title: 'post-checkout', content: 'Hook.\n', projectId: 'project-api', parentDocumentId: 'hooks', createdAt: '2026-01-04T00:00:00Z' },
+    );
     const result = await run();
     assert.equal(await text('docs/%47IT~1/hooks/post-checkout.md'), 'Hook.');
     const ids = await readIds(context.git, result.state.ids);
@@ -820,7 +826,9 @@ describe('capture from Linear', () => {
 
   for (const staged of [false, true]) it(`captures a title whose shortened segment would name the Git directory${staged ? ' in the stage step' : ''}, beside an ordinary document`, async () => {
     world.linear.documents.push(
-      { id: 'shortened', title: SHORTENED_GIT_TITLE, content: 'Shortened.\n', projectId: 'project-api', createdAt: '2026-01-02T00:00:00Z' },
+      // The page whose long title is shortened to a folder name, and the document under it.
+      { id: 'long', title: SHORTENED_GIT_TITLE.slice(0, -'/note'.length), content: '# Long\n', projectId: 'project-api', createdAt: '2026-01-02T00:00:00Z' },
+      { id: 'shortened', title: 'note', content: 'Shortened.\n', projectId: 'project-api', parentDocumentId: 'long', createdAt: '2026-01-02T00:00:01Z' },
       { id: 'ordinary', title: 'ordinary', content: 'Ordinary.\n', projectId: 'project-api', createdAt: '2026-01-03T00:00:00Z' },
     );
     const path = `docs/%67it${'\u200c'.repeat(37)}~9361948027816177/note.md`;
@@ -829,7 +837,8 @@ describe('capture from Linear', () => {
       const paths = new Set<string>();
       const result = await capture(context, { config, state: context.fetched.state, identity: IDENTITY, stageOnly: true, security: { configured: true, check: async (files) => { for (const name of files.keys()) { checkRepoPath(name); paths.add(name); } return []; } } });
       assert.ok(result.ok);
-      assert.deepEqual([...paths].sort(), [path, 'docs/ordinary.md']);
+      assert.deepEqual([...paths].filter((name) => name.endsWith('/note.md') || name === 'docs/ordinary.md').sort(), [path, 'docs/ordinary.md']);
+      assert.ok(![...paths].some((name) => name.split('/').some(isGitDirectoryName)), [...paths].join(', '));
       return;
     }
     const result = await run();
@@ -843,7 +852,7 @@ describe('capture from Linear', () => {
   });
 
   it('moves a document away from an earlier path that names the Git directory', async () => {
-    // An earlier version kept the title `git~2/notes` (which Git accepts) as it was.
+    // An earlier version kept the folder name `git~2` (which Git accepts) as it was.
     const { git } = context;
     const state = context.fetched.state;
     const legacy = 'docs/git~2/notes.md';
@@ -857,7 +866,9 @@ describe('capture from Linear', () => {
     ]);
     assert.equal(pushed.ok, true);
     await refresh();
-    Object.assign(world.linear.documents[0]!, { title: 'git~2/notes', updatedAt: '2026-01-03T00:00:00Z' });
+    // The folder is the page `git~2`, the document under it.
+    world.linear.documents.push({ id: 'folder', title: 'git~2', content: '# git~2\n', projectId: 'project-api', createdAt: '2026-01-02T00:00:00Z' });
+    Object.assign(world.linear.documents[0]!, { title: 'notes', parentDocumentId: 'folder', updatedAt: '2026-01-03T00:00:00Z' });
     const result = await run();
     assert.equal(await text('docs/%67it~2/notes.md'), '---\ncategory: work\n---\n\nOriginal.\n');
     const paths = (await listTree(git, result.state.linear!)).map((entry) => entry.path);
@@ -866,7 +877,7 @@ describe('capture from Linear', () => {
   });
 
   it('moves a document away from an earlier path that names a reserved GitHub folder', async () => {
-    // An earlier version kept the title `.GitHub/notes` as it was.
+    // An earlier version kept the folder name `.GitHub` as it was.
     const { git } = context;
     const state = context.fetched.state;
     const legacy = 'docs/.GitHub/notes.md';
@@ -880,7 +891,9 @@ describe('capture from Linear', () => {
     ]);
     assert.equal(pushed.ok, true);
     await refresh();
-    Object.assign(world.linear.documents[0]!, { title: '.GitHub/notes', updatedAt: '2026-01-03T00:00:00Z' });
+    // The folder is the page `.GitHub`, the document under it.
+    world.linear.documents.push({ id: 'folder', title: '.GitHub', content: '# .GitHub\n', projectId: 'project-api', createdAt: '2026-01-02T00:00:00Z' });
+    Object.assign(world.linear.documents[0]!, { title: 'notes', parentDocumentId: 'folder', updatedAt: '2026-01-03T00:00:00Z' });
     const result = await run();
     assert.equal(await text('docs/%2EGitHub/notes.md'), '---\ncategory: work\n---\n\nOriginal.\n');
     const paths = (await listTree(git, result.state.linear!)).map((entry) => entry.path);
@@ -891,13 +904,14 @@ describe('capture from Linear', () => {
   it('captures a new path, renames by id and moves across projects', async () => {
     world.linear.documents.push({ id: 'new', title: 'guides/new-page', content: 'New.\n', projectId: 'project-api', createdAt: '2026-01-02T00:00:00Z' });
     await run();
-    assert.equal(await text('docs/guides/new-page.md'), 'New.');
+    // A `/` is a character of the title: the file is one name in the project's folder.
+    assert.equal(await text('docs/guides%2Fnew-page.md'), 'New.');
     await refresh();
     Object.assign(world.linear.documents[0]!, { title: 'guides/renamed', projectId: 'project-handbook', updatedAt: '2026-01-03T00:00:00Z' });
     const result = await run();
-    assert.equal(await text('other/guides/renamed.md'), '---\ncategory: work\n---\n\nOriginal.\n');
+    assert.equal(await text('other/guides%2Frenamed.md'), '---\ncategory: work\n---\n\nOriginal.\n');
     const ids = await readIds(context.git, result.state.ids);
-    assert.equal(ids.get('other/guides/renamed.md')?.id, 'plan');
+    assert.equal(ids.get('other/guides%2Frenamed.md')?.id, 'plan');
     assert.equal(ids.has('docs/plan.md'), false);
   });
 
@@ -1388,7 +1402,8 @@ repos:
     world.linear.documents[0]!.content = '[Target](https://linear.app/example-team/document/target#intro)\n';
     const result = await run();
     assert.equal(result.ok, true);
-    assert.equal(await text('docs/plan.md'), '---\ncategory: work\n---\n\n[Target](<guides/target.md#intro>)');
+    // The `%` of the target's file name is written `%25` in the link, so the link names that file.
+    assert.equal(await text('docs/plan.md'), '---\ncategory: work\n---\n\n[Target](<guides%252Ftarget.md#intro>)');
   });
 
   for (const status of [301, 302, 307, 308, 400, 422]) {
@@ -2279,64 +2294,75 @@ repos:
 });
 
 it('makes safe title paths and deterministic collision names', () => {
-  assert.equal(documentPath('docs', 'guides/new-page', 'one', new Set()), 'docs/guides/new-page.md');
+  // A fifth-level title splits at ` › ` into folders: the checks of each name below run on such titles too.
+  const deep = (title: string) => title.replaceAll('/', ' \u203a ');
+  const tailPath = (title: string) => titleFile('', deep(title), true).slice(0, -'.md'.length);
+  const deepPath = (folder: string, title: string, occupied: ReadonlySet<string>, previous?: string) => documentPath(folder, deep(title), 'one', occupied, previous, undefined, true);
+  // Elsewhere a `/` is a character of the one name.
+  assert.equal(documentPath('docs', 'guides/new-page', 'one', new Set()), 'docs/guides%2Fnew-page.md');
+  assert.equal(deepPath('docs', 'guides/new-page', new Set()), 'docs/guides/new-page.md');
+  for (const title of ['/rooted', 'a//b', 'a/']) assert.equal(documentPath('docs', title, 'one', new Set()), `docs/${title.replaceAll('/', '%2F')}.md`);
   for (const title of ['../escape', '/absolute', '.git/config', 'a\\b', 'NUL', 'a: b?', 'a*b', 'a//b']) {
-    const path = documentPath('docs', title, 'one', new Set());
-    assert.ok(path.startsWith('docs/'));
-    assert.ok(!path.split('/').some((segment) => segment === '..' || segment.toLowerCase() === '.git'));
-    assert.ok(!/[\\:*?"<>|]/.test(path));
+    for (const path of [documentPath('docs', title, 'one', new Set()), deepPath('docs', title, new Set())]) {
+      assert.ok(path.startsWith('docs/'));
+      assert.ok(!path.split('/').some((segment) => segment === '..' || segment.toLowerCase() === '.git'), path);
+      assert.ok(!/[\\:*?"<>|]/.test(path));
+    }
   }
   // The NTFS short names of `.git` are escaped like `.git` itself.
   for (const title of ['GIT~1/hooks/post-checkout', 'git~1/config', 'Git~2/hooks/x', 'git~1. /x', '.git. /x', 'git~1:x/y']) {
-    const path = documentPath('docs', title, 'one', new Set());
-    assert.ok(!path.split('/').some(isGitDirectoryName), path);
-    checkRepoPath(path);
+    for (const path of [documentPath('docs', title, 'one', new Set()), deepPath('docs', title, new Set())]) {
+      assert.ok(!path.split('/').some(isGitDirectoryName), path);
+      checkRepoPath(path);
+    }
   }
   for (const folder of ['', 'docs', 'docs/nested']) {
     for (const title of ['.github/x', '.GitHub/workflows/notes', 'nested/.GITHUB/page']) {
       const raw = `${folder === '' ? '' : `${folder}/`}${title}.md`;
-      const path = documentPath(folder, title, 'one', new Set());
-      assert.equal(documentPath(folder, title, 'one', new Set(), raw), raw, 'an existing Git-authored path is preserved');
+      const path = deepPath(folder, title, new Set());
+      assert.equal(deepPath(folder, title, new Set(), raw), raw, 'an existing Git-authored path is preserved');
       assert.ok(!path.split('/').some((part) => part.toLowerCase() === '.github'), path);
-      assert.equal(documentPath(folder, title, 'one', new Set(), path), path);
+      assert.equal(deepPath(folder, title, new Set(), path), path);
     }
   }
   // A title never places its document inside an `assets` folder below the annotated folder.
   for (const title of ['assets/notes', 'guides/assets/notes']) {
-    const path = documentPath('docs', title, 'one', new Set());
+    const path = deepPath('docs', title, new Set());
     assert.ok(path.startsWith('docs/') && !path.slice('docs/'.length).split('/').slice(0, -1).includes('assets'), path);
-    assert.equal(documentPath('docs', title, 'one', new Set(), path), path, 'the flattened place is kept');
+    assert.equal(deepPath('docs', title, new Set(), path), path, 'the flattened place is kept');
   }
-  assert.equal(documentPath('docs', 'Assets/notes', 'one', new Set()), 'docs/Assets/notes.md');
+  assert.equal(deepPath('docs', 'Assets/notes', new Set()), 'docs/Assets/notes.md');
   assert.equal(documentPath('team/assets', 'notes', 'one', new Set()), 'team/assets/notes.md', 'an annotated folder is not renamed');
   assert.equal(titlePath('.github'), '%2Egithub');
-  assert.equal(titlePath('.github./x'), '.github%2E/x');
-  assert.equal(titlePath('.github-notes/x'), '.github-notes/x');
-  assert.equal(titlePath('GIT~1/hooks'), '%47IT~1/hooks');
+  assert.equal(titlePath('.github/x'), '.github%2Fx');
+  assert.equal(tailPath('.github./x'), '.github%2E/x');
+  assert.equal(tailPath('.github-notes/x'), '.github-notes/x');
+  assert.equal(tailPath('GIT~1/hooks'), '%47IT~1/hooks');
   // A segment shortened for its length is checked again: the shortened name would name the Git directory.
   assert.ok(isGitDirectoryName(`git${'\u200c'.repeat(37)}~9361948027816177`), 'the test title shortens to a Git directory name');
-  assert.equal(titlePath(SHORTENED_GIT_TITLE), `%67it${'\u200c'.repeat(37)}~9361948027816177/note`);
-  const first = documentPath('docs', SHORTENED_GIT_TITLE, 'one', new Set());
-  const taken = documentPath('docs', SHORTENED_GIT_TITLE, 'one', new Set([first]));
+  assert.equal(tailPath(SHORTENED_GIT_TITLE), `%67it${'\u200c'.repeat(37)}~9361948027816177/note`);
+  const first = deepPath('docs', SHORTENED_GIT_TITLE, new Set());
+  const taken = deepPath('docs', SHORTENED_GIT_TITLE, new Set([first]));
   assert.notEqual(taken, first);
   // A title flattened next to a file is shortened as a whole and checked again too: its hash starts with digits only.
-  const flattened = `git${'\u200c'.repeat(37)}/${'y'.repeat(80)}304`;
-  const beside = documentPath('docs', flattened, 'one', new Set(['docs/git' + '\u200c'.repeat(37)]));
-  assert.equal(beside, `docs/%67it${'\u200c'.repeat(37)}~9789717049867131~${createHash('sha256').update('one').digest('hex').slice(0, 12)}.md`);
+  const flattened = `git${'\u200c'.repeat(37)}/${'y'.repeat(80)}1555`;
+  const beside = deepPath('docs', flattened, new Set(['docs/git' + '\u200c'.repeat(37)]));
+  assert.equal(beside, `docs/%67it${'\u200c'.repeat(37)}~5147441349911419~${createHash('sha256').update('one').digest('hex').slice(0, 12)}.md`);
   for (const path of [first, taken, beside]) {
     assert.ok(!path.split('/').some(isGitDirectoryName), path);
     checkRepoPath(path);
   }
-  assert.equal(titlePath('git~1x/page'), 'git~1x/page');
+  assert.equal(tailPath('git~1x/page'), 'git~1x/page');
   // Names that were already safe keep the file name they had.
-  assert.equal(titlePath('.git./x'), '.git%2E/x');
-  assert.equal(titlePath('git~1 /x'), 'git~1%20/x');
+  assert.equal(tailPath('.git./x'), '.git%2E/x');
+  assert.equal(tailPath('git~1 /x'), 'git~1%20/x');
   // A git-originated file name that names the Git directory is not kept.
-  assert.equal(documentPath('docs', 'git~2/notes', 'one', new Set(), 'docs/git~2/notes.md'), 'docs/%67it~2/notes.md');
+  assert.equal(deepPath('docs', 'git~2/notes', new Set(), 'docs/git~2/notes.md'), 'docs/%67it~2/notes.md');
   assert.equal(documentPath('docs', '100% done', 'one', new Set(), 'docs/100% done.md'), 'docs/100% done.md');
   // A path at the repository root never starts with `-`, which tools read as an option.
   assert.equal(documentPath('', '--config=x', 'one', new Set()), '%2D-config=x.md');
-  assert.equal(documentPath('', '-c/-d', 'one', new Set()), '%2Dc/-d.md');
+  assert.equal(documentPath('', '-c/-d', 'one', new Set()), '%2Dc%2F-d.md');
+  assert.equal(documentPath('', '-c \u203a -d', 'one', new Set(), undefined, undefined, true), '%2Dc/-d.md');
   assert.equal(documentPath('', 'a-b', 'one', new Set()), 'a-b.md');
   // Such a file at the root moves to the encoded name, however it was named before.
   assert.equal(documentPath('', '-x', 'one', new Set(), '-x.md'), '%2Dx.md');

@@ -281,14 +281,14 @@ describe('sync: the Linear request budget (I9)', () => {
     world.linear.documents.push({ id: 'created', title: 'guides/new-page', projectId: 'project-notes', content: 'A new page.\n', createdAt: '2026-01-03T00:00:00Z' });
     touch(byTitle('guides/new-page'));
     const runReports = await syncAndSettle();
-    assert.equal(await tracked('eng/notes/guides/new-page.md'), 'A new page.');
+    assert.equal(await tracked('eng/notes/guides%2Fnew-page.md'), 'A new page.');
     assertBudget(runReports);
   });
 
   for (const [scenario, title, path] of [
     ['L2-22', 'Notes: draft?*', 'eng/notes/Notes%3A draft%3F%2A.md'],
-    ['L2-23', 'guides/renamed', 'eng/notes/guides/renamed.md'],
-    ['L2-24', 'other-folder/notes', 'eng/notes/other-folder/notes.md'],
+    ['L2-23', 'guides/renamed', 'eng/notes/guides%2Frenamed.md'],
+    ['L2-24', 'other-folder/notes', 'eng/notes/other-folder%2Fnotes.md'],
   ] as const) {
     it(`a document renamed in Linear to "${title}" (${scenario})`, async () => {
       const document = byTitle('plan');

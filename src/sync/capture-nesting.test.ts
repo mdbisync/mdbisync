@@ -179,32 +179,44 @@ describe('capture of nested Linear documents', () => {
     assert.ok(result.leftOut.some(({id}) => id === 'h'));
   });
 
-  it('joins the levels past the fifth into the file name, and keeps v1.0.x title paths in their folders', async () => {
+  it('splits a fifth-level title at ` › ` into folders, and keeps a `/` in a title as a character', async () => {
     add({ id: 'l1', title: 'l1', content: '# l1\n' });
     add({ id: 'l2', title: 'l2', content: '# l2\n', parentDocumentId: 'l1' });
     add({ id: 'l3', title: 'l3', content: '# l3\n', parentDocumentId: 'l2' });
     add({ id: 'l4', title: 'l4', content: '# l4\n', parentDocumentId: 'l3' });
-    add({ id: 'l5', title: 'e/f/g', content: 'Deep.\n', parentDocumentId: 'l4' });
-    add({ id: 'old', title: 'notes/2025/review', content: 'Old title path.\n' });
+    add({ id: 'l5', title: 'e \u203a f/x \u203a g', content: 'Deep.\n', parentDocumentId: 'l4' });
+    add({ id: 'l5-own', title: 'a \\\u203a b', content: 'One name.\n', parentDocumentId: 'l4' });
+    add({ id: 'old', title: 'notes/2025/review', content: 'A slash title.\n' });
+    add({ id: 'root', title: '/rooted', content: 'Rooted.\n' });
+    add({ id: 'double', title: 'a//b', content: 'Double.\n' });
+    add({ id: 'end', title: 'a/', content: 'End.\n' });
     await run();
     const ids = await idsOf();
-    assert.equal(ids.get('l5'), 'docs/l1/l2/l3/l4/e/f/g.md');
-    assert.equal(ids.get('old'), 'docs/notes/2025/review.md');
+    assert.equal(ids.get('l5'), 'docs/l1/l2/l3/l4/e/f%2Fx/g.md');
+    // An escaped separator is part of the name.
+    assert.equal(ids.get('l5-own'), 'docs/l1/l2/l3/l4/a \u203a b.md');
+    assert.equal(ids.get('old'), 'docs/notes%2F2025%2Freview.md');
+    assert.equal(ids.get('root'), 'docs/%2Frooted.md');
+    assert.equal(ids.get('double'), 'docs/a%2F%2Fb.md');
+    assert.equal(ids.get('end'), 'docs/a%2F.md');
+    assert.ok(!(await files()).some((path) => path.includes('%00')));
+    // Captured again with nothing changed, every file stays where it is.
+    await run();
+    assert.deepEqual(await idsOf(), ids);
   });
 
-  it('nests a page under a title path of an earlier version in that path\'s folders, after an upgrade', async () => {
+  it('nests a page under a page whose title holds `/` in one folder of that title', async () => {
     add({ id: 'p', title: 'briefs/equipment', content: 'Equipment.\n' });
-    // An earlier version read no parents: the page was captured flat.
     add({ id: 'c', title: 'Checklist', content: 'Check it.\n' });
     await run();
-    assert.equal((await idsOf()).get('p'), 'docs/briefs/equipment.md');
+    assert.equal((await idsOf()).get('p'), 'docs/briefs%2Fequipment.md');
     assert.equal((await idsOf()).get('c'), 'docs/Checklist.md');
     edit('c', { parentDocumentId: 'p' });
     await run();
     const ids = await idsOf();
-    assert.equal(ids.get('p'), 'docs/briefs/equipment/README.md');
-    assert.equal(ids.get('c'), 'docs/briefs/equipment/Checklist.md');
-    assert.ok(!(await files()).some((path) => path.includes('%2F')));
+    assert.equal(ids.get('p'), 'docs/briefs%2Fequipment/README.md');
+    assert.equal(ids.get('c'), 'docs/briefs%2Fequipment/Checklist.md');
+    assert.ok(!(await files()).some((path) => path.startsWith('docs/briefs/')));
   });
 
   it('keeps git\'s text, to the last byte, for a page that only moved under a parent', async () => {

@@ -11,9 +11,9 @@
 
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EngineResult } from './engine.ts';
+import { maskSecrets, type EngineResult } from './engine.ts';
 import type { ProxyRequestRecord } from './fault-proxy.ts';
-import type { EditRecord, RunContext } from './context.ts';
+import { evidenceSecrets, type EditRecord, type RunContext } from './context.ts';
 import type { Manifest, RunTree } from './corpus.ts';
 import type { Project, Team } from './linear-world.ts';
 
@@ -109,12 +109,14 @@ export function heldRunOf(ctx: RunContext, extra: Pick<HeldRun, 'stepIndex' | 'a
     ...(ctx.engine.trigger !== undefined || ctx.engine.pausedAt !== undefined ? ['a run paused at a checkpoint'] : []),
   ];
   if (faults.length > 0) throw new Error(`the run holds state that cannot be saved: ${faults.join(', ')}`);
+  const secrets = evidenceSecrets(ctx);
   return {
     version: 1,
     scenarioId: ctx.scenario.id,
     runId: ctx.names.runId,
     ...extra,
-    engine: { results: ctx.engine.results, setupRuns: ctx.engine.setupRuns },
+    // Masked now: the process that takes the run up holds fresh tokens, not the ones this output may show.
+    engine: { results: ctx.engine.results.map((result) => maskedOutput(result, secrets)), setupRuns: ctx.engine.setupRuns },
     edits: ctx.edits,
     ownCommits: ctx.ownCommits,
     sequence: ctx.sequence,
@@ -134,6 +136,11 @@ export function heldRunOf(ctx: RunContext, extra: Pick<HeldRun, 'stepIndex' | 'a
       documentUrlBase: live.documentUrlBase,
     },
   };
+}
+
+/** An engine result with the run's credentials masked in its output. */
+function maskedOutput(result: EngineResult, secrets: readonly string[]): EngineResult {
+  return { ...result, stdout: maskSecrets(result.stdout, secrets), stderr: maskSecrets(result.stderr, secrets), summary: maskSecrets(result.summary, secrets) };
 }
 
 export function saveHeldRun(runDir: string, held: HeldRun): void {

@@ -88,17 +88,20 @@ describe('annotatedPlaces', () => {
 
 describe('planInitialSync', () => {
   const { mapping, texts } = mapTree(TREE);
-  const backendNotes = doc('backend/notes', { teamId: 'team-eng' });
-  const backendNotesLater = doc('backend/notes', { teamId: 'team-eng' });
-  const onlyInLinear = doc('backend/retired', { teamId: 'team-eng' });
-  const archived = doc('backend/old', { teamId: 'team-eng', archivedAt: '2026-01-02T00:00:00Z' });
-  const caseOnly = doc('Backend/Notes', { teamId: 'team-eng' });
+  // The page of the folder `eng/backend`, and the documents under it.
+  const backend = doc('backend', { teamId: 'team-eng' });
+  const underBackend = { teamId: 'team-eng', parentId: backend.id };
+  const backendNotes = doc('notes', underBackend);
+  const backendNotesLater = doc('notes', underBackend);
+  const onlyInLinear = doc('retired', underBackend);
+  const archived = doc('old', { ...underBackend, archivedAt: '2026-01-02T00:00:00Z' });
+  const caseOnly = doc('Notes', underBackend);
   const sources = doc('sources', { projectId: 'project-notes' });
   const guide = doc('Guide', { projectId: 'project-handbook' });
-  const cafe = doc('backend/caf\u00e9', { teamId: 'team-eng' });
-  const big = doc('backend/big', { teamId: 'team-eng' });
+  const cafe = doc('caf\u00e9', underBackend);
+  const big = doc('big', underBackend);
   const places: PlaceDocuments[] = [
-    { place: ENG, documents: [backendNotesLater, backendNotes, onlyInLinear, archived, caseOnly, cafe, big] },
+    { place: ENG, documents: [backend, backendNotesLater, backendNotes, onlyInLinear, archived, caseOnly, cafe, big] },
     { place: NOTES, documents: [sources] },
     { place: HANDBOOK, documents: [guide] },
   ];
@@ -120,13 +123,15 @@ describe('planInitialSync', () => {
   });
 
   it('names a document without a file by its id, never by a title from Linear alone', () => {
-    const secret = doc(`backend/${TITLE_TOKEN}`, { id: 'linear-only', teamId: 'team-eng' });
-    const moved = doc(`backend/${TITLE_TOKEN}-renamed`, { id: 'renamed-during-run', teamId: 'team-eng' });
-    const notes = doc('backend/notes', { teamId: 'team-eng' });
+    const folder = doc('backend', { teamId: 'team-eng' });
+    const under = { teamId: 'team-eng', parentId: folder.id };
+    const secret = doc(TITLE_TOKEN, { ...under, id: 'linear-only' });
+    const moved = doc(`${TITLE_TOKEN}-renamed`, { ...under, id: 'renamed-during-run' });
+    const notes = doc('notes', under);
     const planned = planInitialSync({
       mapping,
       texts,
-      places: [{ place: ENG, documents: [notes, secret, moved] }],
+      places: [{ place: ENG, documents: [folder, notes, secret, moved] }],
       changed: new Map([[moved.id, { ...moved, title: `${TITLE_TOKEN}-now` }]]),
     });
     assert.deepEqual(planned.trash.map((entry) => entry.path), [`eng/${secret.id}.md`]);
@@ -134,13 +139,14 @@ describe('planInitialSync', () => {
     const report = JSON.stringify(toPlanReport(planned, 'git-to-linear', false));
     for (const text of [renderDryRun(planned), report]) assert.ok(!text.includes(TITLE_TOKEN), 'a Linear title reached the summary or the report');
     // A file's own title keeps its path: the newer duplicate of a file is named after the file.
-    const duplicate = doc('backend/notes', { teamId: 'team-eng' });
-    const withDuplicate = planInitialSync({ mapping, texts, places: [{ place: ENG, documents: [notes, duplicate] }] });
+    const duplicate = doc('notes', under);
+    const withDuplicate = planInitialSync({ mapping, texts, places: [{ place: ENG, documents: [folder, notes, duplicate] }] });
     assert.deepEqual(withDuplicate.trash.map((entry) => entry.path), ['eng/backend/notes.md']);
     // An id that names a file of the tree takes another path, so the reports never mix the document with the file.
     const named = doc('elsewhere', { id: 'backend/old', teamId: 'team-eng' });
     const [entry] = planInitialSync({ mapping, texts, places: [{ place: ENG, documents: [named] }] }).trash;
-    assert.ok(entry !== undefined && entry.path !== 'eng/backend/old.md' && entry.path.startsWith('eng/backend%2Fold~'), entry?.path);
+    // A `/` in it is a character of the one name, so it never reaches the file `eng/backend/old.md`.
+    assert.equal(entry?.path, 'eng/backend%2Fold.md');
   });
 
   it('creates every synchronized file without a document, annotation README bodies included; archived documents are ignored', () => {
@@ -169,7 +175,7 @@ describe('planInitialSync', () => {
     for (const kept of [guide, sources, big]) assert.ok(!touched.includes(kept.id), kept.title);
   });
 
-  it('keeps the page of a folder whose README is left out, by its title path as by its 1.0.x title', () => {
+  it('keeps the page of a folder whose README is left out, and reads a slash in a top-level title as a character', () => {
     const tree = mapTree({
       'eng/README.md': `---\nlinear-team: ENG\n---\n\n# Engineering\n\n${CANARY}\n`,
       'eng/guides/README.md': `# Guides\n\nA claim.[^1]\n\n[^1]: A source. ${CANARY}\n`,
@@ -178,9 +184,20 @@ describe('planInitialSync', () => {
     const flat = doc('guides/README', { teamId: 'team-eng' });
     const kept = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [page, flat] }] });
     assert.deepEqual(kept.leftOut.map((entry) => [entry.path, entry.rules]), [['eng/guides/README.md', ['footnote']]]);
-    // The nested page is the left-out file's document and stays; the newer 1.0.x title is a duplicate of it.
+    // The nested page is the left-out file's document and stays; `guides/README` at the top level names no file.
     assert.ok(!kept.trash.some((entry) => entry.documentId === page.id), JSON.stringify(kept.trash));
+    assert.deepEqual(kept.trash.map((entry) => entry.documentId), [flat.id]);
     assert.deepEqual(kept.overwrite, []);
+  });
+
+  it('measures the title Linear would get: a deep tail title over the limit, though its path is under it', () => {
+    // Ten names of 49 characters below the fourth folder: a 507-character path stem, a 517-character tail title.
+    const deep = `eng/a/b/c/d/${Array.from({ length: 10 }, (_, index) => String(index).repeat(49)).join('/')}.md`;
+    const short = `eng/a/b/c/d/${'s'.repeat(49)}.md`;
+    const tree = mapTree({ 'eng/README.md': `---\nlinear-team: ENG\n---\n\n# Engineering\n\n${CANARY}\n`, [deep]: `# Deep\n\n${CANARY}\n`, [short]: `# Short\n\n${CANARY}\n` });
+    const planned = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [] }] });
+    assert.deepEqual(planned.leftOut.map((entry) => [entry.path, entry.rules]), [[deep, ['title-too-long']]]);
+    assert.ok(planned.create.some((entry) => entry.path === short));
   });
 
   it('reports paths and rules only: no content in the summary or the report', () => {
@@ -315,6 +332,29 @@ describe('planInitialSync: nested title paths', () => {
     const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('old', 'old'), listed('kid', 'kid', { parentId: 'old' })] }] });
     assert.equal(plan.parents, undefined);
     assert.deepEqual(plan.trash.map((entry) => entry.documentId).sort(), ['kid', 'old']);
+  });
+});
+
+describe('planLinearToGit: names an import keeps', () => {
+  const reverse = (files: Record<string, string>, documents: LinearDocument[]) => {
+    const tree = mapTree(files);
+    return planLinearToGit({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents }], treePaths: new Set(Object.keys(files)), read: new Map(documents.map((document) => [document.id, document])) });
+  };
+
+  it('a folder README stays its page\'s file: a child page titled README does not take it', () => {
+    const files = { ...ENG_ZONE, 'eng/guides/README.md': '# Guides\n', 'eng/guides/setup.md': '# Setup\n' };
+    const documents = [listed('guides', 'guides', { content: '# Guides\n' }), listed('setup', 'setup', { parentId: 'guides', content: '# Setup\n' }),
+      listed('child', 'README', { parentId: 'guides', content: '# Child\n' })];
+    const plan = reverse(files, documents);
+    const at = (id: string) => [...plan.overwrite, ...plan.create].filter((entry) => entry.documentId === id).map((entry) => entry.path);
+    assert.deepEqual(at('guides'), ['eng/guides/README.md']);
+    assert.ok(!at('child').includes('eng/guides/README.md'), JSON.stringify(at('child')));
+  });
+
+  it('a suffixed git name outside a page\'s folder is no candidate: a parent that is a regular file in git plans', () => {
+    const files = { ...ENG_ZONE, 'eng/catalog': 'not Markdown', 'eng/old~copy.md': '# Old\n' };
+    const documents = [listed('catalog', 'catalog', { content: '# Catalog\n' }), listed('kid', 'kid', { parentId: 'catalog', content: '# Kid\n' })];
+    assert.doesNotThrow(() => reverse(files, documents));
   });
 });
 

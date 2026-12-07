@@ -6,10 +6,10 @@
 import { type ContainerCapacity } from '../run/capacity.ts';
 import { lintInTree } from '../format/index.ts';
 import { LINEAR_FACTS, type LinearDocument, type LinearFacts, lengthRefusal } from '../linear/index.ts';
-import { type MappedDocument, type Place, type RepositoryMapping, type Zone } from '../mapping/index.ts';
+import { MAX_LEVELS, type MappedDocument, type Place, type RepositoryMapping, type Zone, childFolder, folderTitle, isMarkdownPath, nestingOf } from '../mapping/index.ts';
 import { type ResolvedTargets, projectKey } from '../setup/index.ts';
 import { message } from '../messages.ts';
-import { documentPath } from '../sync/paths.ts';
+import { documentPath, titleFile, titleFolder } from '../sync/paths.ts';
 import { type FileLeftOutRule, type LeftOutAtWriteRule } from '../codes.ts';
 
 /**
@@ -169,7 +169,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   };
   // Every reason a file stays in git only, so that fixing one does not reveal the
   // next. A file over the content limit is not linted further: content-too-long
-  // comes alone.
+  // comes alone. `title` is the one Linear would get: below the fourth folder, the tail title.
   const lint = (path: string, title: string) => {
     const findings = lintInTree(path, textOf(path), mapping.files);
     if (findings.length > 0) leaveOut(path, findings.map((f) => f.rule), findings.map((f) => f.line));
@@ -177,9 +177,9 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   };
 
   // A document is matched by its title path: the titles of its parents and its own, as a list (`SEGMENT` joins
-  // them in a key, so a page titled `a/b` is not the page `b` under `a`; reports join them by `/`). A file
-  // nested under its folders' pages has the title path of its 1.0.x title, which a document at the top level still
-  // has; a folder's text has its folder's title path, and so has the page of a folder without a text.
+  // them in a key, so a page titled `a/b` is not the page `b` under `a`; reports join them by `/`). A file has the
+  // titles of its folders' pages and its own; a folder's text has its folder's title path, and so has the page of a
+  // folder without a text.
   const titlePaths = new Map<string, string>();
   const pageSlots = new Map<string, string>();
   /** Every parent folder, with its place and its text file if it has one, in repository paths. */
@@ -209,31 +209,38 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       if (!titlePaths.has(inZone(relative))) titlePaths.set(inZone(relative), own.parent === null ? own.title : `${folderPath(own.parent)}${SEGMENT}${own.title}`);
     }
   }
+  const zoneFolders = new Map(annotatedPlaces(mapping.zones).map(({ place, folder }) => [placeKey(place), folder]));
+  /** A file's title path, also for a file the zone's nesting leaves out: its folders' titles and its own. */
+  const nestedTitle = (place: Place, path: string): string | undefined => {
+    const known = titlePaths.get(path);
+    if (known !== undefined) return known;
+    const zone = zoneFolders.get(placeKey(place));
+    if (zone === undefined || (zone !== '' && !path.startsWith(`${zone}/`)) || !isMarkdownPath(path)) return undefined;
+    return pathTitleChain(zone, path).join(SEGMENT);
+  };
   const changed = input.changed ?? new Map<string, LinearDocument | null>();
   const touched = touchedTitles(input);
-  // Titles of left-out files, by place: their documents stay untouched. A file's nested title path and its 1.0.x
-  // title both name it, as both match a file that is synchronized.
+  // Titles of left-out files, by place: their documents stay untouched.
   const leftOutTitles = new Map<string, string>();
-  const holdTitles = (place: Place, title: string, path: string) => {
-    const nested = titlePaths.get(path);
+  const holdTitles = (place: Place, path: string) => {
+    const nested = nestedTitle(place, path);
     if (nested !== undefined && !leftOutTitles.has(titleIn(place, nested))) leftOutTitles.set(titleIn(place, nested), path);
-    leftOutTitles.set(titleIn(place, title), path);
   };
-  /** Whether a file's document changed during the run, by either title that names it. */
-  const touchedFile = (place: Place, title: string, path: string) => {
-    const nested = titlePaths.get(path);
-    return touched(place, title) || (nested !== undefined && touched(place, nested));
+  /** Whether a file's document changed during the run, by the title path that names it. */
+  const touchedFile = (place: Place, path: string) => {
+    const nested = nestedTitle(place, path);
+    return nested !== undefined && touched(place, nested);
   };
   for (const file of mapping.leftOut) {
     leaveOut(file.path, [file.rule], [], file.collidesWith, file.collidesWithMore);
-    lint(file.path, file.title);
-    holdTitles(file.place, file.title, file.path);
+    lint(file.path, pathTitleChain(zoneFolders.get(placeKey(file.place)) ?? '', file.path).at(-1) as string);
+    holdTitles(file.place, file.path);
   }
   // A Markdown file under an annotation that git does not store as text (in LFS, binary, a link).
   for (const file of mapping.unsynced) {
     if (file.place === undefined || file.title === undefined) continue;
     leaveOut(file.path, [file.reason]);
-    holdTitles(file.place, file.title, file.path);
+    holdTitles(file.place, file.path);
   }
   const live = (document: LinearDocument) => !document.trashed && document.archivedAt === null;
   const synced: MappedDocument[] = [];
@@ -244,14 +251,14 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     return id !== undefined && changed.has(id) ? id : undefined;
   };
   for (const document of mapping.documents) {
-    lint(document.path, document.title);
-    if (touchedFile(document.place, document.title, document.path)) leaveOut(document.path, ['changed-during-run']);
+    lint(document.path, document.nesting.title);
+    if (touchedFile(document.place, document.path)) leaveOut(document.path, ['changed-during-run']);
     const record = changedRecord(document.path);
     if (record !== undefined) {
       leaveOut(document.path, ['changed-during-run']);
       (leftOut.get(document.path) as LeftOutEntry).documentId ??= record;
     }
-    if (leftOut.has(document.path)) holdTitles(document.place, document.title, document.path);
+    if (leftOut.has(document.path)) holdTitles(document.place, document.path);
     else synced.push(document);
   }
 
@@ -263,8 +270,6 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     const nested = titlePaths.get(document.path);
     if (nested !== undefined) filesByTitle.set(titleIn(document.place, nested), document);
   }
-  // A document still at the top level with its 1.0.x title matches too, unless its title is another file's.
-  for (const document of synced) if (!filesByTitle.has(titleIn(document.place, document.title))) filesByTitle.set(titleIn(document.place, document.title), document);
   const matched = new Set<string>();
   const matchedPages = new Set<string>();
   // The documents an unfinished run recorded for files that still have the titles this run gives those files, but
@@ -282,8 +287,7 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
     for (const document of documents) {
       const file = recordedFiles.get(document.id);
       if (file === undefined || !live(document) || changed.has(document.id) || placeKey(file.place) !== placeKey(place)) continue;
-      const title = document.title.normalize('NFC');
-      if (title !== file.nesting.title.normalize('NFC') && title !== file.title.normalize('NFC')) continue;
+      if (document.title.normalize('NFC') !== file.nesting.title.normalize('NFC')) continue;
       if (filesByTitle.get(titleIn(place, titlePath(document)))?.path === file.path) continue;
       held.add(document.id);
       heldFiles.add(file.path);
@@ -446,6 +450,12 @@ export function leaveOutAtWrite(plan: InitialSyncPlan, entries: ReadonlyArray<{ 
  * document of the place ends the path there, as at the top level.
  */
 export function listedTitlePaths(documents: readonly LinearDocument[], separator = '/'): (document: LinearDocument) => string {
+  const chain = listedTitleChains(documents);
+  return (document) => chain(document).join(separator);
+}
+
+/** A listed document's titles, its parents' first and its own last, as `listedTitlePaths` finds them. */
+export function listedTitleChains(documents: readonly LinearDocument[]): (document: LinearDocument) => string[] {
   const byId = new Map(documents.filter((document) => !document.trashed && document.archivedAt === null).map((document) => [document.id, document]));
   return (document) => {
     const titles = [document.title];
@@ -454,13 +464,33 @@ export function listedTitlePaths(documents: readonly LinearDocument[], separator
       seen.add(parent.id);
       titles.unshift(parent.title);
     }
-    return titles.join(separator);
+    return titles;
   };
 }
 
 /**
+ * The plain file a chain of titles names below its zone folder: a folder per parent title, named as a parent's folder
+ * is, and the file its own title names, split at the tail separator at the fifth level. No collision suffix.
+ */
+export function titleChainPath(zone: string, titles: readonly string[]): string {
+  return titleFile(titleChainFolder(zone, titles.slice(0, -1)), titles.at(-1) as string, titles.length === MAX_LEVELS);
+}
+
+/** The folder a chain of parent titles names below its zone folder. */
+export function titleChainFolder(zone: string, parents: readonly string[]): string {
+  const folders = parents.map((title, index) => index === 0 ? childFolder(null, title) : titleFolder(title));
+  return [zone, ...folders].filter((part) => part !== '').join('/');
+}
+
+/** The titles a file's path below its zone folder gives: its folders' page titles and its own title. */
+export function pathTitleChain(zone: string, path: string): string[] {
+  const own = nestingOf(zone === '' ? path : path.slice(zone.length + 1));
+  return [...(own.parent === null ? [] : own.parent.split('/').map(folderTitle)), own.title];
+}
+
+/**
  * Joins the titles of a title path in a matching key: a character no title holds, so a page titled `a/b` and the
- * page `b` under `a` stay apart. A top-level document's own title, as version 1.0 wrote it, keeps its `/`.
+ * page `b` under `a` stay apart.
  */
 export const SEGMENT = '\u0001';
 

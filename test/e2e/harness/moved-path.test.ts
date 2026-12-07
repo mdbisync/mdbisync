@@ -40,6 +40,8 @@ for (const id of ['L2-23', 'L2-24']) {
   const rename = scenario.steps.find((step) => step.kind === 'linear' && step.action === 'rename')!;
   const assertion = scenario.checks.assertions.find((item) => item.subject === 'tracked.movedPath')!;
   const title = String(rename.args.title);
+  // A `/` in the title is a character of its one file name.
+  const file = title.replaceAll('/', '%2F');
 
   /** Whether the moved-path assertion holds for a document that started at `origin` and ended at `landed`. */
   const holds = (ctx: RunContext, origin: string, landed: string): boolean => {
@@ -54,7 +56,7 @@ for (const id of ['L2-23', 'L2-24']) {
       assert.equal(projectFolderOf(ctx, first), undefined);
       assert.match(first, /^eng\/abc123\//);
       // The engine's correct rename of it keeps it at team level.
-      assert.equal(holds(ctx, first, `eng/abc123/${title}.md`), false);
+      assert.equal(holds(ctx, first, `eng/abc123/${file}.md`), false);
     });
 
     for (const teams of [undefined, ['ENG'], ['DOCS']]) {
@@ -70,15 +72,15 @@ for (const id of ['L2-23', 'L2-24']) {
         const ctx = miniRun(teams);
         const origin = targetPath(ctx, rename.args.target);
         const own = projectFolderOf(ctx, origin)!;
-        assert.equal(holds(ctx, origin, `${own}/${title}.md`), true);
+        assert.equal(holds(ctx, origin, `${own}/${file}.md`), true);
         // The old path, or the right folder under another name, fails.
         assert.equal(holds(ctx, origin, origin), false);
-        assert.equal(holds(ctx, origin, `${own}/${title}-2.md`), false);
+        assert.equal(holds(ctx, origin, `${own}/${file}-2.md`), false);
         // The same title at team level fails.
-        assert.equal(holds(ctx, origin, `${own.split('/')[0]}/abc123/${title}.md`), false);
+        assert.equal(holds(ctx, origin, `${own.split('/')[0]}/abc123/${file}.md`), false);
         // The same title in any other project fails, also when the slice has several.
         for (const other of projectFolders(ctx).filter((folder) => folder.folder !== own)) {
-          assert.equal(holds(ctx, origin, `${other.folder}/${title}.md`), false, other.folder);
+          assert.equal(holds(ctx, origin, `${other.folder}/${file}.md`), false, other.folder);
         }
       });
     }

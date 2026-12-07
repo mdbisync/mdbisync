@@ -165,6 +165,7 @@ writes nothing and ends with exit code 4:
 | `initial-sync-required` | `refs/mdbisync/linear does not exist: run initial sync first. The sync wrote nothing.` | No initial sync has run, or its state is lost. Run an initial sync (see [Recovery with initial sync](#recovery-with-initial-sync)). |
 | `initial-sync-required` | `refs/mdbisync/linear is at a commit the sync did not sign: someone else pushed it, or the sync wrote it before it signed its records or under another linear-client-secret. Its files could reach the sync pull request unchecked. Run initial sync again to record the state anew. The sync wrote nothing.` | The sync signs each commit it records in `refs/mdbisync/linear` with a key derived from `linear-client-secret`. It builds only on a commit it signed, or on one whose files are exactly those of a commit on the tracked branch's own history (not a commit merged in from another branch). After an upgrade from a release that did not sign, or after a new `linear-client-secret`, a state that still holds Linear changes the tracked branch has no commit for is refused too. If nobody pushed to the ref, recover with an initial sync (see [Recovery with initial sync](#recovery-with-initial-sync)); otherwise find out who did first. |
 | `initial-sync-required` | `An initial sync stopped before it finished: run it again with the same inputs first. The sync wrote nothing.` | Run the initial sync again with the same direction and `confirm: true`. |
+| `state-from-1-0` | `refs/mdbisync/ids was written by mdbisync 1.0, which kept every document at the top level of its team or project with its folders in its title. This version keeps folders as pages and a / in a title as a character, and does not convert what 1.0 wrote. Start over: run the last sync on 1.0.4, empty the synchronized Linear teams and projects, then run an initial sync from git to Linear with this version. The sync wrote nothing.` | Start over from git: 1. with the workflows still pinned to 1.0.4, run the sync once more and merge its pull request, so git holds every change made in Linear; 2. disable the sync workflow; 3. in Linear, move every document of the synchronized teams and projects to the trash, or to a team or project no folder maps to; 4. pin the workflows to this version and run the [initial sync from git to Linear](initial-sync-git-to-linear.md) (dry run, then confirmed); 5. enable the sync workflow. The documents are new: comments and history stay with the old ones. |
 | `initial-pull-request-pending` | `The pull request of the initial sync from Linear is not merged into <tracked branch> yet: a person reviews and merges it with a merge commit (it can remove files), then the sync runs. Closing the pull request or deleting its branch does not cancel this unmerged snapshot. To start over instead, close that pull request, delete the branch <sync branch> and run initial sync again to replace the snapshot. The sync wrote nothing.` | Review and merge that pull request with a merge commit. Closing it or deleting its branch alone leaves the snapshot pending. To start over, close it, delete the sync branch and run the initial sync again to replace the snapshot. |
 
 ## Partial sync runs
@@ -331,6 +332,15 @@ whose page was renamed, put under another page, or moved to another project
 or team since the run read it. The run does not move, rename or trash that
 page, and the folder's files wait until the next capture takes the change in.
 
+When a file renamed to a folder's `README.md` brings its own document, that
+document becomes the folder's page and the folder's files go under it. The
+page the folder had until then goes to the trash, unless someone changed it
+in Linear: then it stays and is reported as `<folder>/`, `edited-in-linear`
+for a rename or text typed into it, and `pages-remain` while pages are still
+under it. The next capture takes typed text into git as the `README.md` of a
+folder of its own (`<folder>~<hash>/`). Rename or remove that page in Linear
+if you do not need it.
+
 None needs action unless the same document stays skipped.
 
 A document that exceeds a Markdown merge limit is also reported as `conflict`.
@@ -368,9 +378,12 @@ A folder's `README.md` that is left out does not keep the sync from
 completing: the folder's page keeps its generated heading. Text written on
 that page in Linear meanwhile never replaces the README: the sync pull
 request brings it in as a [conflict](conflicts.md) on `README.md`, with
-both texts. Once the README can be written, the page takes git's text again.
+both texts. While git's README holds the conflict markers, the page shows
+the [conflict mark](conflicts.md#in-linear) though its own text has none,
+and its comment says to resolve the conflict in git's `README.md`. The mark
+clears once git's README has no markers or is removed. Once the README can
+be written, the page takes git's text again.
 
-| Rule | Meaning | What to do |
 | Rule | Meaning | What to do |
 | --- | --- | --- |
 | `duplicate-title` | Two or more files map to one document title (their names differ only in letter case or Unicode normalization). | Rename all but one of them. |

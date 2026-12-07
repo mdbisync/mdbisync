@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
+import { posix } from 'node:path';
 import { createFixture } from '../../../src/state/test-helpers.ts';
 import type { RunContext, LiveWorld } from './context.ts';
 import { runNames } from './isolation.ts';
@@ -44,7 +45,7 @@ for (const lfs of [false, true]) for (const reuse of [false, true]) {
         tip = await fixture.remote.text(['rev-parse', 'main']);
         ctx.observations.set(BEFORE_VIEW, { tip, hashes: new Map([[expectedPath, asset.sha256]]) });
       }
-      const document = `![diagram](${reuse ? '../reuse.png' : `${asset.sha256}.png`})\n`;
+      const document = `![diagram](${reuse ? posix.relative(posix.dirname(asset.documentPath), expectedPath) : `${asset.sha256}.png`})\n`;
       const seed = (files: Record<string, string | Buffer>) => fixture.seed(files, { branch: names.syncBranch });
       const value = async (subject: string) => (await resolveSubject(ctx, subject)).value;
       await seed({ [asset.documentPath]: document, [expectedPath]: uploaded });

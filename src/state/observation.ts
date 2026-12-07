@@ -14,9 +14,22 @@ const SIGNATURE = 'Sync-signature';
 const SIGNED = new RegExp(`^([\\s\\S]*)\\n\\n${SIGNATURE}: ([0-9a-f]{64})\\n$`);
 const CAPTURE_OBSERVATION = /\n\nCapture-observation: ([0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** Signs a `linear` commit: pass as `sign` to `commitTree`. */
+/**
+ * The trailer every `linear` commit carries since 1.1.0, beside the `ids` ref's format file: with the `ids` ref lost,
+ * it tells a record this version wrote from one version 1.0.x wrote.
+ */
+export const FORMAT_TRAILER = 'Sync-format: 2';
+const FORMAT_LINE = new RegExp(`^${FORMAT_TRAILER}$`, 'm');
+
+/** Signs a `linear` commit, with the format trailer: pass as `sign` to `commitTree`. */
 export function signObservation(key: PushedKey): (tree: Oid, parents: readonly Oid[], message: string) => string {
-  return signMessage(key.observationMac.bind(key));
+  const sign = signMessage(key.observationMac.bind(key));
+  return (tree, parents, message) => sign(tree, parents, `${withoutFinalNewlines(message)}\n\n${FORMAT_TRAILER}`);
+}
+
+/** Whether a `linear` commit's message carries the format trailer. */
+export async function hasFormatTrailer(git: Git, commit: Oid): Promise<boolean> {
+  return FORMAT_LINE.test(await showCommit(git, '%B', commit));
 }
 
 /** Signs the checkpoints and the `linear` observation they describe. */

@@ -700,28 +700,33 @@ export function shortSegment(segment: string, source: string): string {
 const hex = (char: string) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
 
 /**
- * The expected file path of a title, written from the documented path rule and
- * kept independent of the engine's own implementation. Per slash-separated
- * segment, after Unicode NFC: percent-encode `%`, `\`, control characters and
- * `:*?"<>|`; encode the leading character of `.`, `..`, `.git`, `.github` (any case) and
- * Windows device names; write an empty segment as `%00`; encode trailing
- * periods and spaces. Leading spaces stay as they are. A segment whose
- * encoded form is longer than 180 bytes is cut to its first 40 characters,
- * `~` and the first 16 hex digits of SHA-256 of the segment as titled.
+ * The expected file name of a title, written from the documented path rule and
+ * kept independent of the engine's own implementation. A title is one name, a
+ * `/` in it included. After Unicode NFC: percent-encode `%`, `/`, `\`, control
+ * characters and `:*?"<>|`; encode the leading character of `.`, `..`, `.git`,
+ * `.github` (any case) and Windows device names; encode trailing periods and
+ * spaces. Leading spaces stay as they are. A name whose encoded form is longer
+ * than 180 bytes is cut to its first 40 characters, `~` and the first 16 hex
+ * digits of SHA-256 of the name as titled. An empty title is `Untitled`.
  * Collision names are `pathFitsTitle`'s, in `checks.ts`.
  */
 export function encodeTitlePath(title: string): string {
-  return title
-    .normalize('NFC')
-    .split('/')
-    .map((segment) => {
-      if (segment === '') return '%00';
-      let encoded = segment.replace(/[%\\\u0000-\u001f\u007f:*?"<>|]/g, hex);
-      if (/^(\.|\.\.|\.git|\.github)$/i.test(encoded) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(encoded)) encoded = `${hex(encoded)}${encoded.slice(1)}`;
-      encoded = encoded.replace(/[. ]+$/, (tail) => [...tail].map(hex).join(''));
-      return shortSegment(encoded, segment);
-    })
-    .join('/');
+  const name = title.normalize('NFC');
+  if (name.trim() === '') return 'Untitled';
+  let encoded = name.replace(/[%\\/\u0000-\u001f\u007f:*?"<>|]/g, hex);
+  if (/^(\.|\.\.|\.git|\.github)$/i.test(encoded) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(encoded)) encoded = `${hex(encoded)}${encoded.slice(1)}`;
+  encoded = encoded.replace(/[. ]+$/, (tail) => [...tail].map(hex).join(''));
+  return shortSegment(encoded, name);
+}
+
+/**
+ * A fifth-level page's names below the fourth folder: its title split at ` › `, a `\›` between spaces read back
+ * as `›`. A title the split would give an empty name is one name. The journeys' titles hold no other escape.
+ */
+function tailNamesOf(title: string): string[] {
+  const names = title.split(' \u203a ');
+  if (names.some((name) => name === '')) return [title];
+  return names.map((name) => name.replace(/ \\\u203a(?= )/g, ' \u203a'));
 }
 
 function proxyRecordsSinceStart(ctx: RunContext) {
@@ -823,18 +828,29 @@ async function syncPullRequestHead(ctx: RunContext): Promise<{ git: Git; commit:
   return commit === null ? null : { git, commit };
 }
 
-/** Linear's documents as files: the path each document maps to → its content. */
+/**
+ * Linear's documents as files: the path each document maps to → its content. A page's ancestors are its folders; a
+ * page with pages under it is a folder too, whose text is its `README.md` unless it holds only its generated heading.
+ */
 function linearTree(ctx: RunContext, view: View): Map<string, string> {
   const world = ctx.live;
   const result = new Map<string, string>();
   if (world === null) return result;
-  for (const document of view.allDocuments) {
-    if (document.trashed || document.archivedAt !== null) continue;
+  const live = view.allDocuments.filter((document) => !document.trashed && document.archivedAt === null);
+  const byId = new Map(live.map((document) => [document.id, document]));
+  const parents = new Set(live.flatMap((document) => (document.parentId === null ? [] : [document.parentId])));
+  for (const document of live) {
     const place = placeOf(ctx, document);
     const folder = view.folders.find((candidate) => (candidate.project !== null ? `project:${candidate.project}` : `team:${candidate.team}`) === place && (candidate.project !== null || place?.startsWith('team:')));
     if (folder === undefined) continue;
     const prefix = folder.folder === '' ? '' : `${folder.folder}/`;
-    result.set(`${prefix}${encodeTitlePath(document.title)}.md`, document.content ?? '');
+    const names: string[] = [];
+    for (let parent = byId.get(document.parentId ?? ''); parent !== undefined && !names.includes(parent.id); parent = byId.get(parent.parentId ?? '')) names.unshift(parent.id);
+    const chain = names.map((id) => encodeTitlePath(byId.get(id)!.title));
+    // Linear nests five levels: a fifth-level page's title holds the names of the folders below the fourth.
+    const own = chain.length === 4 ? tailNamesOf(document.title).map(encodeTitlePath).join('/') : encodeTitlePath(document.title);
+    if (!parents.has(document.id)) result.set(`${prefix}${[...chain, own].join('/')}.md`, document.content ?? '');
+    else if (!isFolderHeading(document.content ?? '', document.title)) result.set(`${prefix}${[...chain, own, 'README'].join('/')}.md`, document.content ?? '');
   }
   return result;
 }
@@ -1078,7 +1094,7 @@ const NESTING_SUBJECTS: Record<string, Compute> = {
     return file !== undefined && parentFile !== undefined && parentFile.endsWith('/README.md') && page?.parentId === under
       && file.slice(0, file.lastIndexOf('/')) === parentFile.slice(0, parentFile.lastIndexOf('/'));
   },
-  // Documents the upgrade lost, and files whose text the upgrade changed: the migration only moves.
+  // Documents the upgrade lost, and files whose text the upgrade changed: the engine under test changes nothing the old release wrote.
   'nesting.changedSinceUpgrade': async (env) => {
     const at = observed(env.ctx, UPGRADE_VIEW) as View;
     const view = await env.view();

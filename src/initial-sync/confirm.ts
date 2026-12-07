@@ -72,7 +72,7 @@ import {
   showCommit,
 } from '../state/index.ts';
 import { type Checkpoint, checkpoint as testCheckpoint, testStopAfterDocuments } from '../test-hooks.ts';
-import { type CreateEntry, type InitialSyncPlan, type OverwriteEntry, annotatedPlaces, placeId, placeKey, planInitialSync } from './plan.ts';
+import { type CreateEntry, type InitialSyncPlan, type OverwriteEntry, SEGMENT, annotatedPlaces, listedTitlePaths, pathTitleChain, placeId, placeKey, planInitialSync } from './plan.ts';
 import { type Place, generatedHeading } from '../mapping/index.ts';
 import { readPlanSources, unchangedSince } from './run.ts';
 import { provenanceUnknownTrailer, readPlainLinkProvenance } from './provenance.ts';
@@ -382,6 +382,14 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   /** Paths whose document a stopped run created and this resumed run leaves out: their ids stay reserved like a new document's. */
   const createdBefore = new Set<string>();
   const titleKey = (place: Place, title: string) => `${placeKey(place)}\0${title.normalize('NFC')}`;
+  // The plan's matching key: the titles of a file's folders and its own, or of a document's parents and its own.
+  const placeFolders = new Map(annotatedPlaces(sources.input.mapping.zones).map(({ place, folder }) => [placeKey(place), folder]));
+  const fileKey = (place: Place, path: string) => titleKey(place, pathTitleChain(placeFolders.get(placeKey(place)) ?? '', path).join(SEGMENT));
+  const documentKeys = new Map<string, string>();
+  for (const { place, documents } of sources.input.places) {
+    const titles = listedTitlePaths(documents, SEGMENT);
+    for (const document of documents) documentKeys.set(document.id, titleKey(place, titles(document)));
+  }
   // Each file's place under its folders' pages, and each folder's text file, in repository paths.
   const nestingOf = new Map(sources.input.mapping.documents.map((document) => [document.path, document.nesting]));
   const folderTexts = new Map<string, string>();
@@ -557,7 +565,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         if (document !== undefined && resumed && before?.id === document.id
           && (elsewhere || (before.observedDigest === undefined && !writtenBefore.has(path)))) {
           result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
-          skippedTitles.add(titleKey(item.entry.place, item.entry.title));
+          skippedTitles.add(fileKey(item.entry.place, path));
           createdBefore.add(path);
           continue;
         }
@@ -566,11 +574,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           await checkpoint('before-write');
         }
         if (item.kind === 'create') {
-          // Under its folder's page when that page is in place, else at the top level with its whole path as its
-          // title, for the placement pass to move. Matching compares titles in NFC; a new title is written in that
+          // Under its folder's page when that page is in place, else at the top level, for the placement pass to move;
+          // its title is its own name either way. Matching compares titles in NFC; a new title is written in that
           // form too, so the next run matches it.
           const parentId = await parentIdOf(path);
-          const title = (parentId === undefined ? item.entry.title : (nestingOf.get(path)?.title ?? item.entry.title)).normalize('NFC');
+          const title = (nestingOf.get(path)?.title ?? item.entry.title).normalize('NFC');
           const id = documentIds.get(path) as string;
           // At the top level, its title can be another file's there until the placement pass moves it: its id is
           // pushed first, so a run that resumes after a crash matches it by that id, not by its title.
@@ -599,7 +607,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           if (current === null || !unchangedSince(current, document as LinearDocument)) {
             result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
             // Its title's other documents stay too: one of them may be the only match left.
-            skippedTitles.add(titleKey(item.entry.place, item.entry.title));
+            skippedTitles.add(fileKey(item.entry.place, path));
             continue;
           }
           const updated = await linear.updateDocument(item.entry.documentId, { content: body });
@@ -661,7 +669,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           break;
         }
         try {
-          if (skippedTitles.has(titleKey(entry.place, entry.title)) || keptElsewhere.has(entry.documentId)) continue;
+          if (skippedTitles.has(documentKeys.get(entry.documentId) ?? '') || keptElsewhere.has(entry.documentId)) continue;
           // Trash only the document the plan read in its place, unchanged since. One that shares its would-be
           // path with a planned file is not reported: that file is written as planned.
           const listed = sources.documents.get(entry.documentId);
@@ -727,11 +735,10 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   async function nestWritten(): Promise<void> {
     // Only documents with the title this run gives them, at the top level or under their page: one a person renamed
     // or moved since a stopped run wrote it is the first sync's to take in, where it is.
-    const titles = new Map([...plan.create, ...plan.overwrite].map((entry) => [entry.path, entry.title.normalize('NFC')]));
     const nested = new Map(sources.input.mapping.documents.map((document) => [document.path, document.nesting.title.normalize('NFC')]));
     const asGiven = (path: string) => {
       const title = rememberedDocuments.get(path)?.title.normalize('NFC');
-      return title !== undefined && (title === titles.get(path) || title === nested.get(path));
+      return title !== undefined && title === nested.get(path);
     };
     const synced = new Set([...result.created, ...result.overwritten, ...result.unchanged, ...result.skippedCompleted].filter(asGiven));
     try {
@@ -883,7 +890,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
         if (document === undefined || entry === undefined) return [];
         const where = placeId(targets, entry.place);
         const placed = 'projectId' in where ? document.projectId === where.projectId : document.projectId === null && document.teamId === where.teamId;
-        // Its title under its folder's page, as the run wrote it (the whole title path at the top level).
+        // Its title as the run wrote it.
         const title = (nestingOf.get(path)?.title ?? entry.title).normalize('NFC');
         return placed && document.title.normalize('NFC') === title ? [[document.id, document.updatedAt] as const] : [];
       }),

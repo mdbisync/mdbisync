@@ -26,9 +26,62 @@ function shorten(name: string, source: string): string {
   return isGitDirectoryName(short) ? escapeFirst(short) : short;
 }
 
-/** Titles are slash paths. Encode unsafe segments without allowing traversal or platform aliases. */
+/**
+ * The file name a title gives: one name, `/` included (`ops/runbook` names `ops%2Frunbook`), with unsafe characters
+ * encoded so a name allows no traversal or platform alias.
+ */
 export function titlePath(title: string): string {
-  return title.normalize('NFC').split('/').map((part) => safeName(part, UNSAFE)).join('/');
+  return safeName(title.normalize('NFC'), UNSAFE_IN_NAME);
+}
+
+/**
+ * Linear nests five levels. Below the fourth folder the names of a deeper path are joined into the fifth-level
+ * page's title with this separator (space, U+203A, space), and only a fifth-level title is split at it.
+ */
+export const TAIL_SEPARATOR = ' › ';
+
+/**
+ * A `›` with a space on both sides, with the backslashes directly before it: in a tail name it gets one more
+ * backslash, so the title never splits there. A name's edge next to another name counts as a space, as the
+ * separator puts one there; the title's own start and end do not, so a title like `›` needs no backslash.
+ */
+const SPACED_ANGLE = / (\\*)›(?= )/g;
+const ESCAPED_ANGLE = / \\(\\*)›(?= )/g;
+
+/** Applies `change` to a tail name with a space for each edge it shares with another name. */
+function atSeparators(name: string, index: number, count: number, change: (padded: string) => string): string {
+  const before = index > 0 ? ' ' : '';
+  const after = index < count - 1 ? ' ' : '';
+  const changed = change(`${before}${name}${after}`);
+  return changed.slice(before.length, changed.length - after.length);
+}
+
+/**
+ * A fifth-level page's title for the names of its path below the fourth folder: `e › f › g`. A single name that
+ * `tailNames` keeps whole as it is, such as `›` or ` › x`, is the title as it is.
+ */
+export function tailTitle(names: readonly string[]): string {
+  const [only] = names;
+  if (names.length === 1 && only !== undefined) {
+    const back = tailNames(only);
+    if (back.length === 1 && back[0] === only) return only;
+  }
+  return names.map((name, index) => atSeparators(name, index, names.length, (padded) => padded.replace(SPACED_ANGLE, ' \\$1›'))).join(TAIL_SEPARATOR);
+}
+
+/**
+ * The names a fifth-level page's title gives: split at each separator, each name unescaped. A title that would give
+ * an empty name is one name, as at any other level.
+ */
+export function tailNames(title: string): string[] {
+  const names = title.split(TAIL_SEPARATOR);
+  if (names.length > 1 && names.some((name) => name === '')) return [title];
+  return names.map((name, index) => atSeparators(name, index, names.length, (padded) => padded.replace(ESCAPED_ANGLE, ' $1›')));
+}
+
+/** A title's path below its folder: one name, or the folders and file name of a fifth-level page's tail. */
+function titleNames(title: string, tail: boolean): string {
+  return tail ? tailNames(title.normalize('NFC')).map((name) => safeName(name, UNSAFE_IN_NAME)).join('/') : titlePath(title);
 }
 
 /**
@@ -40,7 +93,6 @@ export function titleFolder(title: string): string {
   return name === ASSETS_FOLDER ? escapeFirst(name) : name;
 }
 
-const UNSAFE = /[%\\\u0000-\u001f\u007f:*?"<>|]/g;
 const UNSAFE_IN_NAME = /[%\\/\u0000-\u001f\u007f:*?"<>|]/g;
 
 function safeName(part: string, unsafe: RegExp): string {
@@ -70,8 +122,11 @@ export function isUntitled(title: string): boolean { return title.normalize('NFC
 /** The title a document's file is named after: `Untitled` for an empty one. */
 export function fileTitle(title: string): string { return isUntitled(title) ? UNTITLED : title; }
 
-/** The file a title names in a folder, before any collision suffix. */
-export function titleFile(folder: string, title: string): string { return `${inFolder(folder, titlePath(fileTitle(title)))}.md`; }
+/**
+ * The file a title names in a folder, before any collision suffix. `tail`: the document is at the fifth level, so its
+ * title is split at the separator into folders and a file name.
+ */
+export function titleFile(folder: string, title: string, tail = false): string { return `${inFolder(folder, titleNames(fileTitle(title), tail))}.md`; }
 
 export function pathKey(path: string): string { return path.normalize('NFC').toLowerCase(); }
 
@@ -99,18 +154,37 @@ export function keptPath(folder: string, occupied: ReadonlySet<string>, previous
   return previous;
 }
 
-/** Never overwrite an existing file, directory, or case-insensitive alias. */
-export function documentPath(folder: string, documentTitle: string, id: string, occupied: ReadonlySet<string>, previous?: string, invalid: (path: string) => boolean = () => false): string {
+/**
+ * Never overwrite an existing file, directory, or case-insensitive alias. `tail`: the document is at the fifth level
+ * (see `titleFile`).
+ */
+/** Whether `name` is exactly how `encode` writes another title, so a capture reads it as that title. */
+function encodesAnother(name: string, encode: (title: string) => string): boolean {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(name);
+  } catch {
+    return false;
+  }
+  // As `decodedName` reads names: encoded spaces only, or a control character, encode no other title.
+  return decoded !== name && decoded.trim() !== '' && !/[\u0000-\u001f\u007f]/.test(decoded) && encode(decoded) === name;
+}
+
+export function documentPath(folder: string, documentTitle: string, id: string, occupied: ReadonlySet<string>, previous?: string, invalid: (path: string) => boolean = () => false, tail = false): string {
   const title = fileTitle(documentTitle);
   const conflicts = conflictsIn(folder, occupied, invalid);
-  let candidate = titleFile(folder, title);
+  let candidate = titleFile(folder, title, tail);
   // An existing git-originated spelling already represents this title,
   // unless it would be read as an option or names the Git directory.
-  const raw = `${folder === '' ? '' : `${folder}/`}${title}.md`;
-  if (previous === raw && !conflicts(previous) && !unsafe(folder, previous)) return previous;
+  const names = tail ? tailNames(title.normalize('NFC')) : [title];
+  // A name that is the encoding of another title reads as that title: `ops%2Frunbook` is not the raw spelling of the
+  // title `ops%2Frunbook`. Every name of a tail reads as a file name does (`nestingOf`), its folders' too.
+  const readsAsItself = names.every((name) => !name.includes('/') && !encodesAnother(name, titlePath));
+  const raw = readsAsItself ? `${folder === '' ? '' : `${folder}/`}${names.join('/')}.md` : undefined;
+  if (raw !== undefined && previous === raw && !conflicts(previous) && !unsafe(folder, previous)) return previous;
   const suffix = createHash('sha256').update(id).digest('hex').slice(0, 12);
-  // A conflicting ancestor may be a file; flatten the title in that case.
-  const flattened = titlePath(title).replaceAll('/', '%2F');
+  // A conflicting ancestor may be a file, or a folder of a tail taken: the title becomes one name then.
+  const flattened = titleNames(title, tail).replaceAll('/', '%2F');
   const flat = shorten(flattened, title);
   if (previous !== undefined && !conflicts(previous)) {
     const prefix = inFolder(folder, `${flat}~${suffix}`);

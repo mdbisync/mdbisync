@@ -65,6 +65,11 @@ export interface MarkOptions {
   /** Must durably record the entry in ids before resolving. Never just queue it. */
   persistEntry: (entry: IdEntry, cleared?: LinearDocument) => Promise<void>;
   /**
+   * Called with Linear's answer to the decoration's update, before any later request: a caller following the
+   * document's observation keeps the update time the decoration left though a later request fails or stops.
+   */
+  onDecorated?: (updated: LinearDocument) => Promise<void>;
+  /**
    * The id of a new notice's comment; random by default. A caller that may run
    * again without the entry it saved (a rebuilt state) passes an id derived from
    * the episode, so the comment posted before is found instead of added again.
@@ -78,6 +83,27 @@ export interface MarkOptions {
    * recorded as posted costs nothing and is not reported.
    */
   onConflictNotice?: (change: keyof ConflictNotices) => void;
+  /**
+   * git's README for the page holds conflict markers that Linear cannot take (`IdEntry.gitConflict`): the page shows
+   * the conflict mark, with a notice that points to git, though its own text holds no markers.
+   */
+  gitConflict?: boolean;
+}
+
+/** The notice of a page whose conflict is only in git's README, which Linear cannot take (`IdEntry.gitConflict`). */
+export const GIT_CONFLICT_COMMENT = 'The README.md of this page\'s folder in Git contains conflicting versions, which this page cannot show. Resolve the conflict in Git: keep the text you want and delete every "Sync conflict" marker in README.md. The alert clears after the next sync.';
+
+/**
+ * Whether git's text of a README held over a left-out one holds conflict markers. Undefined for a text past the
+ * Markdown limits: whether its markers are gone cannot be told.
+ */
+export function heldGitConflict(gitText: string): boolean | undefined {
+  try {
+    return detectConflicts(gitText).length > 0;
+  } catch (error) {
+    if (error instanceof MarkdownLimitError) return undefined;
+    throw error;
+  }
 }
 
 export interface MarkResult {
@@ -140,9 +166,9 @@ function holdsConflicts(text: string, sentBody: string | undefined): boolean {
 }
 
 /** What reconciling a document's mark would find: its state, notice text and the changes it makes. */
-function planMark(document: LinearDocument, entry: IdEntry, blocked: readonly BlockedFinding[], sentBody?: string) {
-  const state: MarkState = blocked.length > 0 ? 'blocked' : holdsConflicts(document.content ?? '', sentBody) ? 'conflict' : 'clear';
-  const body = state === 'clear' ? '' : state === 'conflict' ? CONFLICT_COMMENT : blockedComment(blocked);
+function planMark(document: LinearDocument, entry: IdEntry, blocked: readonly BlockedFinding[], sentBody?: string, gitConflict = false) {
+  const state: MarkState = blocked.length > 0 ? 'blocked' : gitConflict || holdsConflicts(document.content ?? '', sentBody) ? 'conflict' : 'clear';
+  const body = state === 'clear' ? '' : state === 'conflict' ? (gitConflict ? GIT_CONFLICT_COMMENT : CONFLICT_COMMENT) : blockedComment(blocked);
   const bodyHash = createHash('sha256').update(body).digest('hex');
   const previousNotice = entry.saved?.notice;
   const changesDecoration = state !== 'clear' && (document.icon !== MARKS[state].icon || document.color !== MARKS[state].color);
@@ -158,10 +184,10 @@ function planMark(document: LinearDocument, entry: IdEntry, blocked: readonly Bl
  * its icon or color, or a comment. A caller reads the document again before
  * a mark that writes, and needs no read for one that does not.
  */
-export function markWritesLinear(document: LinearDocument, entry: IdEntry, blocked: readonly BlockedFinding[] = []): boolean {
+export function markWritesLinear(document: LinearDocument, entry: IdEntry, blocked: readonly BlockedFinding[] = [], gitConflict = false): boolean {
   if (document.trashed || document.archivedAt !== null) return false;
   if (entry.suspended !== undefined && blocked.length === 0) return false;
-  const {state, bodyHash, previousNotice, changesDecoration, resolvesNotice, updatesNotice} = planMark(document, entry, blocked);
+  const {state, bodyHash, previousNotice, changesDecoration, resolvesNotice, updatesNotice} = planMark(document, entry, blocked, undefined, gitConflict);
   if (releasedHold(entry) && entry.saved !== undefined) return !(state === 'clear' && entry.saved.notice === undefined);
   if (resolvesNotice || updatesNotice) return true;
   if (state === 'clear') return entry.saved !== undefined && (document.icon !== entry.saved.icon || document.color !== entry.saved.color);
@@ -179,7 +205,7 @@ export async function reconcileDocumentMark(options: MarkOptions): Promise<MarkR
   if (document.content === undefined) throw new Error(message('sync.needs-content'));
   let entry: IdEntry = structuredClone(options.entry);
   const blocked = options.blocked ?? [];
-  const {state, body, bodyHash, previousNotice, resolvesNotice, updatesNotice} = planMark(document, entry, blocked, options.sentBody);
+  const {state, body, bodyHash, previousNotice, resolvesNotice, updatesNotice} = planMark(document, entry, blocked, options.sentBody, options.gitConflict);
   const result: MarkResult = { state, entry, updated: false, commented: false };
   if (document.trashed || document.archivedAt !== null) return result;
 
@@ -216,6 +242,7 @@ export async function reconcileDocumentMark(options: MarkOptions): Promise<MarkR
       cleared = await linear.updateDocument(document.id, { icon: entry.saved.icon, color: entry.saved.color }, options.includeUpdatedBody);
       result.updated = true;
       result.updatedDocument = cleared;
+      await options.onDecorated?.(cleared);
     }
     // A blocked notice is forgotten here, not resolved.
     const { saved: _saved, ...restored } = entry;
@@ -240,6 +267,7 @@ export async function reconcileDocumentMark(options: MarkOptions): Promise<MarkR
   if (document.icon !== mark.icon || document.color !== mark.color) {
     result.updatedDocument = await linear.updateDocument(document.id, mark, options.includeUpdatedBody);
     result.updated = true;
+    await options.onDecorated?.(result.updatedDocument);
   }
   if (notice.posted) return result;
   // The pending id is durable before the mutation. Lost responses and failed

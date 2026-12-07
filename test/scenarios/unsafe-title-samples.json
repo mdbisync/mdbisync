@@ -12,17 +12,17 @@
   {
     "alias": "leading-slash",
     "title": "/part/notes",
-    "relativePathTemplate": "%00/part/notes.md"
+    "relativePathTemplate": "%2Fpart%2Fnotes.md"
   },
   {
     "alias": "empty-segment",
     "title": "part//notes",
-    "relativePathTemplate": "part/%00/notes.md"
+    "relativePathTemplate": "part%2F%2Fnotes.md"
   },
   {
     "alias": "dot-segment",
     "title": "../notes",
-    "relativePathTemplate": "%2E%2E/notes.md"
+    "relativePathTemplate": "..%2Fnotes.md"
   },
   {
     "alias": "literal-percent",
@@ -42,6 +42,11 @@
   {
     "alias": "github-segment",
     "title": ".GitHub/notes",
-    "relativePathTemplate": "%2EGitHub/notes.md"
+    "relativePathTemplate": ".GitHub%2Fnotes.md"
+  },
+  {
+    "alias": "trailing-slash",
+    "title": "part/",
+    "relativePathTemplate": "part%2F.md"
   }
 ]

@@ -312,7 +312,7 @@ export async function pageOf(ctx: RunContext, selector: string): Promise<string 
   return id;
 }
 
-// --- the title-path repository a migration starts from -----------------------------------
+// --- a repository the last title-path release synced -----------------------------------
 
 /** The last release that encodes folders as title paths: a `title-paths` setup syncs with it. */
 const TITLE_PATH_RELEASE = 'v1.0.4';

@@ -65,7 +65,7 @@
       {
         "subject": "tracked.movedPath",
         "operator": "equal",
-        "expected": "project/other-folder/notes.md"
+        "expected": "project/other-folder%2Fnotes.md"
       }
     ]
   }

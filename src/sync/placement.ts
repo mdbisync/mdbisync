@@ -34,6 +34,8 @@ export interface PlacementInput {
   reservedIds: ReadonlySet<string>;
   /** The same reservations by repository path: a folder text's page is made under the id its links already name. */
   reserved?: ReadonlyMap<string, string>;
+  /** Folder texts restored by the writer; their descendants wait until the restore brings their pages back. */
+  restoringTexts?: ReadonlySet<string>;
   newId: () => string;
   limit?: number;
   /**
@@ -82,9 +84,21 @@ export function planPlacement(input: PlacementInput): Placement {
     const holds = (parent: string) => synchronized === undefined || above.has(inZoneOf(folder, parent));
     // A folder whose text file is left out is a folder without a text here: its page holds only its heading.
     const textSynchronized = (text: string) => synchronized === undefined || synchronized.has(inZoneOf(folder, text));
+    const restoring = new Set<string>();
     const nesting: ZoneNesting = {
       ...all,
-      folders: all.folders.filter((parent) => holds(parent.folder)).map(({ text, ...parent }) => (text === undefined || !textSynchronized(text) ? parent : { ...parent, text })),
+      folders: all.folders.filter((parent) => {
+        if (!holds(parent.folder)) return false;
+        if (parent.parent !== null && restoring.has(parent.parent)) {
+          restoring.add(parent.folder);
+          placement.deferred.push(inZoneOf(folder, parent.folder));
+          return false;
+        }
+        if (parent.text === undefined || input.restoringTexts?.has(inZoneOf(folder, parent.text)) !== true) return true;
+        restoring.add(parent.folder);
+        return false;
+      }).map(({ text, ...parent }) => (text === undefined || !textSynchronized(text) ? parent : { ...parent, text })),
+      documents: new Map([...all.documents].filter(([, file]) => file.parent === null || !restoring.has(file.parent))),
     };
     const place = placeOf(zone);
     const inZone = (path: string) => inZoneOf(folder, path);

@@ -45,6 +45,7 @@ export {
   isGeneratedHeading,
   isParentFolder,
   levelUnder,
+  fileNameTitle,
   nestZone,
   nestingOf,
 } from './nesting.ts';

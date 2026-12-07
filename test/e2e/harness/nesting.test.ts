@@ -15,7 +15,7 @@ describe('the nesting oracle', () => {
     assert.equal(expectedPageOf('docs/README.md', folders, files), null);
     assert.deepEqual(expectedPageOf('docs/plans/README.md', folders, files), { chain: [], title: 'plans', folderText: true });
     assert.deepEqual(expectedPageOf('docs/plans/q3/notes.md', folders, files), { chain: ['plans', 'q3'], title: 'notes', folderText: false });
-    assert.deepEqual(expectedPageOf('docs/a/b/c/d/e/f/deep.md', folders, files), { chain: ['a', 'b', 'c', 'd'], title: 'e/f/deep', folderText: false });
+    assert.deepEqual(expectedPageOf('docs/a/b/c/d/e/f/deep.md', folders, files), { chain: ['a', 'b', 'c', 'd'], title: 'e › f › deep', folderText: false });
     assert.equal(expectedPageOf('elsewhere/x.md', folders, files), null);
   });
 

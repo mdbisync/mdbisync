@@ -73,6 +73,7 @@ it('interleaves two runs through production reads, content checks and assertion 
     const project = { id: projectId, name: names.project(0) };
     const ctx = { scenario, names, engine: { results: [] }, owned: new OwnershipLedger(root, runId), observations: new Map(),
       live: {
+        engineApp: { clientId: 'id', clientSecret: `secret-${runId}` }, githubToken: `token-${runId}`,
         manifest: { files: [{ path, canary: 'foreign-canary', canary_in: 'content' }] },
         rest: { pullRequests: async (prefix: string) => { assert.equal(prefix, `t/${runId}/`); return []; } },
         projects: new Map([['PROJECT_ENG_1', project]]), teams: new Map([[team, { id: `zone-${team}` }]]),
@@ -88,7 +89,7 @@ it('interleaves two runs through production reads, content checks and assertion 
             assert.ok(filter.project?.id.eq === projectId || (filter.team?.id.eq === `zone-${team}` && filter.title?.startsWith === names.teamZonePrefix), 'comment lists require the same run scope');
             interleave?.();
             const matching = [...rows.values()].filter((row) => filter.project ? row.projectId === filter.project.id.eq : row.teamId === filter.team?.id.eq && row.title.startsWith(filter.title!.startsWith));
-            return { documents: { nodes: matching.map((row) => ({ id: row.id, project: row.projectId === null ? null : { id: row.projectId }, comments: { nodes: [{ body: row.title.includes('foreign') ? 'foreign-canary' : 'Ordinary comment.' }] } })), pageInfo: { hasNextPage: false, endCursor: null } } };
+            return { documents: { nodes: matching.map((row) => ({ id: row.id, title: row.title, project: row.projectId === null ? null : { id: row.projectId }, comments: { nodes: [{ body: row.title.includes('foreign') ? 'foreign-canary' : 'Ordinary comment.' }] } })), pageInfo: { hasNextPage: false, endCursor: null } } };
           },
           getDocuments: async (ids: string[]) => ids.flatMap((id) => rows.has(id) ? [rows.get(id)!] : []),
           getDocument: async (id: string) => rows.get(id) ?? null,

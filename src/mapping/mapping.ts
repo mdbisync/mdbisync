@@ -1,7 +1,7 @@
 // Maps the files of a commit to Linear documents: annotated
-// folders give the team and project, deeper folders become a path prefix of
-// the title. Only `.md` files are synchronized; files above every annotation
-// are not.
+// folders give the team and project, deeper folders become parent pages
+// (`nesting.ts`). Only `.md` files are synchronized; files above every
+// annotation are not.
 
 import { type Git, type Oid } from '../state/git.ts';
 import { parseLfsPointer } from '../state/lfs.ts';
@@ -29,7 +29,7 @@ export type Place = { kind: 'project'; team: string; project: string } | { kind:
 export interface MappedDocument {
   path: string;
   oid: Oid;
-  /** The 1.0.x title path: the path below the project folder (or the team folder in a team zone), without `.md`. */
+  /** The path below the project folder (or the team folder in a team zone), without `.md`: a key for colliding files, not a Linear title (see `nesting`). */
   title: string;
   place: Place;
   /**
@@ -237,10 +237,14 @@ export function titleKey(place: Place, title: string): string {
 /** The most other paths a left-out file's `collidesWith` names; `collidesWithMore` counts the rest. */
 const COLLISIONS_NAMED = 3;
 
+/**
+ * Files whose documents Linear users cannot tell apart are left out: the same title under the same parent. A name
+ * and the encoding of the same title collide too (`100%.md` and `100%25.md` are both titled `100%`).
+ */
 function separateCollisions(mapped: readonly MappedDocument[]): { documents: MappedDocument[]; leftOut: LeftOutFile[] } {
   const groups = new Map<string, MappedDocument[]>();
   for (const document of mapped) {
-    const key = titleKey(document.place, document.title);
+    const key = titleKey(document.place, `${document.nesting.parent ?? ''}\0${document.nesting.title}`);
     const group = groups.get(key);
     if (group === undefined) groups.set(key, [document]);
     else group.push(document);

@@ -146,8 +146,8 @@ gets a suffixed folder, and its pages go in it. A folder's `README.md` and
 the file beside it (`notes/guides.md`) are its page's alone: another
 document of that name, a page titled `README` under it included, gets a
 suffixed name. A new page under a page that changed during the run waits
-with it, and is left out as changed during the run. Characters a file name cannot hold are
-percent-encoded (`Q3: plans?` becomes `Q3%3A plans%3F.md`), and a name that
+with it, and is left out as changed during the run. Characters a file name cannot hold, `/` included, are
+percent-encoded (`Q3: plans?` becomes `Q3%3A plans%3F.md`, `ops/runbook` becomes `ops%2Frunbook.md`), and a name that
 would land on another file gets a short suffix made from the document's id.
 The title in Linear stays as it is. The full rule, the same one the sync uses
 afterwards, is in [usage.md](usage.md#file-names-for-titles).

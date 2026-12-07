@@ -20,7 +20,7 @@ import { type Fixture, IDENTITY, createFixture, fakeLfsServer, mergeOnGitHub, si
 import { matchesVerifiedObservedBody, observedDigest } from './recorded.ts';
 import { mergeLocally } from './merge.ts';
 import { MERGE_RECORD_MESSAGE, PARTIAL_RECORD_MESSAGE } from './write.ts';
-import { MARKS } from './marks.ts';
+import { GIT_CONFLICT_COMMENT, MARKS } from './marks.ts';
 
 it('requires a signature for the active file before comparing a matching body digest', () => {
   const key = new PushedKey('client-secret', 'owner/repo');
@@ -352,7 +352,7 @@ describe('sync: the tracked branch to Linear', () => {
     const folders = await folderPages();
     const map = await ids();
     const zoneOf = (path: string) => zones.find((zone) => path.startsWith(`${zone}/`)) as string;
-    const pageIdOf = (folder: string) => folders[folder]?.id ?? map[`${folder}/README.md`]?.id;
+    const pageIdOf = (folder: string) => folders[folder]?.id ?? map[`${folder}/README.md`]?.id ?? map[`${folder}.md`]?.id;
     const parentOf = (folder: string) => (zones.includes(folder) ? null : pageIdOf(folder));
     const at = (id: string | undefined) => world.linear.documents.find((d) => d.id === id);
     const check = (what: string, document: FakeDocument | undefined, parent: string | null | undefined, zone: string) => {
@@ -856,7 +856,7 @@ describe('sync: the tracked branch to Linear', () => {
       above = page.id;
     }
     const document = await documentOf(path);
-    assert.deepEqual([document.title, document.parentDocumentId], ['e/f', above]);
+    assert.deepEqual([document.title, document.parentDocumentId], ['e › f', above]);
     await assertConverged();
     await assertIdempotent();
   });
@@ -876,7 +876,7 @@ describe('sync: the tracked branch to Linear', () => {
     const x = await pageOf('eng/notes/x');
     const after = await documentOf('eng/notes/x/a/b/c/d/page.md');
     assert.equal(after.id, page.id);
-    assert.deepEqual([after.title, after.parentDocumentId], ['d/page', c.id]);
+    assert.deepEqual([after.title, after.parentDocumentId], ['d › page', c.id]);
     assert.deepEqual([(await pageOf('eng/notes/x/a')).id, (await pageOf('eng/notes/x/a')).parentDocumentId], [a.id, x.id]);
     await assertTree();
     await assertConverged();
@@ -898,7 +898,7 @@ describe('sync: the tracked branch to Linear', () => {
     const handbook = (await documentOf('combined/guide.md')).projectId;
     const x = await pageOf('combined/x');
     const after = await documentOf('combined/x/a/b/c/d/page.md');
-    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd/page', c.id, handbook]);
+    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd › page', c.id, handbook]);
     const text = await documentOf('combined/x/a/README.md');
     assert.deepEqual([text.id, text.parentDocumentId, text.projectId], [a.id, x.id, handbook]);
     await assertTree();
@@ -947,7 +947,7 @@ describe('sync: the tracked branch to Linear', () => {
     const handbook = (await documentOf('combined/guide.md')).projectId;
     const x = await pageOf('combined/x');
     const after = await documentOf('combined/x/a/b/c/d/page.md');
-    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd/page', c.id, handbook]);
+    assert.deepEqual([after.id, after.title, after.parentDocumentId, after.projectId], [page.id, 'd › page', c.id, handbook]);
     const folder = await pageOf('combined/x/a');
     assert.deepEqual([folder.id, folder.parentDocumentId, folder.projectId], [a.id, x.id, handbook]);
     await assertTree();
@@ -955,60 +955,102 @@ describe('sync: the tracked branch to Linear', () => {
     await assertIdempotent();
   });
 
-  it('a five-level folder trashed in Linear while git moves it a level deeper comes back with its pages, which fit', async () => {
+  /** Trashing a parent archives all its pages; restoring it brings those pages back. */
+  function trashFolder(page: FakeDocument) {
+    const trashedAt = new Date(Date.now() + 60_000).toISOString();
+    const below = new Set([page.id]);
+    for (const id of below) {
+      for (const document of world.linear.documents) {
+        if (document.parentDocumentId === id && document.trashed !== true && document.archivedAt === undefined) below.add(document.id);
+      }
+    }
+    Object.assign(page, { trashed: true, archivedAt: trashedAt, updatedAt: trashedAt });
+    for (const document of world.linear.documents) {
+      if (document.id !== page.id && below.has(document.id)) Object.assign(document, { archivedAt: trashedAt, archivedWith: page.id });
+    }
+  }
+
+  for (const [folders, textKind] of [['b', 'README'], ['b/c/d', 'README'], ['b/c/d', 'heading'], ['b/c/d', 'sibling']] as const) {
+    it(`keeps one folder page after git moves a trashed folder with ${folders} and ${textKind} text`, async () => {
+      const from = 'eng/notes/a';
+      const to = 'eng/notes/x/a';
+      const path = `${from}/${folders}/page.md`;
+      const suffix = textKind === 'sibling' ? '.md' : '/README.md';
+      const source = from + suffix;
+      const destination = to + suffix;
+      const original = textKind === 'heading' ? '# a\n' : `---\nowner: example\n---\n\n# A\n\nThe folder's text. ${CANARY}\n\nCheck the inventory before sending the weekly order.\n\nAsk the site team about any items that have arrived since Monday.\n`;
+      const leafText = `# Page\n\nA note in the folder. ${CANARY}\n`;
+      await commit({ [source]: original, [path]: leafText });
+      assert.equal((await sync()).result.exitCode, 0);
+      const a = await documentOf(source);
+      const page = await documentOf(path);
+      const before = await folderPages();
+      const beforeIds = await ids();
+
+      trashFolder(a);
+      const moves: Array<[string, string]> = [[from, to]];
+      if (textKind === 'sibling') moves.push([source, destination]);
+      const edited = textKind === 'sibling' ? original + '\nAn additional paragraph written in git.\n' : original;
+      await commit(edited === original ? {} : { [destination]: edited }, moves);
+
+      const restored = await sync();
+      assert.equal(restored.result.exitCode, 0, restored.result.stderr);
+      assert.deepEqual(restored.report.sync?.failed ?? [], []);
+      assert.ok(restored.writes.includes('RestoreDocument'));
+      assert.deepEqual(restored.report.sync?.restored, [destination]);
+      assert.ok(restored.report.sync?.decided.some(({ path, summary }) => path === destination && summary.code === 'edit-wins-delete'));
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual(next.report.sync?.failed ?? [], []);
+      assert.deepEqual(next.report.sync?.conflicts ?? [], []);
+
+      const x = await pageOf('eng/notes/x');
+      assert.deepEqual(live().filter((document) => document.parentDocumentId === x.id && document.title === 'a').map((document) => document.id), [a.id], JSON.stringify([restored.report.sync, next.report.sync]));
+      assert.equal(next.report.sync?.complete, true);
+      const state = await ids();
+      assert.equal(state[`${to}/${folders}/page.md`]?.id, page.id);
+      assert.deepEqual(
+        Object.fromEntries(Object.entries(state).map(([path, { id }]) => [path, id])),
+        Object.fromEntries(Object.entries(beforeIds).map(([path, { id }]) => [path === source ? destination : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path, id])),
+      );
+      const expected = Object.fromEntries(Object.entries(before).flatMap(([folder, entry]) => {
+        if (!folder.startsWith(`${from}/`)) return [[folder, entry]];
+        const moved = to + folder.slice(from.length);
+        return moved === `${to}/b/c/d` ? [] : [[moved, entry]];
+      }));
+      assert.deepEqual(await folderPages(), { ...expected, 'eng/notes/x': { id: x.id } });
+      const leaf = await documentOf(`${to}/${folders}/page.md`);
+      const leafParent = await pageOf(folders === 'b' ? `${to}/b` : `${to}/b/c`);
+      assert.equal(leaf.parentDocumentId, leafParent.id);
+      assert.equal(leaf.archivedAt, undefined);
+      await assertTree();
+      await assertConverged();
+      world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+      assert.equal((await sync()).result.exitCode, 0);
+      assert.equal((await sync()).result.exitCode, 0);
+      assert.ok(world.github.pullRequests.every((pr) => pr.merged));
+      assert.equal(await show(`refs/heads/main:${destination}`), edited);
+      await assertIdempotent();
+    });
+  }
+
+  it('a page renamed in Linear after capture of a restored folder keeps its new title', async () => {
     const path = 'eng/notes/a/b/c/d/page.md';
     await commit({ 'eng/notes/a/README.md': `# a\n\nThe folder's text. ${CANARY}\n`, [path]: `# Page\n\nFour folders down. ${CANARY}\n` });
     assert.equal((await sync()).result.exitCode, 0);
     const a = await documentOf('eng/notes/a/README.md');
     const page = await documentOf(path);
-    // Trashed in Linear: its pages are archived with it, and restoring it brings them back.
-    const trashedAt = new Date(Date.now() + 60_000).toISOString();
-    const below = new Set([a.id]);
-    for (const at of below) for (const document of world.linear.documents) if (document.parentDocumentId === at) below.add(document.id);
-    for (const document of world.linear.documents) {
-      if (document.id === a.id) Object.assign(document, { trashed: true, archivedAt: trashedAt, updatedAt: trashedAt });
-      else if (below.has(document.id)) Object.assign(document, { archivedAt: trashedAt, archivedWith: a.id });
-    }
-    // Meanwhile git moves the folder under a new one.
+    trashFolder(a);
     await commit({}, [['eng/notes/a', 'eng/notes/x/a']]);
-
-    // It comes back with its pages, under `x`: the deepest goes to the top level first, and back where git has it.
-    const restored = await sync();
-    assert.equal(restored.result.exitCode, 0, restored.result.stderr);
-    assert.deepEqual([restored.report.sync?.failed ?? [], restored.report.sync?.restored], [[], ['eng/notes/x/a/README.md']]);
-    const folder = world.linear.documents.find((document) => document.id === a.id)!;
-    assert.deepEqual([folder.trashed ?? false, folder.parentDocumentId], [false, (await pageOf('eng/notes/x')).id]);
-    assert.equal(world.linear.documents.find((document) => document.id === page.id)?.archivedAt, undefined);
-    // The deepest page came back with its parent, so its own restore waits: the next run takes it in.
-    const next = await sync();
-    assert.equal(next.result.exitCode, 0, next.result.stderr);
-    assert.deepEqual(next.report.sync?.failed ?? [], []);
-  });
-
-  it('a page renamed in Linear while the run takes it out of the way of a restore keeps its new title', async () => {
-    const path = 'eng/notes/a/b/c/d/page.md';
-    await commit({ 'eng/notes/a/README.md': `# a\n\nThe folder's text. ${CANARY}\n`, [path]: `# Page\n\nFour folders down. ${CANARY}\n` });
-    assert.equal((await sync()).result.exitCode, 0);
-    const a = await documentOf('eng/notes/a/README.md');
-    const page = await documentOf(path);
-    const trashedAt = new Date(Date.now() + 60_000).toISOString();
-    const below = new Set([a.id]);
-    for (const at of below) for (const document of world.linear.documents) if (document.parentDocumentId === at) below.add(document.id);
-    for (const document of world.linear.documents) {
-      if (document.id === a.id) Object.assign(document, { trashed: true, archivedAt: trashedAt, updatedAt: trashedAt });
-      else if (below.has(document.id)) Object.assign(document, { archivedAt: trashedAt, archivedWith: a.id });
-    }
-    await commit({}, [['eng/notes/a', 'eng/notes/x/a']]);
-    // Someone renames the deepest page once it is back, before the run moves it out of the way.
-    world.linear.beforeQuery = (operation) => {
-      if (operation !== 'ListDocuments' || world.linear.documents.find((document) => document.id === a.id)?.trashed === true) return;
-      delete world.linear.beforeQuery;
-      Object.assign(page, { title: 'Renamed' });
-      touch(page);
-    };
     const restored = await sync();
     assert.equal(restored.result.exitCode, 0, restored.result.stderr);
     assert.deepEqual(restored.report.sync?.failed ?? [], []);
+    afterCapture(() => {
+      page.title = 'Renamed';
+      touch(page);
+    });
+    const moved = await sync();
+    assert.deepEqual(moved.report.sync?.failed ?? [], []);
     assert.equal(page.title, 'Renamed');
   });
 
@@ -1029,7 +1071,7 @@ describe('sync: the tracked branch to Linear', () => {
       assert.deepEqual([moved.report.sync?.failed ?? [], moved.report.sync?.skipped ?? []], [[], []]);
       // Below the fourth folder the rest of the path joins the title: `c` and `d` hold no page any more.
       const after = await documentOf(`${to}/b/c/d/page.md`);
-      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'c/d/page', b.id]);
+      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'c › d › page', b.id]);
       const folder = await pageOf(to);
       assert.deepEqual([folder.id, folder.parentDocumentId], [a.id, (await pageOf(to.slice(0, -'/a'.length))).id]);
       const gone = world.linear.documents.filter((document) => document.id === c.id || document.id === d.id);
@@ -1124,6 +1166,206 @@ describe('sync: the tracked branch to Linear', () => {
     assert.deepEqual(report.sync?.trashed, ['eng/notes/guides/install.md']);
     assert.equal(page.trashed, undefined);
     assert.equal((await folderPages())['eng/notes/guides']?.id, page.id);
+  });
+
+  describe('a file git renames to its folder\'s README', () => {
+    /** `overview.md` and `install.md` in `guides`, synced: the folder's generated page and overview's document. */
+    async function seed() {
+      await commit({
+        'eng/notes/guides/overview.md': `# Overview\n\nWhat the guides cover. ${CANARY}\n`,
+        'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n`,
+      });
+      assert.equal((await sync()).result.exitCode, 0);
+      return { page: await pageOf('eng/notes/guides'), overview: await documentOf('eng/notes/guides/overview.md'), install: await documentOf('eng/notes/guides/install.md') };
+    }
+
+    /** Runs until one completes; at most three. */
+    async function settleRuns() {
+      const runs = [];
+      for (let run = 0; run < 3; run += 1) {
+        const ran = await sync();
+        assert.ok(ran.result.exitCode === 0 || ran.result.exitCode === INCOMPLETE_EXIT_CODE, ran.result.stderr);
+        assert.deepEqual(ran.report.sync?.failed ?? [], []);
+        runs.push(ran);
+        if (ran.report.complete) return runs;
+      }
+      assert.fail('the runs did not complete');
+    }
+
+    /** Runs until one writes nothing and records nothing, merging the sync's pull requests; at most six. */
+    async function settleQuiet() {
+      world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+      const trail: string[] = [];
+      for (let run = 0; ; run += 1) {
+        const ran = await sync();
+        assert.equal(ran.result.exitCode, 0, ran.result.stderr);
+        trail.push(JSON.stringify([ran.writes, ran.report.changed, ran.report.sync?.skipped]));
+        if (ran.writes.length === 0 && !ran.report.changed) return;
+        assert.ok(run < 5, trail.join(' | '));
+      }
+    }
+
+    /** The folder has one live page, the README's document: the generated page is in the trash and out of the record. */
+    async function assertOnePage(page: FakeDocument, overview: FakeDocument) {
+      assert.equal((await ids())['eng/notes/guides/README.md']?.id, overview.id);
+      assert.equal((await folderPages())['eng/notes/guides'], undefined);
+      assert.equal(page.trashed, true);
+      assert.deepEqual(live().filter((document) => document.title === 'guides').map((document) => document.id), [overview.id]);
+      assert.deepEqual([overview.title, overview.parentDocumentId ?? null], ['guides', null]);
+    }
+
+    it('the README\'s document becomes the folder\'s page and the generated page goes to the trash', async () => {
+      const { page, overview, install } = await seed();
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      const [first] = await settleRuns();
+      assert.ok(first!.report.sync?.trashed.includes('eng/notes/guides/'), JSON.stringify(first!.report.sync?.trashed));
+      await assertOnePage(page, overview);
+      assert.equal(install.parentDocumentId, overview.id);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+
+    it('with other files added in the same change, those go under the README\'s document too', async () => {
+      const { page, overview, install } = await seed();
+      await commit({
+        'eng/notes/guides/upgrade.md': `# Upgrade\n\nRun the upgrade. ${CANARY}\n`,
+        'eng/notes/guides/advanced/tuning.md': `# Tuning\n\nTune it. ${CANARY}\n`,
+      }, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      await settleRuns();
+      await assertOnePage(page, overview);
+      const upgrade = await documentOf('eng/notes/guides/upgrade.md');
+      const advanced = await pageOf('eng/notes/guides/advanced');
+      assert.deepEqual([install.parentDocumentId, upgrade.parentDocumentId, advanced.parentDocumentId], [overview.id, overview.id, overview.id]);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+
+    it('a refused trash of the generated page is taken up by the next run, though git has nothing new', async () => {
+      const { page, overview } = await seed();
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      world.linear.writes.reject = (name) => name === 'TrashDocument';
+      const refused = await sync();
+      delete world.linear.writes.reject;
+      assert.notEqual(refused.report.complete, true);
+      assert.equal(page.trashed, undefined);
+      await settleRuns();
+      await assertOnePage(page, overview);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+
+    it('a refused move of a page under the README\'s document is retried; git sees no rename', async () => {
+      const { page, overview, install } = await seed();
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      let refused = false;
+      world.linear.writes.reject = (operation, variables) => {
+        if (refused || operation !== 'UpdateDocument' || variables.id !== install.id) return false;
+        refused = true;
+        return true;
+      };
+      const once = await sync();
+      delete world.linear.writes.reject;
+      assert.ok(refused);
+      assert.notEqual(once.report.complete, true);
+      assert.deepEqual([install.parentDocumentId, page.trashed], [page.id, undefined]);
+      await settleRuns();
+      await assertOnePage(page, overview);
+      assert.equal(install.parentDocumentId, overview.id);
+      assert.deepEqual(world.github.pullRequests, []);
+      assert.equal((await documentOf('eng/notes/guides/install.md')).id, install.id);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+
+    it('the generated page is kept when someone puts a page under it while the run reads it', async () => {
+      const { page } = await seed();
+      await commit({ 'eng/notes/other.md': `# Other\n\nElsewhere. ${CANARY}\n` }, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      world.linear.beforeQuery = (operation, variables) => {
+        if (operation !== 'GetDocument' || variables.id !== page.id) return;
+        delete world.linear.beforeQuery;
+        const other = live().find((document) => document.title === 'other');
+        assert.ok(other !== undefined);
+        other.parentDocumentId = page.id;
+      };
+      const { result, report } = await sync();
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'pages-remain' }]);
+      assert.equal(page.trashed, undefined);
+      assert.equal((await folderPages())['eng/notes/guides']?.id, page.id);
+      // The next capture takes the move in (the page's file goes into the folder), and the runs after it move the page
+      // under the README's document and trash the old page.
+      await settleQuiet();
+      const other = await documentOf('eng/notes/guides/other.md');
+      assert.equal(other.parentDocumentId, (await documentOf('eng/notes/guides/README.md')).id);
+      assert.equal(page.trashed, true);
+      assert.equal((await folderPages())['eng/notes/guides'], undefined);
+      await assertTree();
+      await assertConverged();
+      await assertIdempotent();
+    });
+
+    it('the generated page is kept when someone moves a page back under it, after the run moved that page away', async () => {
+      const { page, install } = await seed();
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      world.linear.beforeQuery = (operation, variables) => {
+        if (operation !== 'GetDocument' || variables.id !== page.id) return;
+        delete world.linear.beforeQuery;
+        install.parentDocumentId = page.id;
+      };
+      const { result, report } = await sync();
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'pages-remain' }]);
+      assert.deepEqual([page.trashed, install.trashed, install.archivedAt ?? null], [undefined, undefined, null]);
+    });
+
+    it('a generated page renamed in Linear since the capture, its heading with it, stays, reported edited in Linear', async () => {
+      const { page } = await seed();
+      afterCapture(() => { page.title = 'Archive'; page.content = '# Archive\n'; touch(page); });
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      const { result, report } = await sync();
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'edited-in-linear' }]);
+      assert.equal(page.trashed, undefined);
+      await settleQuiet();
+      // The next capture reads it as a folder of its own name, with nothing in it: it stays, git gets no file.
+      assert.equal(page.trashed, undefined);
+      assert.equal(page.title, 'Archive');
+      assert.equal((await folderPages())['eng/notes/guides'], undefined);
+      assert.equal((await ids())['eng/notes/guides/README.md']?.id, (await documentOf('eng/notes/guides/README.md')).id);
+      assert.ok(!Object.keys(await ids()).some((path) => path.includes('Archive')));
+      await assertIdempotent();
+    });
+
+    it('a generated page someone wrote in since it was made stays, reported edited in Linear', async () => {
+      const { page, overview, install } = await seed();
+      afterCapture(() => { page.content = `# guides\n\nNotes typed in Linear. ${CANARY}`; touch(page); });
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      const { result, report } = await sync();
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/', reason: 'edited-in-linear' }]);
+      assert.equal(page.trashed, undefined);
+      assert.match(page.content ?? '', /Notes typed in Linear\./);
+      // The folder's files still go under the README's document.
+      assert.equal((await ids())['eng/notes/guides/README.md']?.id, overview.id);
+      assert.equal(install.parentDocumentId, overview.id);
+      // The next capture takes the page's text into git, as a file of its own (two pages titled `guides` collide), and
+      // the folder's record goes: no text is lost, and nothing waits.
+      await settleQuiet();
+      assert.equal(page.trashed, undefined);
+      assert.equal((await folderPages())['eng/notes/guides'], undefined);
+      const recorded = Object.entries(await ids());
+      for (const document of [page, overview, install]) assert.ok(recorded.some(([, entry]) => entry.id === document.id), `${document.title}: no file`);
+      const tracked = await rev('refs/heads/main');
+      const [captured] = recorded.find(([, entry]) => entry.id === page.id) as [string, IdEntry];
+      assert.match(await show(`${tracked}:${captured}`), /Notes typed in Linear\./);
+      // The person's page keeps its title beside the folder's: two pages `guides` until a person renames one.
+      assert.deepEqual(live().filter((document) => document.title === 'guides').map((document) => document.id).sort(), [page.id, overview.id].sort());
+      await assertIdempotent();
+    });
   });
 
   it('a folder git moves to another project with its README keeps its page: no second page is made', async () => {
@@ -1462,6 +1704,155 @@ describe('sync: the tracked branch to Linear', () => {
       assert.equal((await documentOf('eng/notes/subjects/one.md')).parentDocumentId, page.id);
     });
 
+    // Left out at write (an image over the upload limit) or by the merge itself (a footnote, which Linear cannot hold).
+    for (const [kind, gits, resolvedLeftOut] of [
+      ['left out at write', `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, `# Guides\n\nResolved, still left out.\n\n![Big](../../media/big.png)\n\n${CANARY}\n`],
+      ['left out by the merge', `# Guides\n\nA claim.[^1] ${CANARY}\n\n[^1]: A source.\n`, `# Guides\n\nResolved, still left out.[^1] ${CANARY}\n\n[^1]: A source.\n`],
+    ] as const) {
+      it(`the page of a folder whose README ${kind} holds a conflict shows the conflict mark until git's text has none`, async () => {
+        await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+        await commit({ 'eng/notes/guides/README.md': gits, 'eng/notes/guides/one.md': file('one') });
+        assert.equal((await sync()).result.exitCode, 0);
+        const page = await pageOf('eng/notes/guides');
+        page.icon = 'Fire';
+        page.color = '#123456';
+        page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+        touch(page);
+        // The sync pull request brings the conflict into git; the run that writes git's text to Linear marks the page,
+        // though Linear cannot take that text, and the page keeps its own.
+        await settle();
+        assert.match(await show('refs/heads/main:eng/notes/guides/README.md'), /Sync conflict: git version/);
+        assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+        // Its notice points to git, where the markers are.
+        assert.deepEqual([...world.linear.comments.values()].map((comment) => comment.body), [GIT_CONFLICT_COMMENT]);
+        assert.match(page.content ?? '', /Written in Linear\./);
+        // The mark stays through a later Linear edit of the page, with its one notice.
+        page.content = `# guides\n\nWritten again in Linear. ${CANARY}\n`;
+        touch(page);
+        await settle();
+        assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+        assert.equal(world.linear.comments.size, 1);
+        // git resolves it with a text Linear still cannot take: no conflict is left, so the mark and its notice go.
+        await commit({ 'eng/notes/guides/README.md': resolvedLeftOut });
+        await settle();
+        assert.match(page.content ?? '', /Written again in Linear\./);
+        assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });
+        assert.ok([...world.linear.comments.values()].every((comment) => comment.resolved === true), 'the conflict notice is still open');
+        // Written in Linear again, the page meets git's text as a conflict and is marked again.
+        page.content = `# guides\n\nWritten a third time in Linear. ${CANARY}\n`;
+        touch(page);
+        await settle();
+        assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+        // A person resolves it in git with a text Linear can take: the page takes it, and the mark and its notice go.
+        await commit({ 'eng/notes/guides/README.md': `# Guides\n\nResolved. ${CANARY}\n` });
+        await settle();
+        assert.match(page.content ?? '', /Resolved\./);
+        assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });
+        assert.ok([...world.linear.comments.values()].every((comment) => comment.resolved === true), 'the conflict notice is still open');
+        await settled();
+        assert.equal((await ids())['eng/notes/guides/README.md']?.saved, undefined);
+      });
+    }
+
+    it('the conflict mark of such a page comes back after a security finding on its text is fixed, and its observation follows the mark', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      // A security hook this harness cannot run refuses every text: the page's next edit shows the blocked mark.
+      await commit({ '.pre-commit-config.yaml': `${PRE_COMMIT}  - repo: local\n    hooks:\n      - id: text-check\n        alias: security\n        name: Text check\n        entry: node check.mjs\n        language: system\n` });
+      page.content = `# guides\n\nWritten again in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.blocked);
+      // Without the hook capture takes the text in and sets the conflict mark again. That mark is the sync's own: the
+      // page's observation follows the update time it leaves, so the next capture takes no edit of the page in.
+      await commit({ '.pre-commit-config.yaml': PRE_COMMIT });
+      assert.equal((await sync()).result.exitCode, 0);
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      assert.equal((await ids())['eng/notes/guides/README.md']?.observedDigest, observedDigest({ content: page.content, updatedAt: page.updatedAt as string }));
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      await settled();
+    });
+
+    it('the conflict mark of such a page set before a stop keeps its observation: the next run opens no new conflict', async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      // Linear takes the conflict icon, then rate limits the notice's comment: the run stops there.
+      stopAt('CommentOnDocument', 1);
+      world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha);
+      let marked: Awaited<ReturnType<typeof sync>> | undefined;
+      for (let run = 0; run < 6 && marked === undefined; run += 1) {
+        const result = await sync();
+        if (page.icon === MARKS.conflict.icon) marked = result;
+      }
+      fetchOverride = undefined;
+      assert.notEqual(marked, undefined, 'the page was never marked');
+      assert.equal(marked?.report.complete, false);
+      assert.equal(world.linear.comments.size, 0);
+      assert.equal((await ids())['eng/notes/guides/README.md']?.observedDigest, observedDigest({ content: page.content, updatedAt: page.updatedAt as string }));
+      // The next runs post the notice and take no edit of the page in: no new pull request.
+      const pulls = world.github.pullRequests.length;
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      assert.deepEqual([...world.linear.comments.values()].map((comment) => comment.body), [GIT_CONFLICT_COMMENT]);
+      assert.equal(world.github.pullRequests.length, pulls);
+      await settled();
+    });
+
+    for (const refused of [undefined, 'clear', 'heading'] as const) it(`the conflict mark of such a page goes when git removes its README and the folder keeps its page${refused === undefined ? '' : `, after a refused ${refused}`}`, async () => {
+      await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
+      await commit({ 'eng/notes/guides/README.md': `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`, 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      page.icon = 'Fire';
+      page.color = '#123456';
+      page.content = `# guides\n\nWritten in Linear. ${CANARY}\n`;
+      touch(page);
+      await settle();
+      assert.deepEqual({ icon: page.icon, color: page.color }, MARKS.conflict);
+      // git resolves the conflict by removing the README: the page stays as the folder's, with its heading and own icon.
+      await commit({ 'eng/notes/guides/README.md': null });
+      if (refused !== undefined) {
+        // Linear refuses the icon's restore, or the heading after it, once: the page keeps its text and its entry, and
+        // the next run finishes. The observation follows what the clear did, so no run takes it for an edit.
+        let once = false;
+        world.linear.writes.reject = (operation, variables) => {
+          const input = variables.input as { icon?: unknown; content?: unknown } | undefined;
+          if (once || operation !== 'UpdateDocument' || variables.id !== page.id || (refused === 'clear' ? input?.icon : input?.content) === undefined) return false;
+          once = true;
+          return true;
+        };
+        const partial = await sync();
+        delete world.linear.writes.reject;
+        assert.equal(once, true);
+        assert.equal(partial.report.complete, false);
+        assert.match(page.content ?? '', /Written in Linear\./);
+        const entry = (await ids())['eng/notes/guides/README.md'];
+        if (refused === 'clear') assert.notEqual(entry?.saved, undefined);
+        else assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });
+        assert.equal(entry?.observedDigest, observedDigest({ content: page.content, updatedAt: page.updatedAt as string }));
+        const pulls = world.github.pullRequests.length;
+        await settle();
+        assert.equal(world.github.pullRequests.length, pulls);
+      }
+      await settle();
+      assert.equal(page.content, '# guides\n');
+      assert.deepEqual({ icon: page.icon, color: page.color }, { icon: 'Fire', color: '#123456' });
+      assert.ok([...world.linear.comments.values()].every((comment) => comment.resolved === true), 'the conflict notice is still open');
+      assert.equal((await folderPages())['eng/notes/guides']?.id, page.id);
+      await settled();
+    });
+
     it('text written in Linear on the page of a folder whose README is left out meets git\'s README as a conflict', async () => {
       await commit({ 'eng/media/big.png': `version https://git-lfs.github.com/spec/v1\noid sha256:${'ab'.repeat(32)}\nsize ${11 * 1024 * 1024}\n` });
       const gits = `# Guides\n\n![Big](../../media/big.png)\n\n${CANARY}\n`;
@@ -1698,7 +2089,7 @@ describe('sync: the tracked branch to Linear', () => {
       assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
       assert.deepEqual(await parked(), {});
       const after = await documentOf('eng/notes/x/a/b/c/d/page.md');
-      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'd/page', (await pageOf('eng/notes/x/a/b/c')).id]);
+      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'd › page', (await pageOf('eng/notes/x/a/b/c')).id]);
       await settled();
     });
 
@@ -1716,6 +2107,28 @@ describe('sync: the tracked branch to Linear', () => {
       assert.equal((await folderPages())['eng/notes/subjects'], undefined);
       await settle();
       assert.equal(page.title, 'subjects');
+      await settled();
+    });
+
+    it('a run stopped after a file renamed to its folder\'s README became the page, before its write, leaves one page', async () => {
+      await commit({ 'eng/notes/guides/overview.md': file('overview'), 'eng/notes/guides/install.md': file('install') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await pageOf('eng/notes/guides');
+      const overview = await documentOf('eng/notes/guides/overview.md');
+      const install = await documentOf('eng/notes/guides/install.md');
+      await commit({}, [['eng/notes/guides/overview.md', 'eng/notes/guides/README.md']]);
+      // The pass makes overview's document the folder's page, and the run stops at the move of the page under it.
+      stopAt('UpdateDocument', install.id);
+      const stopped = await sync();
+      fetchOverride = undefined;
+      assert.equal(stopped.result.exitCode, INCOMPLETE_EXIT_CODE, stopped.result.stderr);
+      assert.deepEqual([overview.title, install.parentDocumentId, page.trashed], ['guides', page.id, undefined]);
+      await settle();
+      assert.equal((await ids())['eng/notes/guides/README.md']?.id, overview.id);
+      assert.equal((await ids())['eng/notes/guides/install.md']?.id, install.id);
+      assert.equal((await folderPages())['eng/notes/guides'], undefined);
+      assert.deepEqual([install.parentDocumentId, page.trashed], [overview.id, true]);
+      assert.deepEqual(world.github.pullRequests, []);
       await settled();
     });
 
@@ -1920,7 +2333,7 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal((await sync()).result.exitCode, 0);
     const guides = await pageOf('eng/notes/guides');
     const document = await documentOf('eng/notes/guides/old.md');
-    // As version 1.0 wrote it: its title path at the top of the project.
+    // Moved to the top of the project in Linear, under a title that holds a `/`.
     document.title = 'guides/old';
     delete document.parentDocumentId;
     await commit({}, [['eng/notes/guides/old.md', 'eng/notes/guides/new.md']]);
@@ -3313,8 +3726,8 @@ describe('sync: the tracked branch to Linear', () => {
    * Folder pages through random lives: a seeded sequence of git changes to folders across two projects and a team
    * (add, rename, move under another folder, to the top of a zone or to another zone, remove; a README added, edited,
    * removed, left out or linking a file over the upload limit), each synced in one of several ways (plainly, cut by
-   * the placement limit, with one write refused, with a folder page changed in Linear before the run or between its
-   * capture and its writes). After each change the runs settle, and the page tree, `folders.json` and `ids.json`
+   * the placement limit, with one write refused, or with a Linear edit or trash alongside the git change).
+   * After each change the runs settle, and the page tree, `folders.json` and `ids.json`
    * agree and one more run writes nothing. CI runs fixed seeds; `MDBISYNC_FOLDER_SEEDS=first-last` runs others.
    */
   describe('random folder lives', () => {
@@ -3357,7 +3770,7 @@ describe('sync: the tracked branch to Linear', () => {
      * Runs until two runs in a row write nothing, open or merge no pull request and record nothing new: a change made
      * in Linear after one run's capture is read by the next.
      */
-    async function settle(log: string[]) {
+    async function settle(log: string[], marks = false) {
       let quiet = 0;
       for (let run = 0; run < 10; run += 1) {
         const before = await rev('refs/mdbisync/linear');
@@ -3365,9 +3778,10 @@ describe('sync: the tracked branch to Linear', () => {
         const result = await sync();
         assert.ok(result.result.exitCode === 0 || result.result.exitCode === INCOMPLETE_EXIT_CODE, `exit ${result.result.exitCode}: ${result.result.stderr}`);
         log.push(`  run: writes ${JSON.stringify(result.writes)} complete ${result.report.complete} skipped ${JSON.stringify(result.report.sync?.skipped ?? [])}`);
-        // No edit is made on both sides: a conflict mark on a page would be the sync's own.
+        // No edit is made on both sides: a conflict mark on a page would be the sync's own. Only a page written in
+        // Linear while git's README for it is left out meets git's text as a conflict (`marks`), and shows its mark.
         assert.deepEqual(result.report.sync?.conflicts ?? [], [], 'a conflict no edit caused');
-        assert.ok(!result.writes.includes('CommentOnDocument'), 'a conflict mark no edit caused');
+        assert.ok(marks || !result.writes.includes('CommentOnDocument'), 'a conflict mark no edit caused');
         // A README left out (a footnote, an upload over the limit) keeps the run partial until git changes it.
         const waitsForGit = !result.report.complete && (result.report.sync?.leftOutAtWrite.length ?? 0) > 0 && (result.report.sync?.skipped.length ?? 0) === 0 && (result.report.sync?.failed.length ?? 0) === 0
           && result.report.sync?.leftOutAtWrite.every((entry) => entry.path.endsWith('/README.md')) === true;
@@ -3429,6 +3843,13 @@ describe('sync: the tracked branch to Linear', () => {
                 return { name: `add ${kind} README to ${folder}`, changes: { [readme(folder)]: content }, moves: [] };
               },
               () => {
+                // A file of a folder without a README renamed to it: its document becomes the folder's page.
+                const candidates = files.filter((file) => folders.includes(dirname(file)) && !files.includes(readme(dirname(file))) && file !== BIG);
+                if (candidates.length === 0) return undefined;
+                const file = random.pick(candidates);
+                return { name: `rename ${file} to its folder's README`, changes: {}, moves: [[file, readme(dirname(file))]] };
+              },
+              () => {
                 const candidates = folders.filter((folder) => files.includes(readme(folder)));
                 if (candidates.length === 0) return undefined;
                 const folder = random.pick(candidates);
@@ -3460,7 +3881,16 @@ describe('sync: the tracked branch to Linear', () => {
             let op: Op | undefined;
             for (let tries = 0; op === undefined && tries < 20; tries += 1) op = random.pick(ops)();
             if (op === undefined) continue;
-            const mode = random.pick(['plain', 'plain', 'limit', 'refuse', 'linear-before', 'linear-between'] as const);
+            let mode = random.pick(['plain', 'plain', 'limit', 'refuse', 'linear-before', 'linear-between', 'trash'] as const);
+            // Some moves of folders with a text and a subfolder race a trash of the text page in Linear.
+            const [move] = op.moves;
+            if (mode === 'trash') {
+              const from = move?.[0];
+              const id = from === undefined || !folders.some((folder) => folder.startsWith(`${from}/`)) ? undefined : (await ids())[readme(from)]?.id;
+              const page = live().find((document) => document.id === id);
+              if (page === undefined) mode = 'plain';
+              else trashFolder(page);
+            }
             log.push(`step ${step}: ${op.name} (${mode})`);
             await commit(op.changes, op.moves);
             // Folders this step's git change touches: a text written in one of their pages meanwhile is an edit on both
@@ -3522,12 +3952,19 @@ describe('sync: the tracked branch to Linear', () => {
                 log.push(`  linear: ${near(folder) ? 'touches' : 'writes in'} ${page.title} after the capture`);
               }
             }
-            await settle(log);
+            await settle(log, guarded.length > 0);
             delete world.linear.beforeQuery;
             // A Linear edit of a page whose README git left out yields a conflict, never Linear's text in place of git's.
             for (const { path, text } of guarded) {
               const now = await show(`refs/heads/main:${path}`);
               for (const line of text.split('\n').filter((line) => line.trim() !== '')) assert.ok(now.includes(line), `${path} lost git's line ${JSON.stringify(line)}:\n${now}`);
+            }
+            // A page shows the conflict mark exactly while git's README held over its text holds the conflict markers.
+            for (const [path, entry] of Object.entries(await ids())) {
+              const page = world.linear.documents.find((d) => d.id === entry.id);
+              if (page === undefined || page.trashed === true) continue;
+              const conflicted = entry.overLeftOut === true && /\*\*Sync conflict: git version\*\*/.test(await show(`refs/heads/main:${path}`).catch(() => ''));
+              assert.equal(page.icon === MARKS.conflict.icon && page.color === MARKS.conflict.color, conflicted, `${path}: conflict mark ${page.icon}`);
             }
             await assertTree();
             await assertConverged();

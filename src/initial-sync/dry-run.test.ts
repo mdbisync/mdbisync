@@ -122,9 +122,10 @@ describe('initial sync dry run', () => {
   const linearWithDocuments = () => {
     const world = fakeWorld();
     world.linear.documents = [
-      { id: 'doc-notes', title: 'backend/notes', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z' },
-      { id: 'doc-retired', title: 'backend/retired', teamId: 'team-eng', createdAt: '2026-01-01T00:00:02Z' },
-      { id: 'doc-archived', title: 'backend/archived', teamId: 'team-eng', createdAt: '2026-01-01T00:00:03Z', archivedAt: '2026-01-02T00:00:00Z' },
+      { id: 'doc-backend', title: 'backend', teamId: 'team-eng', createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'doc-notes', title: 'notes', teamId: 'team-eng', parentDocumentId: 'doc-backend', createdAt: '2026-01-01T00:00:01Z' },
+      { id: 'doc-retired', title: 'retired', teamId: 'team-eng', parentDocumentId: 'doc-backend', createdAt: '2026-01-01T00:00:02Z' },
+      { id: 'doc-archived', title: 'archived', teamId: 'team-eng', parentDocumentId: 'doc-backend', createdAt: '2026-01-01T00:00:03Z', archivedAt: '2026-01-02T00:00:00Z' },
       { id: 'doc-formula', title: 'formula', projectId: 'project-api', createdAt: '2026-01-01T00:00:04Z' },
       { id: 'doc-elsewhere', title: 'plan', projectId: 'project-other', createdAt: '2026-01-01T00:00:05Z' },
     ];

@@ -16,6 +16,7 @@ import type { LiveWorld, RunContext } from './context.ts';
 import { CANARY_FIXTURE } from './security-canary.ts';
 import type { RunTree } from './corpus.ts';
 import { captureCanaryEvidence, FIXTURE_PREPARATION } from './runner.ts';
+import { scanNight } from './night-scan.ts';
 import { DOCUMENT_FIXTURES, fixtureEdit, LINK_PAIR, paragraphEdit, prepareFixtures, publishesCheckWorkflow, reviewDocument, seededPng, SETUP_FIXTURES, SLICE_FIXTURES, STEP_PREPARATION } from './fixtures.ts';
 import { runNames } from './isolation.ts';
 import { OwnershipLedger } from './ownership.ts';
@@ -584,6 +585,44 @@ describe('workflows', () => {
         assert.deepEqual(evidence.texts, {});
       }
     }
+  });
+
+  it('mask the run\'s credentials in the canary evidence and keep its content canaries for the night scan', async () => {
+    const { ctx, linear, ids } = await fakeRun();
+    const live = ctx.live!;
+    live.githubToken = 'ghs_kx-host-token-value';
+    live.engineApp.clientSecret = 'kx-engine-client-secret';
+    live.outputSecrets = new Set(['ghs_kx-minted-token-value']);
+    // The engine's Linear bearer token, seen only by the run's proxy.
+    ctx.proxy = { ...ctx.proxy!, tokens: () => ['lin_oauth_kx-proxy-bearer'] };
+    const plan = ids['eng/platform/plan.md']!.id;
+    (linear.documents.get(plan) as LinearDocument).title = 'plan kx-engine-client-secret';
+    const file = live.manifest.files.find((entry) => entry.path === 'eng/platform/plan.md')!;
+    file.canary = 'kx-plan-content-canary';
+    const basic = Buffer.from('x-access-token:ghs_kx-host-token-value').toString('base64');
+    const credentials = `secret=kx-engine-client-secret token=ghs_kx-host-token-value minted=ghs_kx-minted-token-value bearer=lin_oauth_kx-proxy-bearer basic=${basic}`;
+    ctx.engine.results.push({ command: 'sync', exitCode: 1, signal: null, notImplemented: false, timedOut: false, durationMs: 1, stdout: `wrote kx-plan-content-canary ${credentials}`, stderr: `failed near kx-plan-content-canary; ${credentials}`, summary: credentials, report: null });
+    ctx.observations.set('cleanup.output', `cleanup ${credentials}`);
+    mkdirSync(ctx.runDir, { recursive: true });
+    await captureCanaryEvidence(ctx);
+    // A second capture reads pull request texts and comments from the first one's cache: they are masked too.
+    const cached = ctx.observations.get('canary.remoteTexts') as Record<string, string>;
+    ctx.observations.set('canary.remoteTexts', { ...cached, 'pull request #1': `title\n${credentials}`, [`comments on ${plan}`]: `quoted ${credentials}` });
+    await captureCanaryEvidence(ctx);
+    const stored = readFileSync(join(ctx.runDir, 'canary-evidence.json'), 'utf8');
+    for (const secret of ['kx-engine-client-secret', 'ghs_kx-host-token-value', 'ghs_kx-minted-token-value', 'lin_oauth_kx-proxy-bearer', basic]) assert.ok(!stored.includes(secret), `${secret} is in the canary evidence`);
+    const evidence = JSON.parse(stored) as { canaries: string[]; texts: Record<string, string>; documents: Record<string, { title: string }> };
+    const masked = 'secret=[masked] token=[masked] minted=[masked] bearer=[masked] basic=[masked]';
+    assert.equal(evidence.texts['run 0 stderr'], `failed near kx-plan-content-canary; ${masked}`);
+    assert.equal(evidence.texts['run 0 stdout'], `wrote kx-plan-content-canary ${masked}`);
+    assert.equal(evidence.texts['run 0 summary'], masked);
+    assert.equal(evidence.texts['cleanup stdout/stderr'], `cleanup ${masked}`);
+    assert.equal(evidence.texts['pull request #1'], `title\n${masked}`);
+    assert.equal(evidence.texts[`comments on ${plan}`], `quoted ${masked}`);
+    assert.equal(evidence.documents[plan]?.title, 'plan [masked]');
+    assert.deepEqual(evidence.canaries, ['kx-plan-content-canary']);
+    const scan = scanNight(ctx.runDir);
+    assert.deepEqual(scan.matches.map((match) => match.source).sort(), ['canary-evidence.json: run 0 stderr', 'canary-evidence.json: run 0 stdout']);
   });
 
   it('keep a failed run whose old post step says "not implemented" as a failure, not expected-red', async () => {
@@ -1663,44 +1702,45 @@ describe('team-zone cleanup', () => {
 
 describe('titles that are not paths', () => {
   // Expected paths are written by hand from the documented path rule, not taken from the engine.
-  it('percent-encode unsafe characters within each segment', () => {
+  it('percent-encode unsafe characters, `/` included, within the one name', () => {
     assert.equal(encodeTitlePath('Notes: draft?*'), 'Notes%3A draft%3F%2A');
-    assert.equal(encodeTitlePath('notes/pipe | table'), 'notes/pipe %7C table');
-    assert.equal(encodeTitlePath('notes/back\\slash'), 'notes/back%5Cslash');
+    assert.equal(encodeTitlePath('notes/pipe | table'), 'notes%2Fpipe %7C table');
+    assert.equal(encodeTitlePath('notes/back\\slash'), 'notes%2Fback%5Cslash');
     assert.equal(encodeTitlePath('say "hi" <now>'), 'say %22hi%22 %3Cnow%3E');
     assert.equal(encodeTitlePath('notes%3A'), 'notes%253A');
     assert.equal(encodeTitlePath('tab\there\u007f'), 'tab%09here%7F');
   });
-  it('cut a segment of more than 180 bytes to 40 characters and a hash of the segment', () => {
+  it('cut a name of more than 180 bytes to 40 characters and a hash of the name', () => {
     // Hashes written by hand: SHA-256 of 'x' x 200 and of 'é' x 100, first 16 hex digits.
-    assert.equal(encodeTitlePath(`a/${'x'.repeat(200)}`), `a/${'x'.repeat(40)}~aa20c23e32018340`);
+    assert.equal(encodeTitlePath('x'.repeat(200)), `${'x'.repeat(40)}~aa20c23e32018340`);
     assert.equal(encodeTitlePath('é'.repeat(100)), `${'é'.repeat(40)}~f42ec48e1e4b487e`, '200 bytes in 100 characters');
     assert.equal(encodeTitlePath('x'.repeat(180)), 'x'.repeat(180), '180 bytes stay');
   });
   it('keep leading spaces and encode trailing periods and spaces', () => {
-    assert.equal(encodeTitlePath('  notes/leading spaces'), '  notes/leading spaces');
+    assert.equal(encodeTitlePath('  notes/leading spaces'), '  notes%2Fleading spaces');
     assert.equal(encodeTitlePath(' leading'), ' leading');
-    assert.equal(encodeTitlePath('notes /trailing. '), 'notes%20/trailing%2E%20');
+    assert.equal(encodeTitlePath('notes /trailing. '), 'notes %2Ftrailing%2E%20');
     assert.equal(encodeTitlePath('wait...'), 'wait%2E%2E%2E');
     assert.equal(encodeTitlePath('a. b'), 'a. b');
-    // A segment of spaces only has no leading part to keep: all of it is trailing.
-    assert.equal(encodeTitlePath('notes/   /x'), 'notes/%20%20%20/x');
+    // A title of spaces only is untitled.
+    assert.equal(encodeTitlePath('   '), 'Untitled');
   });
   it('apply the reserved-segment and trailing rules together', () => {
     assert.equal(encodeTitlePath('..'), '%2E%2E');
     assert.equal(encodeTitlePath('con.'), '%63on%2E');
     assert.equal(encodeTitlePath('.git '), '.git%20');
   });
-  it('encode reserved and empty segments so the path stays relative', () => {
-    assert.equal(encodeTitlePath('../notes'), '%2E%2E/notes');
-    assert.equal(encodeTitlePath('./notes'), '%2E/notes');
-    assert.equal(encodeTitlePath('.GIT/config'), '%2EGIT/config');
-    assert.equal(encodeTitlePath('.github/notes'), '%2Egithub/notes');
+  it('encode reserved names, and every `/`, so the path stays one name in its folder', () => {
+    assert.equal(encodeTitlePath('../notes'), '..%2Fnotes');
+    assert.equal(encodeTitlePath('..'), '%2E%2E');
+    assert.equal(encodeTitlePath('.GIT/config'), '.GIT%2Fconfig');
+    assert.equal(encodeTitlePath('.github'), '%2Egithub');
     assert.equal(encodeTitlePath('con'), '%63on');
-    assert.equal(encodeTitlePath('drafts/LPT1.notes'), 'drafts/%4CPT1.notes');
+    assert.equal(encodeTitlePath('LPT1.notes'), '%4CPT1.notes');
     assert.equal(encodeTitlePath('console'), 'console');
-    assert.equal(encodeTitlePath('/part/notes'), '%00/part/notes');
-    assert.equal(encodeTitlePath('part//notes'), 'part/%00/notes');
+    assert.equal(encodeTitlePath('/part/notes'), '%2Fpart%2Fnotes');
+    assert.equal(encodeTitlePath('part//notes'), 'part%2F%2Fnotes');
+    assert.equal(encodeTitlePath('part/'), 'part%2F');
   });
   it('normalize to NFC', () => {
     assert.equal(encodeTitlePath('Café'), 'Café');
@@ -3953,7 +3993,7 @@ describe('subjects', () => {
     assert.deepEqual(await i7(`docs/handbook/Notes%3A draft%3F%2A~${suffix(start)}.md`), pass);
     assert.deepEqual(await i7(`docs/handbook/Notes%3A draft%3F%2A~${suffix(start)}-1.md`), pass);
     assert.deepEqual(await i7(`docs/handbook/a%2Fb %7C c~${suffix(start)}.md`, 'a/b | c'), pass, 'a flattened collision name');
-    assert.deepEqual(await i7('docs/handbook/a/b %7C c.md', 'a/b | c'), pass);
+    assert.deepEqual(await i7('docs/handbook/a%2Fb %7C c.md', 'a/b | c'), pass, 'a `/` encoded in the one name');
     const wrong = (path: string) => new RegExp(`^1 problems: ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: title differs from its path$`);
     // A wrong title, another document's suffix and a name outside the title's place all fail.
     assert.match((await i7('docs/handbook/Notes%3A draft%3F.md')).detail ?? '', wrong('docs/handbook/Notes%3A draft%3F.md'));
@@ -3962,7 +4002,8 @@ describe('subjects', () => {
     assert.match((await i7(`docs/handbook/a/b %7C c~${suffix(start)}.md`, 'a/b | c')).detail ?? '', wrong(`docs/handbook/a/b %7C c~${suffix(start)}.md`));
     // Its own title under `drafts/`, but the document is not under that folder's page.
     assert.match((await i7('docs/handbook/drafts/Notes%3A draft%3F%2A.md')).detail ?? '', /^1 problems: docs\/handbook\/drafts\/Notes%3A draft%3F%2A\.md: it is not under a page titled for docs\/handbook\/drafts\/$/);
-    // A nested title's file directly in its folder, without the title's subfolder.
+    // A `/` in a title names no folder, nor drops what comes before it.
+    assert.match((await i7('docs/handbook/a/b %7C c.md', 'a/b | c')).detail ?? '', /^1 problems: docs\/handbook\/a\/b %7C c\.md: /);
     assert.match((await i7('docs/handbook/b %7C c.md', 'a/b | c')).detail ?? '', wrong('docs/handbook/b %7C c.md'));
     // The right name for a document of another project: its folder is not the document's place.
     assert.match((await i7('docs/handbook/Notes%3A draft%3F%2A.md', 'Notes: draft?*', start, PROJECT.id)).detail ?? '', /^1 problems: docs\/handbook\/Notes%3A draft%3F%2A\.md: its document is in project:Field notes aaaaaa, not in its folder's project:Garden plans aaaaaa$/);
@@ -4520,8 +4561,11 @@ describe('initial sync from Linear: kept annotation READMEs (L1R-01, L1R-02, L1R
     }
     linear.add({ projectId: PROJECT.id }, 'runbook', '# Runbook\n\nRestart the worker, then the queue.\n');
     linear.add({ projectId: OTHER.id }, 'faq', '# FAQ\n\nAsk in the team channel.\n');
-    linear.add({ projectId: OTHER.id }, 'policies/remote', '# Remote work\n\nThree office days.\n');
-    linear.add({ projectId: PROJECT.id }, 'decisions/cache-warm-up', '# Cache warm-up\n\nWarm the route cache before traffic.\n');
+    // Pages whose folders git has, or does not have yet.
+    const policies = linear.add({ projectId: OTHER.id }, 'policies', '# policies\n');
+    linear.add({ projectId: OTHER.id }, 'remote', '# Remote work\n\nThree office days.\n').parentId = policies.id;
+    const decisions = linear.add({ projectId: PROJECT.id }, 'decisions', '# decisions\n');
+    linear.add({ projectId: PROJECT.id }, 'cache-warm-up', '# Cache warm-up\n\nWarm the route cache before traffic.\n').parentId = decisions.id;
     refreshView(ctx);
     return run;
   }
@@ -4532,7 +4576,10 @@ describe('initial sync from Linear: kept annotation READMEs (L1R-01, L1R-02, L1R
     const files = new Map<string, string>(Object.entries(KEPT));
     for (const document of linear.documents.values()) {
       const folder = document.projectId === PROJECT.id ? 'eng/platform' : 'docs/handbook';
-      const path = `${folder}/${document.title}.md`;
+      // A folder page with only its heading has no file; the pages under it are in its folder.
+      if (document.content === `# ${document.title}\n`) continue;
+      const parent = document.parentId === null ? undefined : linear.documents.get(document.parentId);
+      const path = `${folder}/${parent === undefined ? '' : `${parent.title}/`}${document.title}.md`;
       // A file keeps its front matter (a project README's annotation) and takes Linear's body.
       const original = existsSync(join(git.dir, path)) ? readFileSync(join(git.dir, path), 'utf8') : '';
       const head = /^---\n[\s\S]*?\n---\n/.exec(original)?.[0] ?? '';

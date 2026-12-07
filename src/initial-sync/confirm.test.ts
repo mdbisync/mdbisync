@@ -268,11 +268,13 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.ok(report.initialSync?.created.includes('eng/backend/notes.md'));
   });
 
-  it('trashes no duplicate of a title whose matched document is gone before its write', async () => {
+  // A title with a `/` is one name: its file and its duplicate are matched by the same title.
+  for (const [title, path] of [['plan', 'eng/notes/plan.md'], ['ops/plan', 'eng/notes/ops%2Fplan.md']] as const) it(`trashes no duplicate of a title whose matched document is gone before its write (${title})`, async () => {
+    if (title !== 'plan') await fixture.seed({ [path]: `# Plan\n\nSteps. ${CANARY}` });
     const world = fakeWorld();
     world.linear.documents = [
-      { id: 'doc-plan', title: 'plan', projectId: 'project-api', createdAt: '2026-01-01T00:00:01Z', content: `Old text. ${CANARY}` },
-      { id: 'doc-plan-copy', title: 'plan', projectId: 'project-api', createdAt: '2026-01-01T00:00:02Z', content: `Copy. ${CANARY}` },
+      { id: 'doc-plan', title, projectId: 'project-api', createdAt: '2026-01-01T00:00:01Z', content: `Old text. ${CANARY}` },
+      { id: 'doc-plan-copy', title, projectId: 'project-api', createdAt: '2026-01-01T00:00:02Z', content: `Copy. ${CANARY}` },
     ];
     afterTextRead(world, () => { world.linear.documents = world.linear.documents.filter((d) => d.id !== 'doc-plan'); });
     const { result, report } = await run(world);
@@ -281,7 +283,7 @@ describe('confirmed initial sync from git to Linear', () => {
     const copy = world.linear.documents.find((d) => d.id === 'doc-plan-copy');
     assert.equal(copy?.trashed, undefined, 'the only document left for the file was trashed');
     assert.deepEqual(report.initialSync?.trashed, []);
-    assert.deepEqual(report.initialSync?.leftOutAtWrite.map((entry) => [entry.path, entry.rule]), [['eng/notes/plan.md', 'changed-during-run']]);
+    assert.deepEqual(report.initialSync?.leftOutAtWrite.map((entry) => [entry.path, entry.rule]), [[path, 'changed-during-run']]);
   });
 
   it('neither overwrites nor trashes a document that moves after the plan read it', async () => {
@@ -313,11 +315,12 @@ describe('confirmed initial sync from git to Linear', () => {
     it(`skips a later document moved to another project during the first ${operation}`, async () => {
       const world = fakeWorld();
       const overwrite = operation === 'UpdateDocument';
-      const first = { id: 'doc-first', title: overwrite ? 'backend/notes' : 'retired-first', teamId: 'team-eng',
-        createdAt: '2026-01-01T00:00:01Z', content: 'First text.' };
+      const backend = { id: 'doc-backend', title: 'backend', teamId: 'team-eng', createdAt: '2026-01-01T00:00:00Z', content: '# backend\n' };
+      const first = { id: 'doc-first', title: overwrite ? 'notes' : 'retired-first', teamId: 'team-eng',
+        ...(overwrite ? { parentDocumentId: backend.id } : {}), createdAt: '2026-01-01T00:00:01Z', content: 'First text.' };
       const later = { id: 'doc-later', title: overwrite ? 'plan' : 'retired-later', projectId: 'project-api',
         createdAt: '2026-01-01T00:00:02Z', content: 'Later text.', trashed: false };
-      world.linear.documents = [first, later];
+      world.linear.documents = overwrite ? [backend, first, later] : [first, later];
       let moved = false;
       world.linear.writes.reject = (name, variables) => {
         if (name === operation && variables.id === first.id) {

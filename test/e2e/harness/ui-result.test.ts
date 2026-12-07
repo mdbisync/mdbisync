@@ -385,6 +385,20 @@ describe('held run file', () => {
     assert.throws(() => heldRunOf(ctx, extra), /credentials \(tokens\.seen\)/);
   });
 
+  it('masks the run\'s credentials in the engine output it keeps, while this process still knows them', () => {
+    const { runDir, remote, deps } = heldRun();
+    const held = loadHeldRun(runDir);
+    const { ctx } = createRunContext(scenario, RUN, runDir, { ...deps, outDir: join(runDir, '..', '..') });
+    ctx.live = fakeLive(remote, held);
+    ctx.live.githubToken = 'ghs_kx-held-token-value';
+    ctx.live.engineApp.clientSecret = 'kx-held-client-secret';
+    ctx.engine.results.push({ command: 'sync', exitCode: 0, signal: null, notImplemented: false, timedOut: false, durationMs: 1, stdout: 'kx-held-canary ghs_kx-held-token-value', stderr: 'kx-held-client-secret', summary: 'ok', report: null });
+    const text = encodeHeldRun(heldRunOf(ctx, extra));
+    assert.doesNotMatch(text, /ghs_kx-held-token-value|kx-held-client-secret/);
+    assert.deepEqual(decodeHeldRun(text).engine.results.map((result) => [result.stdout, result.stderr]), [['kx-held-canary [masked]', '[masked]']]);
+    assert.equal(ctx.engine.results[0]!.stdout, 'kx-held-canary ghs_kx-held-token-value', 'the running process keeps its own output');
+  });
+
   it('does not keep a run whose faults live only in this process', () => {
     const { runDir, remote, deps } = heldRun();
     const held = loadHeldRun(runDir);
