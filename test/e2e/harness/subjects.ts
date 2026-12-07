@@ -420,6 +420,20 @@ export function movedPath(ctx: RunContext, path: string): string {
   return source !== undefined && projectFolderOf(ctx, path) === source ? symbolicPath(ctx, path) : path;
 }
 
+/**
+ * Where a document renamed in Linear is, as specs write it. A rename keeps the
+ * document under its parent page, so its file stays in the folder it started
+ * in, which reads as `./`, whichever folder the run's selection picked. A
+ * path anywhere else reads as `movedPath` reads it; no tree path starts with
+ * `./`, so a wrong place never reads like the right one.
+ */
+export function renamedPath(ctx: RunContext, path: string): string {
+  const origin = (ctx.observations.get('target.path') as string | undefined) ?? firstDocument(ctx);
+  const folder = origin.slice(0, origin.lastIndexOf('/') + 1);
+  const name = path.startsWith(folder) ? path.slice(folder.length) : undefined;
+  return name !== undefined && !name.includes('/') ? `./${name}` : movedPath(ctx, path);
+}
+
 /** Brings commits into the person's clone; returns the ones it has afterwards. */
 async function present(git: Git, commits: readonly string[]): Promise<string[]> {
   const result: string[] = [];
@@ -1505,6 +1519,7 @@ export const SUBJECTS: Record<string, Compute> = {
   },
   'tracked.documentPath': async (env) => symbolicPath(env.ctx, (await target(env)).path),
   'tracked.movedPath': async (env) => movedPath(env.ctx, (await target(env)).path),
+  'tracked.renamedPath': async (env) => renamedPath(env.ctx, (await target(env)).path),
   'tracked.createdPath': async (env) => {
     const view = await env.view();
     const id = observed(env.ctx, 'linear.created') as string;
