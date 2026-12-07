@@ -74,11 +74,11 @@ describe('sync: names in pull request descriptions and the summary', () => {
     const directory = 'field notes and reference material/'.repeat(10);
     const paths = Array.from({ length: 200 }, (_, index) => `${directory}Note ${index}.md`);
     const intro = 'Changes on hold until their checks pass.';
-    const notes = `\n\n<!-- head: sha=${'a'.repeat(40)} since=2026-02-01T00:00:00Z checks=ci -->\n`;
+    const notes = `\n<!-- head: sha=${'a'.repeat(40)} since=2026-02-01T00:00:00Z checks=ci -->\n`;
     const fullList = paths.map((path) => `- ${codePath(path)}`);
     assert.ok(fullList.join('\n').length > 65_536);
 
-    const body = suspendedPullRequestBody(intro, paths, notes);
+    const body = suspendedPullRequestBody(intro, paths, [], notes);
     assert.ok(body.length <= 65_536, `Suspended body is ${body.length} characters`);
     assert.ok(body.endsWith(notes));
     const listed = body.split('\n').filter((line) => line.startsWith('- '));
@@ -86,6 +86,27 @@ describe('sync: names in pull request descriptions and the summary', () => {
     assert.ok(shown > 0 && shown < paths.length);
     assert.equal(listed.at(-1), `- and ${paths.length - shown} more`);
     assert.deepEqual(listed.slice(0, shown), fullList.slice(0, shown));
+  });
+
+  it('caps the image notes of a suspended description too, with a count of the rest', () => {
+    const directory = 'field notes and reference material/'.repeat(10);
+    const paths = Array.from({ length: 200 }, (_, index) => `${directory}Note ${index}.md`);
+    const repairs = Array.from({ length: 600 }, (_, index) => `- ${codePath(`${directory}Image ${index}.md`)}: image 1 of 1 (line 3).`);
+    const intro = 'Changes on hold until their checks pass.';
+    const tail = `\n<!-- head: sha=${'a'.repeat(40)} since=2026-02-01T00:00:00Z checks=ci -->\n`;
+    assert.ok(repairs.join('\n').length > 65_536);
+
+    const body = suspendedPullRequestBody(intro, paths, repairs, tail);
+    assert.ok(body.length <= 65_536, `Suspended body is ${body.length} characters`);
+    assert.ok(body.endsWith(tail));
+    const [files, notes] = body.split('\nImages converted to links or removed:\n') as [string, string];
+    const listed = files.split('\n').filter((line) => line.startsWith('- '));
+    assert.equal(listed.at(-1), `- and ${paths.length - listed.length + 1} more`);
+    const noted = notes.split('\n').filter((line) => line.startsWith('- '));
+    const shown = noted.length - 1;
+    assert.ok(shown < repairs.length);
+    assert.equal(noted.at(-1), `- and ${repairs.length - shown} more`);
+    assert.deepEqual(noted.slice(0, shown), repairs.slice(0, shown));
   });
 
   it('writes every name in the summary as one code span on its line', () => {

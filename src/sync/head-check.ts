@@ -81,16 +81,23 @@ const LISTED_PATHS = 200;
 
 /** Limit the file list and count omitted paths. Keep each name on one line to protect the hidden notes. */
 export function pullRequestPathLines(paths: readonly string[], budget = Infinity): string[] {
+  return fittedLines(paths.slice(0, LISTED_PATHS).map((path) => `- ${codePath(path)}`), paths.length, budget);
+}
+
+/**
+ * The first of `items` list lines that fit in `budget` characters (joined by line breaks), and `- and N more` for the
+ * rest of `total`.
+ */
+export function fittedLines(items: readonly string[], total: number, budget = Infinity): string[] {
   const lines: string[] = [];
-  for (const path of paths.slice(0, LISTED_PATHS)) {
-    const line = `- ${codePath(path)}`;
-    const remaining = paths.length - lines.length - 1;
+  for (const line of items) {
+    const remaining = total - lines.length - 1;
     const countLength = remaining === 0 ? 0 : `\n- and ${remaining} more`.length;
     if (line.length + countLength > budget) break;
     lines.push(line);
     budget -= line.length + 1;
   }
-  if (lines.length < paths.length) lines.push(`- and ${paths.length - lines.length} more`);
+  if (lines.length < total) lines.push(`- and ${total - lines.length} more`);
   return lines;
 }
 
