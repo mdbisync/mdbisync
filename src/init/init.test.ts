@@ -131,6 +131,20 @@ test('init reports edits to an earlier workflow and preserves it', async (t) => 
   }
 });
 
+test('init preserves a customized pre-commit workflow', async (t) => {
+  const cwd = await fixture(t);
+  assert.equal((await runCli(flags, { cwd })).exitCode, 0);
+  const path = join(cwd, '.github/workflows/pre-commit.yml');
+  const edited = `# Repository-specific hook settings\n${await readFile(path, 'utf8')}`;
+  await writeFile(path, edited);
+
+  const result = await runCli([...flags, '--lfs'], { cwd });
+  assert.equal(result.exitCode, 2, result.stderr);
+  assert.match(result.stderr, /^init: existing workflow differs: pre-commit\.yml\n/);
+  assert.equal(await readFile(path, 'utf8'), edited);
+  await assert.rejects(stat(join(cwd, '.gitattributes')), { code: 'ENOENT' });
+});
+
 test('init refuses to enable project creation on a known release that lacks the action input', async (t) => {
   const cwd = await fixture(t);
   const result = await runCli(['init', '--release-sha', '7931bd5f1d8b457fe1d51ddff8991e2c59f24503', '--create-projects'], { cwd });

@@ -129,7 +129,7 @@ jobs:
             exit 1
           fi
           if [[ -z "$base" ]] || ! base=$(git rev-parse --verify --quiet "$base^{commit}") || ! git merge-base "$base" HEAD > /dev/null; then
-            echo 'Checking every file: this checkout lacks the base to compare with.'
+            echo 'Checking every file: no usable pull request base.'
           elif ! git diff --quiet "$base...HEAD" -- .pre-commit-config.yaml; then
             # New hooks or a new hook release can change what every file needs.
             echo 'Checking every file: the branch changes .pre-commit-config.yaml.'

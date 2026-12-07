@@ -66,7 +66,7 @@ describe('pre-commit template: file selection in both hook passes', () => {
     git(dir, 'clone', '--quiet', remote, seed);
     git(seed, 'checkout', '--quiet', '-b', 'main');
     // Files on the default branch the hooks would fix if they saw them.
-    const files: Record<string, string> = { '.pre-commit-config.yaml': CONFIG, 'fix.mjs': FIX, 'check.mjs': CHECK, 'old.md': '# Draft\n', 'notes.txt': 'Notes\n', 'page.md': '# Page\n' };
+    const files: Record<string, string> = { '.pre-commit-config.yaml': CONFIG, 'fix.mjs': FIX, 'check.mjs': CHECK, 'old.md': '# Draft\n', 'notes.txt': 'Notes\n', 'page.md': '# Page\n', 'guide.md': '# Guide[^1]\n\n[^1]: Note.\n' };
     for (const [name, text] of Object.entries(files)) await writeFile(join(seed, name), text);
     git(seed, 'add', '.');
     git(seed, 'commit', '--quiet', '-m', 'Base');
@@ -81,7 +81,7 @@ describe('pre-commit template: file selection in both hook passes', () => {
     await branch('one-page', { 'page.md': '# Draft page\n' });
     await branch('no-markdown', { 'notes.txt': 'More notes\n' });
     await branch('footnote', { 'page.md': '# Draft page[^1]\n\n[^1]: Note.\n' });
-    await branch('dispatch-finding', { 'old.md': '# Ready\n', 'page.md': '# Page[^1]\n\n[^1]: Note.\n' });
+    await branch('dispatch-finding', { 'old.md': '# Ready\n' });
     await branch('config-change', { '.pre-commit-config.yaml': `${CONFIG}# A new hook release.\n` });
     // The default branch moves on after the branches left it.
     git(seed, 'checkout', '--quiet', 'main');
@@ -162,16 +162,19 @@ describe('pre-commit template: file selection in both hook passes', () => {
     const selection = steps.find((step) => step.name === 'Choose the files to check');
     assert.equal(selection?.if, "${{ github.event_name == 'pull_request' }}");
     assert.deepEqual(selection.env, { BASE_SHA: '${{ github.event.pull_request.base.sha }}' });
+    for (const name of ['Run the hooks and collect fixes', 'Check the fixed files in the same job']) {
+      assert.equal(steps.find((step) => step.name === name)?.env?.FROM_REF, '${{ steps.files.outputs.from }}');
+    }
 
     const ci = await runner('dispatch-branch', 'dispatch-finding');
     // The selection step is skipped on dispatch, so its output is empty.
     const first = await ci.step('Run the hooks and collect fixes', '');
     assert.equal(first.status, 0, first.log);
-    assert.deepEqual(first.seen, ['old.md', 'page.md']);
+    assert.deepEqual(first.seen, ['guide.md', 'old.md', 'page.md'], first.log);
     const second = await ci.step('Check the fixed files in the same job', '');
     assert.equal(second.status, 1, second.log);
-    assert.match(second.log, /page\.md: footnote/);
-    assert.deepEqual(second.seen, ['old.md', 'page.md']);
+    assert.match(second.log, /guide\.md: footnote/);
+    assert.deepEqual(second.seen, ['guide.md', 'old.md', 'page.md'], second.log);
   });
 
   it('a branch that changes the pre-commit configuration checks every file', async () => {
@@ -180,7 +183,7 @@ describe('pre-commit template: file selection in both hook passes', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /the branch changes \.pre-commit-config\.yaml/);
     assert.equal(ci.choose(git(dir, '--git-dir', remote, 'rev-parse', 'main')), '');
-    assert.deepEqual((await ci.step('Run the hooks and collect fixes', '')).seen, ['old.md', 'page.md']);
+    assert.deepEqual((await ci.step('Run the hooks and collect fixes', '')).seen, ['guide.md', 'old.md', 'page.md']);
   });
 
   it('a pull request base must be a full commit SHA', async () => {
@@ -195,6 +198,6 @@ describe('pre-commit template: file selection in both hook passes', () => {
   it('a base the checkout lacks, as for some forks, checks every file', async () => {
     const ci = await runner('fork', 'one-page');
     assert.equal(ci.choose('f'.repeat(40)), '');
-    assert.deepEqual((await ci.step('Run the hooks and collect fixes', '')).seen, ['old.md', 'page.md']);
+    assert.deepEqual((await ci.step('Run the hooks and collect fixes', '')).seen, ['guide.md', 'old.md', 'page.md']);
   });
 });

@@ -1401,20 +1401,17 @@ never passes.
 ### In CI
 
 Copy [examples/pre-commit.yml](../examples/pre-commit.yml) to
-`.github/workflows/pre-commit.yml` in the synchronized repository. On every
-pull request it runs the whole pre-commit configuration on the files the
-pull request changes, commits the fixes to the pull request branch and runs
-the checks again on those files, so the branch reaches `main` in Linear's
-form. Details:
+`.github/workflows/pre-commit.yml` in the synchronized repository. It runs
+the whole pre-commit configuration and can commit fixes to a pull request
+branch so the files reach `main` in Linear's form.
 
 - The files are those changed between the pull request's base and its head
   (`pre-commit run --from-ref <base> --to-ref HEAD`). Both hook passes use
   `--all-files` on every dispatch, when a pull request changes
   `.pre-commit-config.yaml`, or when its base is unavailable in the checkout.
-- Files the pull request does not change are left to the sync, which lints
-  every mapped file before it writes to Linear. A finding in such a file
-  caused by another file (an image the pull request deletes, a new title
-  that collides with an existing one) shows up there, after the merge.
+- The sync also lints every mapped file before writing to Linear. It can
+  catch cross-file findings missed by a changed-files run, such as a broken
+  image link in an unchanged file.
 
 - The hooks are the pull request's own code, so they run in the
   `pre-commit hooks` job, which can only read the repository and holds no
@@ -1430,8 +1427,8 @@ form. Details:
   prints a ready-to-apply patch.
 - The jobs use the exact head of the pull request; if the branch moves
   before the push, the push fails without overwriting the newer commits.
-- It dispatches this workflow again on the fixing commit so the
-  `pre-commit` check comes from a real run on that head.
+- The publish job dispatches this workflow again on the fixing commit.
+  Findings in any tracked file can fail the `pre-commit` check on that head.
   Dispatch runs only verify the fixed head: if hooks change it again, the
   run fails with a patch instead of pushing or dispatching again. A pull
   request without fixes shows `pre-commit fixes` as skipped.
@@ -1450,9 +1447,10 @@ form. Details:
   every check that ran on the pull request's earlier heads
   ([the sync pull request](usage.md#the-sync-pull-request)).
 
-Dispatch runs must enforce the same checks as pull-request runs; do not make
-their tests optional through dispatch inputs or event conditions. The sync
-counts a check by its name and the GitHub Actions App, whichever event ran
-it ([the sync pull request](usage.md#the-sync-pull-request)).
-Updating the formatter example requires enabling its `workflow_dispatch`
-trigger on the default branch too.
+Keep the configured hooks required on both triggers. The sync counts a
+check by its name and the GitHub Actions App, whichever event ran it
+([the sync pull request](usage.md#the-sync-pull-request)). Rerun `mdbisync init`
+with the same release pin to upgrade the previous unedited generated workflow,
+or apply the example's changes to your customized copy. Include the updated
+`workflow_dispatch` trigger on the default branch and remove the former
+`base` input from dispatch scripts.

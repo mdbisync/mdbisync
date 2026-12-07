@@ -1,4 +1,5 @@
 // Repository setup is local: validate the entire change before writing files.
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseDocument, isMap, isScalar, isSeq } from 'yaml';
@@ -18,7 +19,7 @@ export const INIT_USAGE = `Usage: mdbisync init --release-sha <40-character SHA>
   --lfs | --no-lfs                         Store embedded files in Git LFS (.gitattributes)
   --create-projects                       Enable creation of missing Linear projects
 The release must be ${MINIMUM_RELEASE.version} or later: the workflows use its action inputs.
-Existing files are preserved; conflicting values must be resolved first.
+Custom files are preserved. Resolve any conflicts before running init again.
 `;
 
 /** The flags `init` accepts: the ones that take a value, then the security and the Git LFS choices. */
@@ -43,6 +44,8 @@ export const LFS_ATTRIBUTES: readonly string[] = [
 // workflow so a custom comment or a change to a workflow setting still conflicts.
 const EARLIER_VARIABLE_COMMENT = '# Needs: repository variables MDBISYNC_APP_CLIENT_ID and MDBISYNC_LINEAR_CLIENT_ID.\n';
 const VARIABLE_COMMENT = '# Needs: variables MDBISYNC_APP_CLIENT_ID and MDBISYNC_LINEAR_CLIENT_ID,\n# in the repository or in the mdbisync environment.\n';
+// Match the exact generated pre-commit workflow that supported a dispatch base.
+const EARLIER_PRE_COMMIT_SHA256 = '06325e26a750f13a0d73c4ad9704b63dd5efb3e3e681f629b0690077c1ff3aa2';
 
 function enableProjectCreation(workflow: string): string {
   return workflow.replace(/^( +)security-step: (?:stage|apply)$/gm, '$&\n$1create-projects: true');
@@ -227,6 +230,9 @@ export async function runInit(args: readonly string[], options: InitOptions = {}
           const optedIn = enableProjectCreation(generated);
           if (before === optedIn) return before;
           if (before === generated) return settings.createProjects ? optedIn : before;
+        }
+        if (name === 'pre-commit.yml' && createHash('sha256').update(before).digest('hex') === EARLIER_PRE_COMMIT_SHA256) {
+          return pinned;
         }
         throw new InitError(message('init.workflow-differs', { name }));
       });
