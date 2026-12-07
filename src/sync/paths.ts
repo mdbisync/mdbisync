@@ -156,6 +156,13 @@ export function keptPath(folder: string, occupied: ReadonlySet<string>, previous
   return previous;
 }
 
+/** Whether a file already represents its document's title, including a retained name for an untitled document. */
+export function titleNamesFile(folder: string, title: string, id: string, path: string, tail: boolean): boolean {
+  const occupied = new Set<string>();
+  return (isUntitled(title) && keptPath(folder, occupied, path) === path)
+    || documentPath(folder, title, id, occupied, path, undefined, tail) === path;
+}
+
 /** Whether `name` is exactly how `encode` writes another title, so a capture reads it as that title. */
 function encodesAnother(name: string, encode: (title: string) => string, atRoot: boolean): boolean {
   let decoded: string;

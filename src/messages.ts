@@ -187,6 +187,7 @@ export const MESSAGES = {
   // Linear and its storage.
   'linear.cleanup-not-exclusive': 'token cleanup requires exclusive use of the Linear app',
   'linear.comment-mismatch': 'Comment identity does not match its document',
+  'linear.missing-child-check': 'Linear did not return the child page check',
   'linear.updated-comment-mismatch': 'Updated comment identity does not match',
   'linear.created-comment-mismatch': 'Created comment identity does not match',
   'linear.no-upload-target': '{operation}: Linear returned no upload target',
