@@ -113,9 +113,11 @@ project, and every folder below inherits both. Files in folders between the
 team folder and a project folder are team documents. Deeper folders become
 pages, with their files' documents under them: `notes/guides/install.md`
 under a project folder `notes/` is the document `install` under the page
-`guides`. A folder's `README.md` is its page's text; a folder without one
-gets a page with only its name as a heading, and the page goes to the trash
-when the folder is gone. Linear nests pages five levels deep, so below the
+`guides`. A folder's `README.md` is its page's text. Without one, a file
+beside the folder with exactly its name is (`guides.md` beside `guides/`);
+with both, the `README.md` is the text and the file beside it is left out and
+reported. A folder with neither gets a page with only its name as a heading,
+and the page goes to the trash when the folder is gone. Linear nests pages five levels deep, so below the
 fourth folder the rest of the path stays in the title:
 `notes/a/b/c/d/e/f.md` is the document `e/f` under the page `d`. Only `.md`
 files with text content are synchronized; files above every annotated folder

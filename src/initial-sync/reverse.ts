@@ -29,7 +29,7 @@ import { fixLinearText, joinFile, linkedFileCheck, splitFile } from '../format/i
 import { MarkdownLimitError, linearMarkersAsText, markdownBaseline } from '../format/markdown.ts';
 import { LinearError, type LinearDocument } from '../linear/index.ts';
 import { ANNOTATION_FILE, folderOf, nearestZone } from '../mapping/annotations.ts';
-import { isGeneratedHeading } from '../mapping/nesting.ts';
+import { folderTitle, isGeneratedHeading } from '../mapping/nesting.ts';
 import { type MappedDocument, type Place, type RepositoryMapping, loadMapping } from '../mapping/index.ts';
 import {
   type GitHubRepository,
@@ -81,7 +81,7 @@ import { type NestedDocument, nestedPlaces } from '../sync/nested-places.ts';
 import { conflictsIn, documentPath, pathKey, titleFile } from '../sync/paths.ts';
 import { testStopAfterDocuments } from '../test-hooks.ts';
 import { FINAL_IDS_MESSAGE, PROGRESS_BATCH, type WriteStop, keptAnnotationTrailer, readKeptAnnotations } from './confirm.ts';
-import { type LeftOutEntry, type PageEntry, type PlanInput, annotatedPlaces, listedTitlePaths, placeKey, planInitialSync, touchedTitles } from './plan.ts';
+import { type LeftOutEntry, type PageEntry, type PlanInput, SEGMENT, annotatedPlaces, listedTitlePaths, placeKey, planInitialSync, touchedTitles } from './plan.ts';
 import { linksTakenInFromLinear, pathLinks, readPlainLinkProvenance } from './provenance.ts';
 import { readPlanSources } from './run.ts';
 import { checkFileTargets, FileTargetsAddedError } from './uploads.ts';
@@ -182,8 +182,9 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
   // By title path, as the plan finds them: a page's own title is not its title.
   const changed = [...new Map(input.places.flatMap(({ place, documents }) => {
     const titlePath = listedTitlePaths(documents);
+    const key = listedTitlePaths(documents, SEGMENT);
     return documents
-      .filter((document) => !document.trashed && document.archivedAt === null && touched(place, titlePath(document)))
+      .filter((document) => !document.trashed && document.archivedAt === null && touched(place, key(document)))
       .map((document) => [document.id, { path: plainPath(titlePath(document), place), title: titlePath(document), place, documentId: document.id }] as const);
   })).values()];
   const changedIds = new Set(changed.map((entry) => entry.documentId));
@@ -317,6 +318,10 @@ export function planLinearToGit(input: ReversePlanInput): ReversePlan {
     result.create.push({ path, title: entry.title, place: entry.place, documentId: entry.documentId, fileTitle: posix.relative(zone, path).slice(0, -'.md'.length) });
     occupied.add(path);
   }
+  // A path a document takes again (a suffixed folder of a page whose title another page has, from an earlier import)
+  // is written, not removed: the record applies removals after the files.
+  const written = new Set(result.create.map((entry) => entry.path));
+  result.remove = result.remove.filter((path) => !written.has(path));
   result.overwrite.sort((a, b) => compare(a.path, b.path));
   result.create.sort((a, b) => compare(a.path, b.path));
   result.remove.sort(compare);
@@ -362,9 +367,10 @@ export async function planLinearToGitFromRepository(context: RunContext, securit
 }
 
 /**
- * Shows the hooks the title of each file the plan creates, at the path it would name. A title they refuse, or have
- * no answer for, takes its entry out of `plan.create`; the document is held under a name made from its id, which
- * never lands on a tree path or another planned file.
+ * Shows the hooks the title of each file the plan creates, at the path it would name, and the folder name of each
+ * page with only its heading. A title they refuse, or have no answer for, takes its entry out of `plan.create` (or
+ * `plan.pages`, with the documents below it); the document is held under a name made from its id, which never
+ * lands on a tree path or another planned file.
  */
 async function screenNewTitles(
   context: RunContext,
@@ -377,15 +383,36 @@ async function screenNewTitles(
   const occupied = new Set([...treePaths, ...plan.overwrite.map((entry) => entry.path), ...plan.create.map((entry) => entry.path)]);
   const screened: ReverseEntry[] = [];
   const held: Array<{ path: string; rule: TitleLeftOutRule; documentId: string }> = [];
+  // A page with only its heading has no file, but its title is its folder's name, recorded in the state: it is
+  // screened as capture screens a folder name, with the titles above it. A refused one is reported by its id, and
+  // so is every document below it.
+  const refused = new Map<string, TitleLeftOutRule>();
+  const keptPages: PageEntry[] = [];
+  for (const page of [...(plan.pages ?? [])].sort((a, b) => compare(a.folder, b.folder))) {
+    const above = [...refused.keys()].find((folder) => page.folder.startsWith(`${folder}/`));
+    const findings = above !== undefined ? undefined : await checkTitle(gate, `${page.folder}/${ANNOTATION_FILE}`, page.folder.split('/').map(folderTitle).join('\n'));
+    if (findings?.length === 0) {
+      keptPages.push(page);
+      continue;
+    }
+    const rule = above !== undefined ? refused.get(above) as TitleLeftOutRule : findings === null ? 'security-unchecked' : 'security-hook';
+    refused.set(page.folder, rule);
+    const zone = nearestZone(context.mapping.zones, page.folder);
+    const path = documentPath(zone === undefined ? '' : zone.projectFolder ?? zone.teamFolder, page.documentId, page.documentId, occupied);
+    occupied.add(path);
+    held.push({ path, rule, documentId: page.documentId });
+  }
+  if (plan.pages !== undefined) plan.pages = keptPages;
   for (const entry of plan.create) {
-    const findings = await checkTitle(gate, entry.path, entry.title);
+    const under = [...refused].find(([folder]) => entry.path.startsWith(`${folder}/`));
+    const findings = under !== undefined ? undefined : await checkTitle(gate, entry.path, entry.title);
     if (findings?.length === 0) {
       screened.push(entry);
       continue;
     }
     const path = documentPath(folders.get(placeKey(entry.place)) ?? '', entry.documentId, entry.documentId, occupied);
     occupied.add(path);
-    held.push({ path, rule: findings === null ? 'security-unchecked' : 'security-hook', documentId: entry.documentId });
+    held.push({ path, rule: under !== undefined ? under[1] : findings === null ? 'security-unchecked' : 'security-hook', documentId: entry.documentId });
   }
   plan.create = screened;
   return held;
@@ -556,7 +583,10 @@ async function confirmWithGate(context: RunContext, options: ReverseOptions, gat
       unpushed = 0;
       return true;
     }
-    const next = await commitIds(git, expected.ids, ids, identity, { message: initialSyncProgressMessage(fetched.tracked, 'linear-to-git'), always: true });
+    // A folder page recorded without a text whose README this run took leaves folders.json (one id, one store).
+    const filed = new Set([...ids.values()].map((entry) => entry.id));
+    const folders = new Map([...(await readFolders(git, expected.ids))].filter(([, entry]) => !filed.has(entry.id)));
+    const next = await commitIds(git, expected.ids, ids, identity, { message: initialSyncProgressMessage(fetched.tracked, 'linear-to-git'), always: true, folders });
     const pushed = await pushAtomic(git, options.config, [{ ref: stateRef(options.config, 'ids'), expected: expected.ids, next }]);
     if (!pushed.ok) return false;
     expected.ids = next;
@@ -1004,6 +1034,9 @@ async function confirmWithGate(context: RunContext, options: ReverseOptions, gat
       (through !== null && through !== (await readCaptureCursor(git, expected.ids, commit, context.pushedKey))) || previousKept.size !== kept.length || kept.some((path) => !previousKept.has(path));
     // The pages of folders without a text are recorded as the folders' pages, as the other direction records them.
     const folders = await readFolders(git, expected.ids);
+    // A page recorded with only its heading that has a text now is its README's document: its folder entry goes.
+    const filed = new Set([...finalIds.values()].map((entry) => entry.id));
+    for (const [folder, entry] of folders) if (filed.has(entry.id)) folders.delete(folder);
     for (const page of plan.pages) if (![...folders.values()].some((entry) => entry.id === page.documentId)) folders.set(page.folder, { id: page.documentId });
     const idsCommit = await commitIds(git, expected.ids, finalIds, identity, {
       folders,

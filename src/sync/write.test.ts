@@ -633,6 +633,17 @@ describe('sync: the tracked branch to Linear', () => {
     await assertConverged();
   });
 
+  it('a README that names another project moves the pages of its subfolders without a README too', async () => {
+    await commit({ 'eng/notes/topics/one.md': `# One\n\nThe first. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const page = await pageOf('eng/notes/topics');
+    await commit({ 'eng/notes/README.md': `---\nlinear-project: Archive\n---\n\n# Field notes\n\n${CANARY}\n` });
+    const moved = await sync();
+    assert.deepEqual(moved.report.sync?.failed, []);
+    assert.equal(page.projectId, 'project-archive');
+    assert.equal((await documentOf('eng/notes/topics/one.md')).projectId, 'project-archive');
+  });
+
   it('L2-08: a README that names another project moves all its documents there', async () => {
     const before = await Promise.all(['eng/notes/README.md', 'eng/notes/figure.md', 'eng/notes/plan.md', 'eng/notes/review.md'].map(documentOf));
     await commit({ 'eng/notes/README.md': `---\nlinear-project: Archive\n---\n\n# Field notes\n\n${CANARY}\n` });
@@ -973,6 +984,33 @@ describe('sync: the tracked branch to Linear', () => {
     assert.deepEqual(next.report.sync?.failed ?? [], []);
   });
 
+  it('a page renamed in Linear while the run takes it out of the way of a restore keeps its new title', async () => {
+    const path = 'eng/notes/a/b/c/d/page.md';
+    await commit({ 'eng/notes/a/README.md': `# a\n\nThe folder's text. ${CANARY}\n`, [path]: `# Page\n\nFour folders down. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const a = await documentOf('eng/notes/a/README.md');
+    const page = await documentOf(path);
+    const trashedAt = new Date(Date.now() + 60_000).toISOString();
+    const below = new Set([a.id]);
+    for (const at of below) for (const document of world.linear.documents) if (document.parentDocumentId === at) below.add(document.id);
+    for (const document of world.linear.documents) {
+      if (document.id === a.id) Object.assign(document, { trashed: true, archivedAt: trashedAt, updatedAt: trashedAt });
+      else if (below.has(document.id)) Object.assign(document, { archivedAt: trashedAt, archivedWith: a.id });
+    }
+    await commit({}, [['eng/notes/a', 'eng/notes/x/a']]);
+    // Someone renames the deepest page once it is back, before the run moves it out of the way.
+    world.linear.beforeQuery = (operation) => {
+      if (operation !== 'ListDocuments' || world.linear.documents.find((document) => document.id === a.id)?.trashed === true) return;
+      delete world.linear.beforeQuery;
+      Object.assign(page, { title: 'Renamed' });
+      touch(page);
+    };
+    const restored = await sync();
+    assert.equal(restored.result.exitCode, 0, restored.result.stderr);
+    assert.deepEqual(restored.report.sync?.failed ?? [], []);
+    assert.equal(page.title, 'Renamed');
+  });
+
   for (const [label, to] of [['in its project', 'eng/notes/x/y/a'], ['to another project', 'combined/x/y/a']] as const) {
     it(`a five-level tree without READMEs git moves two levels deeper ${label} leaves its gone folders' pages first, then moves`, async () => {
       const path = 'eng/notes/a/b/c/d/page.md';
@@ -1049,6 +1087,29 @@ describe('sync: the tracked branch to Linear', () => {
     ]);
     assert.deepEqual(report.sync?.trashed, ['eng/notes/guides/install.md']);
     assert.deepEqual([page.trashed, upgrade.trashed, upgrade.parentDocumentId], [undefined, undefined, page.id]);
+  });
+
+  it('a removed folder\'s page someone put a page under after the run listed them is not trashed with it', async () => {
+    await commit({
+      'eng/notes/guides/README.md': `# Guides\n\nHow to do things. ${CANARY}\n`,
+      'eng/notes/guides/install.md': `# Install\n\nRun the installer. ${CANARY}\n`,
+      'eng/notes/other.md': `# Other\n\nElsewhere. ${CANARY}\n`,
+    });
+    assert.equal((await sync()).result.exitCode, 0);
+    const page = await documentOf('eng/notes/guides/README.md');
+    const other = await documentOf('eng/notes/other.md');
+    await commit({ 'eng/notes/guides/README.md': null, 'eng/notes/guides/install.md': null });
+    // Someone moves a page under the folder's page while the run writes, after its listing, before its trash.
+    world.linear.beforeQuery = (operation, variables) => {
+      if (operation === 'GetDocument' && variables.id === page.id) {
+        delete world.linear.beforeQuery;
+        other.parentDocumentId = page.id;
+      }
+    };
+    const { result, report } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.sync?.skipped, [{ path: 'eng/notes/guides/README.md', reason: 'pages-remain' }]);
+    assert.deepEqual([page.trashed, other.trashed], [undefined, undefined]);
   });
 
   it('a removed folder\'s page someone wrote in since it was made stays, for capture to take in', async () => {
@@ -1438,6 +1499,101 @@ describe('sync: the tracked branch to Linear', () => {
       await settled();
     });
 
+    it('a folder with a README git moves to another project counts its page once in that project\'s capacity', async () => {
+      await commit({ 'eng/notes/topics/README.md': readme('topics'), 'eng/notes/topics/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await documentOf('eng/notes/topics/README.md');
+      const handbook = world.linear.documents.find((d) => d.title === 'guide')!.projectId;
+      await commit({}, [['eng/notes/topics', 'combined/topics']]);
+      const moved = await sync();
+      assert.equal(moved.result.exitCode, 0, moved.result.stderr);
+      // The folder's page and its one document arrive there: two, not three.
+      const planned = (moved.report.capacity as Array<{ place: { project?: string }; planned: number }>).find((c) => c.place.project === 'Handbook')?.planned;
+      assert.deepEqual([page.projectId, planned], [handbook, 2]);
+      await settled();
+    });
+
+    it('a README in a capture-suffixed folder goes to the trash when git removes that folder', async () => {
+      await commit({ 'eng/notes/guides/one.md': file('one') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const projectId = (await pageOf('eng/notes/guides')).projectId as string;
+      const now = new Date().toISOString();
+      // A second page with the same title, made in Linear: capture gives it a suffixed folder.
+      world.linear.documents.push({ id: 'second-guides', title: 'guides', projectId, createdAt: now, updatedAt: now, content: `# guides\n\nAnother page with the same title. ${CANARY}\n` });
+      world.linear.documents.push({ id: 'second-child', title: 'child', projectId, parentDocumentId: 'second-guides', createdAt: now, updatedAt: now, content: `# child\n\nUnder the second page. ${CANARY}\n` });
+      await settle();
+      const suffixed = Object.keys(await ids()).find((path) => path.startsWith('eng/notes/guides~') && path.endsWith('/README.md'));
+      assert.ok(suffixed !== undefined);
+      await commit({ [suffixed]: null, [`${suffixed.slice(0, -'/README.md'.length)}/child.md`]: null });
+      await settle();
+      assert.deepEqual(world.linear.documents.filter((d) => d.id === 'second-guides' || d.id === 'second-child').map((d) => d.trashed ?? false), [true, true]);
+    });
+
+    it('a run killed after an ids push, before a removed README\'s page is rewritten, still rewrites it later', async () => {
+      await commit({ 'eng/notes/guides/README.md': readme('guides'), 'eng/notes/guides/install.md': file('install') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const page = await documentOf('eng/notes/guides/README.md');
+      // A new folder gives the pass a step: the ids are pushed before any write.
+      await commit({ 'eng/notes/guides/README.md': null, 'eng/notes/other/x.md': file('x') });
+      const refs = ['refs/mdbisync/ids', 'refs/mdbisync/linear', 'refs/heads/main'];
+      const rev = (ref: string) => fixture.remote.text(['rev-parse', ref]).then((text) => text.trim());
+      let snapshot: string[] | undefined;
+      const request = fakeFetch(world);
+      fetchOverride = async (input, init) => {
+        const body = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { id?: string } } : undefined;
+        if (snapshot === undefined && body?.operationName === 'GetDocument' && body.variables?.id === page.id) snapshot = await Promise.all(refs.map(rev));
+        // Killed at the page's re-read: Linear gets nothing more, and the state stays as it was pushed then.
+        if (snapshot !== undefined && body !== undefined) return new Response(JSON.stringify({ errors: [{ message: 'Limited', extensions: { code: 'RATELIMITED' } }] }), { status: 429, headers: { 'retry-after': '120' } });
+        return request(input, init);
+      };
+      await sync();
+      fetchOverride = undefined;
+      assert.ok(snapshot !== undefined, 'the run did not reach the page');
+      for (const [index, ref] of refs.entries()) await fixture.remote.run(['update-ref', ref, snapshot[index]!]);
+      assert.equal(page.content, readme('guides'));
+      await settle();
+      assert.equal(page.content, '# guides\n');
+      assert.equal(await show('refs/heads/main:eng/notes/guides/README.md').catch(() => null), null);
+      await settled();
+    });
+
+    it('a run stopped inside the placement pass still reports the pass\'s failed steps', async () => {
+      await commit({ 'eng/notes/alpha/one.md': file('one'), 'eng/notes/beta/two.md': file('two') });
+      world.linear.writes.reject = (operation, variables) => operation === 'CreateDocument' && (variables.input as { title?: string } | undefined)?.title === 'alpha';
+      stopAt('CreateDocument', 2);
+      const stopped = await sync();
+      fetchOverride = undefined;
+      delete world.linear.writes.reject;
+      assert.equal(stopped.result.exitCode, INCOMPLETE_EXIT_CODE, stopped.result.stderr);
+      assert.deepEqual(stopped.report.sync?.failed.map((entry) => entry.path), ['eng/notes/alpha']);
+    });
+
+    it('a run stopped after it took a page out of the way of a deeper move does not read it as moved; the next puts it back', async () => {
+      const path = 'eng/notes/a/b/c/d/page.md';
+      await commit({ [path]: file('page') });
+      assert.equal((await sync()).result.exitCode, 0);
+      const a = await pageOf('eng/notes/a');
+      const page = await documentOf(path);
+      await commit({}, [['eng/notes/a', 'eng/notes/x/a']]);
+      // Stopped at the deeper move itself: the page waits at the top level.
+      stopAt('UpdateDocument', a.id);
+      const stopped = await sync();
+      fetchOverride = undefined;
+      assert.equal(stopped.result.exitCode, INCOMPLETE_EXIT_CODE, stopped.result.stderr);
+      assert.equal(page.parentDocumentId ?? null, null);
+      const parked = async () => JSON.parse(await show('refs/mdbisync/ids:parked.json').catch(() => '{}')) as Record<string, string>;
+      assert.deepEqual(await parked(), { [page.id]: (await pageOf('eng/notes/a/b/c/d')).id });
+      // The next capture reads it where it was, not at the top level; the run puts it where git has it.
+      const next = await sync();
+      assert.equal(next.result.exitCode, 0, next.result.stderr);
+      assert.deepEqual(next.report.sync?.failed ?? [], []);
+      assert.deepEqual([next.report.capture?.changed, next.report.capture?.removed], [[], []]);
+      assert.deepEqual(await parked(), {});
+      const after = await documentOf('eng/notes/x/a/b/c/d/page.md');
+      assert.deepEqual([after.id, after.title, after.parentDocumentId], [page.id, 'd/page', (await pageOf('eng/notes/x/a/b/c')).id]);
+      await settled();
+    });
+
     it('a run stopped at a folder page\'s rename keeps the folder\'s record at the old folder', async () => {
       await commit({ 'eng/notes/topics/one.md': file('one') });
       assert.equal((await sync()).result.exitCode, 0);
@@ -1668,6 +1824,30 @@ describe('sync: the tracked branch to Linear', () => {
     await assertConverged();
   });
 
+  it('a link written to the id reserved for a new folder README\'s page still names that page after a deferred pass', async () => {
+    await commit({
+      'eng/notes/alpha/one.md': `# One\n\nThe first. ${CANARY}\n`,
+      'eng/notes/beta/README.md': `# Beta\n\nThe beta folder. ${CANARY}\n`,
+      'eng/notes/beta/two.md': `# Two\n\nThe second. ${CANARY}\n`,
+      'eng/notes/index.md': `# Index\n\nSee [beta](beta/README.md). ${CANARY}\n`,
+    });
+    // The pass makes one page this run: beta's waits, and index.md links to the id reserved for it.
+    const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_PLACEMENT_LIMIT: '1' };
+    Object.assign(process.env, hooks);
+    try {
+      assert.equal((await sync()).result.exitCode, 0);
+    } finally {
+      for (const name of Object.keys(hooks)) delete process.env[name];
+    }
+    const index = await documentOf('eng/notes/index.md');
+    const linked = /document\/([^/)#?\s>]+)/.exec(index.content ?? '')?.[1];
+    assert.equal((await ids())['eng/notes/beta/README.md'], undefined);
+    for (let run = 0; run < 4; run += 1) await sync();
+    const beta = await documentOf('eng/notes/beta/README.md');
+    const now = /document\/([^/)#?\s>]+)/.exec(index.content ?? '')?.[1];
+    assert.deepEqual([linked, now], [beta.id, beta.id]);
+  });
+
   it('a placement pass cut by its limit keeps the record partial; the next run goes on though git has nothing new', async () => {
     await commit({
       'eng/notes/alpha/one.md': `# One\n\nThe first. ${CANARY}\n`,
@@ -1690,6 +1870,33 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal(second.report.complete, true);
     const beta = await pageOf('eng/notes/beta');
     assert.equal((await documentOf('eng/notes/beta/two.md')).parentDocumentId, beta.id);
+    await assertTree();
+    await assertConverged();
+  });
+
+  it('the moves out of the way of a deeper move count against the placement limit: the next run goes on', async () => {
+    await commit({ 'eng/notes/a/b/c/d/p.md': `# P\n\nDeep. ${CANARY}\n`, 'eng/notes/e/b/c/d/q.md': `# Q\n\nDeep too. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const [a, e] = [await pageOf('eng/notes/a'), await pageOf('eng/notes/e')];
+    await commit({}, [['eng/notes/a', 'eng/notes/x/a'], ['eng/notes/e', 'eng/notes/x/e']]);
+    // Room for the three planned steps and one more: the first deeper move takes its page out of the way and back
+    // (two more), so the second waits.
+    const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_PLACEMENT_LIMIT: '4' };
+    Object.assign(process.env, hooks);
+    let first;
+    try {
+      first = await sync();
+    } finally {
+      for (const name of Object.keys(hooks)) delete process.env[name];
+    }
+    assert.equal(first.result.exitCode, 0, first.result.stderr);
+    assert.equal(first.report.complete, false);
+    const x = await pageOf('eng/notes/x');
+    assert.deepEqual([a.parentDocumentId, e.parentDocumentId ?? null], [x.id, null]);
+    const second = await sync();
+    assert.equal(second.result.exitCode, 0, second.result.stderr);
+    assert.equal(second.report.complete, true);
+    assert.equal(e.parentDocumentId, x.id);
     await assertTree();
     await assertConverged();
   });

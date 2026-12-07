@@ -90,7 +90,9 @@ document's title path is the titles of the pages above it and its own,
 joined by `/`: in a project mapped to `notes/`, `notes/guides/install.md`
 matches the document `install` under the page `guides`, and also a document
 titled `guides/install` at the top level, as version 1.0 wrote it
-([folder mapping](usage.md#folder-mapping)). A folder's `README.md` matches
+([folder mapping](usage.md#folder-mapping)). Below the top level, a page
+whose own title holds `/` is one step of the path: the page `a/b` matches the
+folder `a%2Fb`, not the page `b` under `a`. A folder's `README.md` matches
 its folder's page, and a page that matches a folder without a `README.md`
 is kept as that folder's page. Titles are compared after Unicode
 normalization (NFC). Documents in trash or archived are ignored.
@@ -103,6 +105,8 @@ created before the first document under it.
 - The oldest live document that names a file the run leaves out stays as
   it is: it is neither overwritten nor trashed. Newer documents with the
   same title go to trash.
+- A page that matches no file keeps the live pages under it that stay; when
+  every page under it goes to trash, it goes with them.
 
 ## Step 1: dry run
 

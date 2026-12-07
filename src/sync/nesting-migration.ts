@@ -50,6 +50,8 @@ export interface ZoneMigrationInput {
   listed: ReadonlyMap<string, ListedDocument>;
   /** Ids reserved for documents a run may not have created yet: one Linear does not list is created, not missing. */
   reservedIds?: ReadonlySet<string>;
+  /** Ids reserved for folder texts with no document yet, by path: their page is made under that id. */
+  reservedTexts?: ReadonlyMap<string, string>;
   /** Plain files git moved or renamed, by path: their own writes move them; the pass moves one only to fit a deeper move. */
   movedFiles?: ReadonlyMap<string, string>;
   /**
@@ -76,6 +78,8 @@ export interface MoveStep {
   folderText: boolean;
   /** The page of a folder without a text yet: a generated heading it still holds follows its new title. */
   heading?: boolean;
+  /** A move to the top level out of the way of a deeper move (`fitSteps`): the page goes where git has it after. */
+  aside?: boolean;
 }
 
 /**
@@ -255,7 +259,8 @@ export function planZoneMigration(input: ZoneMigrationInput, limit: number, newI
       settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, folder.folder, true, true));
       continue;
     }
-    const known = textId ?? existing;
+    // An id reserved for the text (an earlier run wrote links to it before the page was made) is the page's.
+    const known = textId ?? existing ?? (folder.text === undefined ? undefined : input.reservedTexts?.get(folder.text));
     const parent = parentOf(folder.parent);
     if (parent === 'blocked') {
       blockedFolders.add(folder.folder);

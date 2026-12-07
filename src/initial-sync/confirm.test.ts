@@ -109,6 +109,19 @@ describe('confirmed initial sync from git to Linear', () => {
   const readIds = async () => JSON.parse(await show('refs/mdbisync/ids:ids.json')) as Record<string, IdEntry>;
   const live = (world: FakeWorld) => world.linear.documents.filter((d) => d.trashed !== true && d.archivedAt === undefined);
 
+  it('a README added to a folder recorded in folders.json takes its page over on a second run', async () => {
+    const world = fakeWorld();
+    assert.equal((await run(world)).result.exitCode, 0);
+    const page = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/backend']?.id;
+    await fixture.seed({ 'eng/backend/README.md': `# Backend\n\nThe backend. ${CANARY}` });
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.initialSync?.overwritten, ['eng/backend/README.md']);
+    assert.equal((await readIds())['eng/backend/README.md']?.id, page);
+    const folders = JSON.parse(await show('refs/mdbisync/ids:folders.json').catch(() => '{}')) as Record<string, { id: string }>;
+    assert.equal(folders['eng/backend'], undefined);
+  });
+
   it('leaves an over-nested matched document out while initializing valid neighbors', async () => {
     const world = fakeWorld();
     const nested = '> '.repeat(130) + CANARY;
@@ -138,6 +151,8 @@ describe('confirmed initial sync from git to Linear', () => {
     const page = world.linear.documents.find((d) => d.id === backend?.id);
     assert.deepEqual([page?.title, page?.teamId, page?.trashed], ['backend', 'team-eng', undefined]);
     assert.equal(world.linear.documents.find((d) => d.id === ids['eng/backend/notes.md']?.id)?.parentDocumentId, page?.id);
+    // A document under its folder's page has its update time recorded too, so the first capture need not read it.
+    assert.match(await fixture.remote.text(['show', '-s', '--format=%B', 'refs/mdbisync/ids']), new RegExp(`Document-recorded: ${ids['eng/backend/notes.md']?.id} `));
   };
 
   it('leaves out a file whose reference links would be too large written inline, and initializes the rest', { timeout: 120_000 }, async () => {

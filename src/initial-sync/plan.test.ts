@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
-import { type LinearDocument } from '../linear/index.ts';
+import { LINEAR_FACTS, type LinearDocument } from '../linear/index.ts';
 import { type Place, type RepositoryMapping, candidateFiles, collectAnnotations, mapFiles, resolveZones } from '../mapping/index.ts';
 import { type TreeEntry } from '../state/objects.ts';
 import { type PlaceDocuments, annotatedPlaces, planInitialSync } from './plan.ts';
 import { renderDryRun, toPlanReport } from './summary.ts';
+import { planLinearToGit } from './reverse.ts';
+import { rebuildIds } from '../sync/rebuild.ts';
 
 const CANARY = 'kx-0d1e2a3b';
 /** Stands for a secret a Linear member put into a document title. */
@@ -242,5 +244,65 @@ describe('renderDryRun', () => {
     assert.match(renderDryRun(plan), /^\| `eng\/guIde\.md` \| duplicate-title \|  \| `eng\/GUIDE\.md`, `eng\/Guide\.md`, `eng\/guide\.md`, and 2 more \|$/m);
     const reported = toPlanReport(plan, 'git-to-linear', false).leftOutFiles.find((left) => left.path === 'eng/guIde.md');
     assert.equal(reported?.collidesWithMore, 2);
+  });
+});
+
+let made = 0;
+function listed(id: string, title: string, extra: Partial<LinearDocument> = {}): LinearDocument {
+  made += 1;
+  return { id, title, slugId: `s${made}`, icon: null, color: null, documentContentId: null, projectId: null, teamId: 'team-eng', parentId: null, trashed: false, archivedAt: null,
+    createdAt: `2026-01-01T00:00:${String(made).padStart(2, '0')}Z`, updatedAt: '2026-01-01T00:00:00Z', content: '', ...extra };
+}
+const ENG_ZONE = { 'eng/README.md': '---\nlinear-team: ENG\n---\n\n# Engineering\n' };
+
+describe('planInitialSync: nested title paths', () => {
+  it('a page titled a/b and the page b under a stay apart: each in place, neither is created nor trashed', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/a/b/c.md': '# C1\n', 'eng/a%2Fb/c.md': '# C2\n' });
+    const documents = [listed('a', 'a'), listed('b', 'b', { parentId: 'a' }), listed('c1', 'c', { parentId: 'b' }), listed('ab', 'a/b'), listed('c2', 'c', { parentId: 'ab' })];
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents }] });
+    assert.deepEqual({ create: plan.create.map((entry) => entry.path).filter((path) => path !== 'eng/README.md'), trash: plan.trash.map((entry) => entry.documentId) }, { create: [], trash: [] });
+  });
+
+  it('a folder holding only a left-out file plans no new page', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/x/bad.md': '# Bad\n\nA claim.[^1]\n\n[^1]: A source.\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [] }] });
+    assert.deepEqual(plan.newPages, []);
+  });
+
+  it('a folder whose README is left out, with a file that is not, plans its page with only its heading', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/guides/README.md': '# Guides\n\nA claim.[^1]\n\n[^1]: A source.\n', 'eng/guides/setup.md': '# Setup\n' });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [] }] });
+    assert.deepEqual(plan.newPages?.map((page) => page.folder), ['eng/guides']);
+  });
+
+  it('a page whose pages git does not have goes to the trash with them', () => {
+    const tree = mapTree({ ...ENG_ZONE });
+    const plan = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('old', 'old'), listed('kid', 'kid', { parentId: 'old' })] }] });
+    assert.equal(plan.parents, undefined);
+    assert.deepEqual(plan.trash.map((entry) => entry.documentId).sort(), ['kid', 'old']);
+  });
+});
+
+describe('two pages titled guides', () => {
+  const idSuffix = (id: string) => createHash('sha256').update(id).digest('hex').slice(0, 12);
+  const folder = `eng/guides~${idSuffix('second')}`;
+  const files: Record<string, string> = { ...ENG_ZONE, 'eng/guides/README.md': '# Guides\n\nOne.\n', 'eng/guides/Setup.md': '# Setup\n', [`${folder}/README.md`]: '# Guides\n\nTwo.\n', [`${folder}/Other.md`]: '# Other\n' };
+
+  it('an import from Linear run again neither creates nor removes the suffixed folder', () => {
+    const tree = mapTree(files);
+    const documents = [listed('first', 'guides', { content: '# Guides\n\nOne.\n' }), listed('second', 'guides', { content: '# Guides\n\nTwo.\n' }),
+      listed('setup', 'Setup', { parentId: 'first', content: '# Setup\n' }), listed('other', 'Other', { parentId: 'second', content: '# Other\n' })];
+    const plan = planLinearToGit({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents }], treePaths: new Set(Object.keys(files)), read: new Map(documents.map((document) => [document.id, document])) });
+    const created = plan.create.map((entry) => entry.path);
+    assert.deepEqual(plan.remove.filter((path) => created.includes(path)), []);
+  });
+
+  it('a rebuild gives the suffixed folder\'s README its page, not folders.json', async () => {
+    const { mapping } = mapTree(files);
+    const documents = [listed('eng-readme', 'README'), listed('first', 'guides'), listed('second', 'guides'), listed('setup', 'Setup', { parentId: 'first' }), listed('other', 'Other', { parentId: 'second' })];
+    const { ids, folders } = await rebuildIds({ git: undefined as never, record: 'unused' as never, linear: { listDocumentsInPlaces: async () => documents } as never, facts: LINEAR_FACTS,
+      targets: { teams: new Map([['ENG', { id: 'team-eng' }]]), projects: new Map() } as never, allowedPlace: async () => true,
+      documents: mapping.documents.map((document) => ({ ...document, text: files[document.path] as string })), files: new Set(Object.keys(files)), unmapped: [] });
+    assert.deepEqual({ readme: ids.get(`${folder}/README.md`)?.id, folders: [...folders.keys()] }, { readme: 'second', folders: [] });
   });
 });

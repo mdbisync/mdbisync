@@ -21,7 +21,7 @@ import { checkFileTargets, FileTargetsAddedError } from '../initial-sync/uploads
 import { type RunContext } from '../run/preflight.ts';
 import { containersOf } from '../run/capacity.ts';
 import { lineText } from '../run/output.ts';
-import { type CommitIdentity, type FolderIds, type IdEntry, type Git, GitLfsMissingError, lfsPush, lfsRemote, type StateConfig, type StateSnapshot, type Oid, commitTree, commitIds, commitUploads, pushAtomic, stateRef, listTree, parseLfsPointer, readIds, readReservedIds, readSupersededIds, readUploads, signIdsTrailers, signObservation, UPLOADS_REBUILDING } from '../state/index.ts';
+import { type CommitIdentity, type FolderIds, type IdEntry, type Git, GitLfsMissingError, lfsPush, lfsRemote, type StateConfig, type StateSnapshot, type Oid, commitTree, commitIds, commitUploads, pushAtomic, stateRef, listTree, parseLfsPointer, readIds, readParked, readReservedIds, readSupersededIds, readUploads, signIdsTrailers, signObservation, UPLOADS_REBUILDING } from '../state/index.ts';
 import { checkTitle, securityGate, type SecurityGate, type SecurityFinding } from './security.ts';
 import { MARKS, type ConflictNotices, markWritesLinear, noConflictNotices, reconcileDocumentMark, releasedHold, type BlockedFinding } from './marks.ts';
 import { captureCursorTrailer, matchesObservedBody, observedBlobs, observedDigest, observedFields, readCaptureCheckpoints, recordedTime, recordedTrailers, verifiedObservedDigest } from './recorded.ts';
@@ -140,6 +140,10 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
   await dropUnverifiedReleases(git, ids, context.pushedKey, fetched.tracked);
   const uploads = await readUploads(git, state.uploads, context.pushedKey);
   const reserved = await readReservedIds(git, state.ids);
+  // A page a run took to the top level out of the way of a deeper move and has not put back yet (it stopped) is
+  // still under its parent for git: the next write puts it back. Only while it is at the top level.
+  const parked = await readParked(git, state.ids);
+  const parentOf = (doc: LinearDocument): string | null => doc.parentId ?? parked.get(doc.id) ?? null;
   // Parents whose text is only the generated heading: a folder in git, no file.
   const folderIds = await readFolders(git, state.ids);
   const folderById = new Map([...folderIds].map(([folder, {id}]) => [id, folder]));
@@ -331,7 +335,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       for (const doc of docs) {
         const zone = folderFor(doc);
         if (zone === undefined || !live(doc) || retained.has(doc.id)) continue;
-        nested.set(doc.id, {id: doc.id, title: doc.title, parentId: doc.parentId, zone});
+        nested.set(doc.id, {id: doc.id, title: doc.title, parentId: parentOf(doc), zone});
         byNestedId.set(doc.id, doc);
       }
       placement = nestedPlaces({
@@ -355,12 +359,12 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     const ancestorTitles = (doc: LinearDocument): string[] => {
       const titles: string[] = [];
       const seen = new Set([doc.id]);
-      for (let parentId = doc.parentId; parentId !== null && !seen.has(parentId);) {
+      for (let parentId = parentOf(doc); parentId !== null && !seen.has(parentId);) {
         seen.add(parentId);
         const parent = work.get(parentId) ?? listed.get(parentId);
         if (parent === undefined || !live(parent) || placeKeyOf(parent) !== placeKeyOf(doc)) break;
         titles.unshift(parent.title);
-        parentId = parent.parentId;
+        parentId = parentOf(parent);
       }
       return titles;
     };

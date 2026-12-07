@@ -32,6 +32,8 @@ export interface PlacementInput {
   unaccepted?: ReadonlySet<string>;
   /** Ids reserved for documents an earlier run may not have created yet. */
   reservedIds: ReadonlySet<string>;
+  /** The same reservations by repository path: a folder text's page is made under the id its links already name. */
+  reserved?: ReadonlyMap<string, string>;
   newId: () => string;
   limit?: number;
   /**
@@ -69,12 +71,15 @@ export function planPlacement(input: PlacementInput): Placement {
   let left = input.limit ?? MIGRATION_STEPS_PER_RUN;
   const zoneOf = new Map<string, Zone>();
   for (const zone of input.zones.values()) zoneOf.set(zoneFolder(zone), zone);
+  // Every folder above a synchronized file, found once.
+  const above = new Set<string>();
+  for (const path of input.synchronized ?? []) for (let at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) above.add(path.slice(0, at));
   for (const folder of [...input.nesting.keys()].sort()) {
     const zone = zoneOf.get(folder);
     if (zone === undefined) continue;
     const all = input.nesting.get(folder) as ZoneNesting;
     const synchronized = input.synchronized;
-    const holds = (parent: string) => synchronized === undefined || [...synchronized].some((path) => path.startsWith(`${inZoneOf(folder, parent)}/`));
+    const holds = (parent: string) => synchronized === undefined || above.has(inZoneOf(folder, parent));
     // A folder whose text file is left out is a folder without a text here: its page holds only its heading.
     const textSynchronized = (text: string) => synchronized === undefined || synchronized.has(inZoneOf(folder, text));
     const nesting: ZoneNesting = {
@@ -88,6 +93,11 @@ export function planPlacement(input: PlacementInput): Placement {
     for (const path of paths) {
       const id = input.ids.get(inZone(path));
       if (id !== undefined) ids.set(path, id);
+    }
+    const reservedTexts = new Map<string, string>();
+    for (const parent of nesting.folders) {
+      const id = parent.text === undefined ? undefined : input.reserved?.get(inZone(parent.text));
+      if (parent.text !== undefined && id !== undefined) reservedTexts.set(parent.text, id);
     }
     const movedFiles = new Map<string, string>();
     for (const path of nesting.documents.keys()) {
@@ -128,7 +138,7 @@ export function planPlacement(input: PlacementInput): Placement {
         if (!document.trashed && document.archivedAt === null && input.unaccepted?.has(document.id) !== true && (before === undefined || sameAsCaptured(document, before))) elsewhere.add(document.id);
       }
     }
-    const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds, movedFiles, elsewhere }, left, input.newId);
+    const plan = planZoneMigration({ nesting, ids, folders, listed, reservedIds: input.reservedIds, reservedTexts, movedFiles, elsewhere }, left, input.newId);
     for (const [id, final] of plan.finals) finals.set(id, { ...final, path: inZone(final.path), place });
     left -= plan.steps.length;
     placement.plans.push(plan);
@@ -182,6 +192,10 @@ function fitSteps(placement: Placement, input: PlacementInput, finals: ReadonlyM
     return document !== undefined && input.unaccepted?.has(id) !== true && (captured === undefined || sameAsCaptured(document, captured));
   };
   const steps = placement.steps;
+  // The moves out of the way and back count against the run's limit too; the first deeper move always goes, so a
+  // subtree wider than the limit still moves, one per run.
+  let room = (input.limit ?? MIGRATION_STEPS_PER_RUN) - steps.length;
+  let fitted = false;
   for (let at = 0; at < steps.length; at += 1) {
     const step = steps[at] as PlacementStep;
     if (step.kind === 'create' && !tree.has(step.id)) {
@@ -190,17 +204,22 @@ function fitSteps(placement: Placement, input: PlacementInput, finals: ReadonlyM
       continue;
     }
     const cut = tree.cut(step.id, tree.levelUnder(step.parentId));
-    if (cut.some((id) => !settled(id) || (!finals.has(id) && !obsolete.has(id)))) {
+    const extra = cut.length + cut.filter((id) => finals.has(id)).length;
+    if (cut.some((id) => !settled(id) || (!finals.has(id) && !obsolete.has(id))) || (extra > 0 && extra > room && fitted)) {
       steps.splice(at, 1);
       at -= 1;
       placement.deferred.push(step.kind === 'create' ? step.folder : step.path);
       continue;
     }
+    if (extra > 0) {
+      room -= extra;
+      fitted = true;
+    }
     const aside: PlacementStep[] = cut.map((id) => {
       const document = listed.get(id)?.document;
       return {
         kind: 'move', id, path: finals.get(id)?.path ?? (obsolete.get(id) as { folder: string }).folder, parentId: null, title: tree.titleOf(id) as string,
-        folderText: false, after: [...step.after], place: placeOfPage(id) as Place,
+        folderText: false, aside: true, after: [...step.after], place: placeOfPage(id) as Place,
         ...(document === undefined ? {} : { seen: { title: document.title, parentId: document.parentId, projectId: document.projectId, teamId: document.teamId } }),
       };
     });
@@ -245,7 +264,7 @@ function obsoletePages(input: PlacementInput, place: Place): { id: string; folde
 const placeKey = (place: Place): string => (place.kind === 'project' ? `project:${place.team}/${place.project}` : `team:${place.team}`);
 
 /** Whether Linear holds a document as the capture read it: nothing about it changed since. */
-function sameAsCaptured(document: LinearDocument, captured: LinearDocument | undefined): boolean {
+export function sameAsCaptured(document: LinearDocument, captured: LinearDocument | undefined): boolean {
   return captured !== undefined && captured.updatedAt === document.updatedAt && captured.title === document.title && captured.parentId === document.parentId
     && captured.projectId === document.projectId && captured.teamId === document.teamId;
 }
@@ -298,22 +317,29 @@ class PageRefused extends LinearError {}
  */
 export async function runPlacement(placement: Placement, deps: PlacementDeps, run: PlacementRun = emptyPlacementRun()): Promise<PlacementRun> {
   const failedIds = new Set<string>();
+  // A page can have two steps: out of the way of a deeper move, then where it ends (`fitSteps`). It is done, and its
+  // pages may follow it, only while its last step so far finished.
+  const unfinished = (id: string) => {
+    failedIds.add(id);
+    run.done.delete(id);
+  };
   for (const step of placement.steps) {
     const path = step.kind === 'create' ? step.folder : step.path;
     if (step.after.some((id) => failedIds.has(id) || !run.done.has(id))) {
-      failedIds.add(step.id);
+      unfinished(step.id);
       continue;
     }
     try {
       if (!(await (step.kind === 'create' ? create(step) : move(step)))) {
-        failedIds.add(step.id);
+        unfinished(step.id);
         run.held.push(path);
         continue;
       }
+      failedIds.delete(step.id);
       run.done.add(step.id);
     } catch (error) {
       if (error instanceof LinearStoppedError || !(error instanceof LinearError)) throw error;
-      failedIds.add(step.id);
+      unfinished(step.id);
       run.failed.push({ path, operation: error.operation, error: error instanceof PageRefused ? error.message : deps.describe(error) });
     }
   }

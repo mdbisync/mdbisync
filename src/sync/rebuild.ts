@@ -166,8 +166,9 @@ export async function rebuildIds({ git, record, linear, facts, targets, allowedP
     if (parent === undefined) continue;
     const key = keyOf(place, parent, fileTitle(document.title));
     const suffixed = suffixedSlots.get(keyOf(place, parent, suffixedFolder(childFolder(null, document.title), document.id)));
-    const path = files.get(key) ?? suffixed?.text ?? (parent === null ? legacyFiles.get(legacyKeyOf(place, fileTitle(document.title))) : undefined);
-    const folder = folderSlots.get(key) ?? suffixed?.folder;
+    // The folder suffixed with this page's own id is its, before a plain one another page of its title may hold.
+    const path = suffixed !== undefined ? suffixed.text : files.get(key) ?? (parent === null ? legacyFiles.get(legacyKeyOf(place, fileTitle(document.title))) : undefined);
+    const folder = suffixed !== undefined ? suffixed.folder : folderSlots.get(key);
     if (path !== undefined && !ids.has(path)) mapFile(path, document.id);
     else if (folder !== undefined && !folders.has(folder)) {
       // A page in trash or archived is no folder's page any more, but its pages still name its folder: their files

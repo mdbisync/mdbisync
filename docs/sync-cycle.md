@@ -130,7 +130,10 @@ no commit.
    to another, or as Linear restores it from the trash with its pages), the
    pages that would end too deep go to the top level, and after it each goes
    where git has it; the page of a folder git no longer has goes to the
-   trash. A new or copied file creates a document; a removed
+   trash. The run records each page it takes to the top level before it
+   moves it, so if it stops before the page is back, the next run reads the
+   page where git has it, not as moved in Linear, and puts it back. A new or
+   copied file creates a document; a removed
    file moves its document to Linear's trash, from which it can be
    restored. Images the file links are uploaded once and reused.
 3. The run records what Linear returned and opens no pull request: the

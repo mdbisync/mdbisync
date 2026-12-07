@@ -716,6 +716,18 @@ export function readSupersededIds(git: Git, commit: Oid | null): Promise<Superse
 }
 
 /**
+ * Pages a run took to the top level of their place, out of the way of a deeper move, by id, with the parent each
+ * had: recorded before the move, so the next capture reads such a page, while it is still at the top level, as
+ * under that parent, never as moved by a person. The run that puts a page back drops its entry.
+ */
+export const PARKED_FILE = 'parked.json';
+export type ParkedPages = Map<string, string>;
+
+export function readParked(git: Git, commit: Oid | null): Promise<ParkedPages> {
+  return readStringMap(git, commit, PARKED_FILE);
+}
+
+/**
  * Parent documents of folders without a text, by repository folder path (no trailing slash). A folder with a
  * `README.md` (or a sibling `dir.md`) keeps its parent's id in `ids.json` under that file; one without gets a
  * parent whose text Linear alone holds, so its id lives here. Kept beside `ids.json`, never in it: every entry
@@ -889,9 +901,10 @@ export async function commitIds(
   parent: Oid | null,
   ids: IdMap,
   identity: CommitIdentity,
-  options: CommitStateOptions & { sign?: CommitSpec['sign']; reserved?: ReadonlyMap<string, string>; superseded?: ReadonlyMap<string, string>; written?: ReadonlyMap<string, string>; writtenMacs?: ReadonlyMap<string, string>; syncPushed?: PushedRecord; laneBases?: LaneBasesRecord | null; folders?: ReadonlyMap<string, FolderEntry> } = {},
+  options: CommitStateOptions & { sign?: CommitSpec['sign']; reserved?: ReadonlyMap<string, string>; superseded?: ReadonlyMap<string, string>; written?: ReadonlyMap<string, string>; writtenMacs?: ReadonlyMap<string, string>; syncPushed?: PushedRecord; laneBases?: LaneBasesRecord | null; folders?: ReadonlyMap<string, FolderEntry>; parked?: ReadonlyMap<string, string> } = {},
 ): Promise<Oid> {
   const folders = options.folders ?? await readFolders(git, parent);
+  const parked = options.parked ?? await readParked(git, parent);
   // Written only in the form `readFolders` reads back, so a later commit that keeps them does not fail.
   for (const [folder, entry] of folders) if (!isFolderPath(folder) || entry.id === '') throw new Error(message('state.invalid-entry', { file: FOLDERS_FILE }));
   checkUniqueDocumentIds(ids, folders);
@@ -903,6 +916,7 @@ export async function commitIds(
   if (options.superseded !== undefined && options.superseded.size > 0) files.set(SUPERSEDED_IDS_FILE, sorted(options.superseded));
   if (options.written !== undefined && options.written.size > 0) files.set(WRITTEN_FILE, sorted(options.written));
   if (options.writtenMacs !== undefined && options.writtenMacs.size > 0) files.set(WRITTEN_MACS_FILE, sorted(options.writtenMacs));
+  if (parked.size > 0) files.set(PARKED_FILE, sorted(parked));
   if (folders.size > 0) files.set(FOLDERS_FILE, Object.fromEntries([...folders.entries()].sort(([a], [b]) => compareStrings(a, b)).map(([folder, entry]) => [folder, { id: entry.id }])));
   const syncPushed = options.syncPushed ?? await readSyncPushed(git, parent);
   if (syncPushed !== undefined) files.set(SYNC_PUSHED_FILE, syncPushed.mac === undefined ? { head: syncPushed.head } : { head: syncPushed.head, mac: syncPushed.mac });

@@ -329,6 +329,23 @@ describe('initial sync from Linear to the tracked branch', () => {
     assert.equal(report.writtenCount, 0);
   });
 
+  it('a rerun after a folder page recorded without a text gained one moves its id from folders.json to the README', async () => {
+    const world = fakeWorld();
+    const backend = doc('doc-backend', 'backend', { teamId: 'team-eng' }, '# backend\n');
+    const notes = { ...doc('doc-backend-notes', 'notes', { teamId: 'team-eng' }, `# Notes\n\n${CANARY}`), parentDocumentId: 'doc-backend' };
+    world.linear.documents = [...linearDocuments(), backend, notes];
+    assert.equal((await run(world)).result.exitCode, 0);
+    assert.equal((JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/backend']?.id, 'doc-backend');
+    // Someone writes text into the page before the pull request merges, and the import runs again.
+    backend.content = `# Backend\n\nWhat the backend notes cover. ${CANARY}`;
+    backend.updatedAt = new Date(Date.UTC(2026, 0, 2)).toISOString();
+    const again = await run(world);
+    assert.equal(again.result.exitCode, 0, again.result.stderr);
+    assert.equal((await readIds())['eng/backend/README.md'], 'doc-backend');
+    const folders = JSON.parse(await show('refs/mdbisync/ids:folders.json').catch(() => '{}')) as Record<string, { id: string }>;
+    assert.equal(folders['eng/backend'], undefined);
+  });
+
   for (const authored of [true, false]) {
     it(authored ? 'imports the text of a folder\'s page as the folder\'s README' : 'keeps a folder\'s page that holds only its heading as the folder\'s page, without a file', async () => {
       const world = fakeWorld();
@@ -1693,6 +1710,45 @@ describe('planning an initial sync from Linear', () => {
 });
 
 describe('the security gate of an initial sync from Linear', () => {
+  it('records no folder name the hooks refuse for a page with only its heading, nor the pages below it', async () => {
+    const fixture = await createFixture();
+    try {
+      await fixture.seed(TREE);
+      const config = resolveStateConfig({});
+      const git = await fixture.clone('gate');
+      const fetched = await fetchState(git, config);
+      const mapping = await loadMapping(git, fetched.tracked);
+      const world = fakeWorld();
+      const SECRET = ['blocked', 'value', '731'].join('-');
+      world.linear.documents = [
+        ...linearDocuments(),
+        doc('doc-secret-parent', SECRET, { projectId: 'project-api' }, `# ${SECRET}\n`),
+        { ...doc('doc-secret-kid', 'kid', { projectId: 'project-api' }, `# Kid\n\n${CANARY}\n`), parentDocumentId: 'doc-secret-parent' },
+      ];
+      const linear = new LinearClient({ token: 'test', baseUrl: LINEAR_API, fetch: fakeFetch(world) });
+      const { targets } = await resolveTargets(linear, mapping.zones.values());
+      assert.ok(targets);
+      // The hooks refuse the name wherever they see it: in a path or in a text.
+      const security: SecurityGate = {
+        configured: true,
+        async check(files) {
+          return [...files].some(([path, content]) => path.includes(SECRET) || contentBytes(content).toString().includes(SECRET)) ? [{ hook: 'secret-check', line: 1 }] : [];
+        },
+      };
+      const { result } = await confirmLinearToGit(
+        { git, fetched, mapping, targets, linear, identity: NEUTRAL_IDENTITY, pushedKey: new PushedKey('client-secret', 'owner/repo') },
+        { config, github: { repository: 'owner/repo', token: 'gh-token', apiUrl: GITHUB_API, fetch: fakeFetch(world) }, security, stopAfterDocuments: undefined },
+      );
+      assert.equal(result.complete, true, result.code);
+      assert.ok(result.leftOutAtRecord.some((entry) => entry.rule === 'security-hook'));
+      assert.ok(result.leftOutAtRecord.every((entry) => !entry.path.includes(SECRET)));
+      const folders = await fixture.remote.text(['show', 'refs/mdbisync/ids:folders.json']).catch(() => '{}');
+      assert.ok(!folders.includes(SECRET), `folders.json: ${folders}`);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it("keeps Linear's text and the files it embeds out of the record when a hook finds a secret", async () => {
     const fixture = await createFixture();
     try {
