@@ -7,10 +7,9 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { parse } from 'yaml';
 
-// The template's hooks job checks only the files a branch changed since its
-// base, in both passes, and every file when there is no base to compare with.
+// Both passes use the pull request's range when available and all files on dispatch.
 
-type Step = { name?: string; run?: string };
+type Step = { name?: string; run?: string; if?: string; env?: Record<string, string> };
 const workflow = parse(await readFile(new URL('../../examples/pre-commit.yml', import.meta.url), 'utf8')) as { jobs: Record<string, { steps: Step[] }> };
 const steps = Object.values(workflow.jobs).flatMap((job) => job.steps);
 const script = (name: string) => {
@@ -46,7 +45,7 @@ for (const file of found) console.log(file + ': footnote: only a person can fix 
 process.exit(found.length > 0 ? 1 : 0);
 `;
 
-describe('pre-commit template: the hooks check the branch\'s changed files', () => {
+describe('pre-commit template: file selection in both hook passes', () => {
   let dir: string;
   let remote: string;
   let env: NodeJS.ProcessEnv;
@@ -82,6 +81,7 @@ describe('pre-commit template: the hooks check the branch\'s changed files', () 
     await branch('one-page', { 'page.md': '# Draft page\n' });
     await branch('no-markdown', { 'notes.txt': 'More notes\n' });
     await branch('footnote', { 'page.md': '# Draft page[^1]\n\n[^1]: Note.\n' });
+    await branch('dispatch-finding', { 'old.md': '# Ready\n', 'page.md': '# Page[^1]\n\n[^1]: Note.\n' });
     await branch('config-change', { '.pre-commit-config.yaml': `${CONFIG}# A new hook release.\n` });
     // The default branch moves on after the branches left it.
     git(seed, 'checkout', '--quiet', 'main');
@@ -106,11 +106,11 @@ describe('pre-commit template: the hooks check the branch\'s changed files', () 
     const vars = { RUNNER_TEMP: temp, GITHUB_OUTPUT: output, SEEN_FILE: seen, SAME_REPOSITORY: 'true' };
     return {
       work,
-      chooseRaw(event: { BASE_SHA?: string; REF_NAME?: string }) {
-        return bash('Choose the files to check', work, { ...vars, BASE_SHA: '', DEFAULT_BRANCH: 'main', REF_NAME: '', ...event });
+      chooseRaw(base: string) {
+        return bash('Choose the files to check', work, { ...vars, BASE_SHA: base });
       },
-      choose(event: { BASE_SHA?: string; REF_NAME?: string }) {
-        const result = this.chooseRaw(event);
+      choose(base: string) {
+        const result = this.chooseRaw(base);
         assert.equal(result.status, 0, result.stdout + result.stderr);
         return /^from=(.*)$/m.exec(readFileSync(output, 'utf8'))?.[1] ?? '';
       },
@@ -124,7 +124,7 @@ describe('pre-commit template: the hooks check the branch\'s changed files', () 
 
   it('a pull request changing one page runs the hooks on that page only, and its fix is committed', async () => {
     const ci = await runner('pull-request', 'one-page');
-    const from = ci.choose({ BASE_SHA: git(dir, '--git-dir', remote, 'rev-parse', 'main') });
+    const from = ci.choose(git(dir, '--git-dir', remote, 'rev-parse', 'main'));
     assert.match(from, /^[0-9a-f]{40}$/);
     const first = await ci.step('Run the hooks and collect fixes', from);
     assert.deepEqual(first.seen, ['page.md'], first.log);
@@ -140,7 +140,7 @@ describe('pre-commit template: the hooks check the branch\'s changed files', () 
 
   it('a pull request without Markdown changes passes without running a Markdown hook', async () => {
     const ci = await runner('no-markdown', 'no-markdown');
-    const from = ci.choose({ BASE_SHA: git(dir, '--git-dir', remote, 'rev-parse', 'main') });
+    const from = ci.choose(git(dir, '--git-dir', remote, 'rev-parse', 'main'));
     assert.deepEqual((await ci.step('Run the hooks and collect fixes', from)).seen, []);
     assert.equal((await ci.step('Commit fixes or show the fork patch', from)).status, 0);
     assert.equal(git(ci.work, 'status', '--porcelain'), '');
@@ -149,7 +149,7 @@ describe('pre-commit template: the hooks check the branch\'s changed files', () 
 
   it('a finding only a person can fix still fails the check after the fix', async () => {
     const ci = await runner('person-only', 'footnote');
-    const from = ci.choose({ BASE_SHA: git(dir, '--git-dir', remote, 'rev-parse', 'main') });
+    const from = ci.choose(git(dir, '--git-dir', remote, 'rev-parse', 'main'));
     await ci.step('Run the hooks and collect fixes', from);
     assert.equal((await ci.step('Commit fixes or show the fork patch', from)).status, 0);
     const second = await ci.step('Check the fixed files in the same job', from);
@@ -158,29 +158,35 @@ describe('pre-commit template: the hooks check the branch\'s changed files', () 
     assert.deepEqual(second.seen, ['page.md']);
   });
 
-  it('a dispatched run on a branch compares with the default branch, and on the default branch checks every file', async () => {
-    const branch = await runner('dispatch-branch', 'one-page');
-    const from = branch.choose({ REF_NAME: 'one-page' });
-    assert.equal(git(branch.work, 'merge-base', from, 'HEAD'), git(dir, '--git-dir', remote, 'rev-parse', 'main~1'));
-    assert.deepEqual((await branch.step('Run the hooks and collect fixes', from)).seen, ['page.md']);
-    const main = await runner('dispatch-main', 'main');
-    assert.equal(main.choose({ REF_NAME: 'main' }), '');
-    assert.deepEqual((await main.step('Run the hooks and collect fixes', '')).seen, ['later.md', 'old.md', 'page.md']);
+  it('dispatch checks every file in both passes and fails on a hook finding', async () => {
+    const selection = steps.find((step) => step.name === 'Choose the files to check');
+    assert.equal(selection?.if, "${{ github.event_name == 'pull_request' }}");
+    assert.deepEqual(selection.env, { BASE_SHA: '${{ github.event.pull_request.base.sha }}' });
+
+    const ci = await runner('dispatch-branch', 'dispatch-finding');
+    // The selection step is skipped on dispatch, so its output is empty.
+    const first = await ci.step('Run the hooks and collect fixes', '');
+    assert.equal(first.status, 0, first.log);
+    assert.deepEqual(first.seen, ['old.md', 'page.md']);
+    const second = await ci.step('Check the fixed files in the same job', '');
+    assert.equal(second.status, 1, second.log);
+    assert.match(second.log, /page\.md: footnote/);
+    assert.deepEqual(second.seen, ['old.md', 'page.md']);
   });
 
   it('a branch that changes the pre-commit configuration checks every file', async () => {
     const ci = await runner('config-change', 'config-change');
-    const result = ci.chooseRaw({ BASE_SHA: git(dir, '--git-dir', remote, 'rev-parse', 'main') });
+    const result = ci.chooseRaw(git(dir, '--git-dir', remote, 'rev-parse', 'main'));
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /the branch changes \.pre-commit-config\.yaml/);
-    assert.equal(ci.choose({ BASE_SHA: git(dir, '--git-dir', remote, 'rev-parse', 'main') }), '');
+    assert.equal(ci.choose(git(dir, '--git-dir', remote, 'rev-parse', 'main')), '');
     assert.deepEqual((await ci.step('Run the hooks and collect fixes', '')).seen, ['old.md', 'page.md']);
   });
 
-  it('a base given by hand must be a full commit SHA', async () => {
+  it('a pull request base must be a full commit SHA', async () => {
     const ci = await runner('bad-base', 'one-page');
     for (const base of ['main', '--output=x', 'f'.repeat(39)]) {
-      const result = ci.chooseRaw({ BASE_SHA: base, REF_NAME: 'one-page' });
+      const result = ci.chooseRaw(base);
       assert.notEqual(result.status, 0, base);
       assert.match(result.stdout, /The base must be a full commit SHA/);
     }
@@ -188,7 +194,7 @@ describe('pre-commit template: the hooks check the branch\'s changed files', () 
 
   it('a base the checkout lacks, as for some forks, checks every file', async () => {
     const ci = await runner('fork', 'one-page');
-    assert.equal(ci.choose({ BASE_SHA: 'f'.repeat(40) }), '');
+    assert.equal(ci.choose('f'.repeat(40)), '');
     assert.deepEqual((await ci.step('Run the hooks and collect fixes', '')).seen, ['old.md', 'page.md']);
   });
 });

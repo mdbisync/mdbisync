@@ -1408,11 +1408,9 @@ the checks again on those files, so the branch reaches `main` in Linear's
 form. Details:
 
 - The files are those changed between the pull request's base and its head
-  (`pre-commit run --from-ref <base> --to-ref HEAD`). A run started by hand
-  on another branch compares it with the `base` commit given, or else with
-  the default branch. Every file is checked (`--all-files`) when the branch
-  changes `.pre-commit-config.yaml`, on a run started by hand on the default
-  branch, and for a fork whose history lacks the base.
+  (`pre-commit run --from-ref <base> --to-ref HEAD`). Both hook passes use
+  `--all-files` on every dispatch, when a pull request changes
+  `.pre-commit-config.yaml`, or when its base is unavailable in the checkout.
 - Files the pull request does not change are left to the sync, which lints
   every mapped file before it writes to Linear. A finding in such a file
   caused by another file (an image the pull request deletes, a new title
@@ -1432,9 +1430,8 @@ form. Details:
   prints a ready-to-apply patch.
 - The jobs use the exact head of the pull request; if the branch moves
   before the push, the push fails without overwriting the newer commits.
-- It dispatches this workflow again on the fixing commit, with the pull
-  request's base as its `base` input, so all three checks come from real
-  jobs on that head and check the same files. It creates no check runs itself.
+- It dispatches this workflow again on the fixing commit so the
+  `pre-commit` check comes from a real run on that head.
   Dispatch runs only verify the fixed head: if hooks change it again, the
   run fails with a patch instead of pushing or dispatching again. A pull
   request without fixes shows `pre-commit fixes` as skipped.
