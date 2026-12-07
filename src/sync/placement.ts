@@ -242,6 +242,8 @@ function fitSteps(placement: Placement, input: PlacementInput, finals: ReadonlyM
       topPlaces.set(id, placeOfPage(id) as Place);
       tree.put(id, null, tree.titleOf(id) as string);
     }
+    // The deeper move waits for the pages it needs out of the way: made without one of them, Linear refuses it.
+    if (cut.length > 0) steps[at] = { ...step, after: [...step.after, ...cut] };
     steps.splice(at, 0, ...aside);
     at += aside.length;
     tree.put(step.id, step.parentId, step.title);
@@ -297,6 +299,8 @@ export interface PlacementRun {
   moved: Map<string, LinearDocument>;
   /** Pages the pass moved to another place, their pages with them. */
   relocated: Set<string>;
+  /** Pages whose move to the top level (the depth detour) was sent and not answered: they may be there. */
+  detaching: Set<string>;
   /** Steps held because their page changed in Linear since the run read it, by folder or path: they wait. */
   held: string[];
   counts: MigrationCounts;
@@ -319,6 +323,8 @@ export interface PlacementDeps {
   listed: (id: string) => LinearDocument | undefined;
   /** The document as this run's capture read it, when it did: a page changed since then waits for the next capture. */
   captured?: (id: string) => LinearDocument | undefined;
+  /** Records a page about to go to the top level with the parent it has now, durably, before it goes (`parked.json`). */
+  park: (id: string) => Promise<void>;
 }
 
 const DEPTH_EXCEEDED = /Page depth exceeded/;
@@ -436,8 +442,14 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
     } catch (error) {
       // A page whose subtree would end below the fifth level under its new parent: Linear checks the move against
       // where the page is now, so it goes to the top level first and then under its parent.
+      // It is parked first, as a page taken out of the way is: when the move under its parent is refused again or the
+      // run stops, the next capture does not read the top level as a person's move, and the next run puts it back.
       if (!(error instanceof LinearGraphQLError) || !DEPTH_EXCEEDED.test(error.detail ?? '') || step.parentId === null) throw error;
-      await deps.linear.updateDocument(step.id, { parentDocumentId: null });
+      await deps.park(step.id);
+      // Sent until answered: a move Linear made without an answer reaching the run may have left it at the top level.
+      run.detaching.add(step.id);
+      run.moved.set(step.id, await deps.linear.updateDocument(step.id, { parentDocumentId: null }));
+      run.detaching.delete(step.id);
       run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
     }
     return true;
@@ -446,5 +458,5 @@ export async function runPlacement(placement: Placement, deps: PlacementDeps, ru
 
 /** A pass that made no step yet: the writer holds it, so a run stopped inside the pass knows which steps it made. */
 export function emptyPlacementRun(): PlacementRun {
-  return { done: new Set(), failed: [], createdTexts: new Map(), sentTexts: new Map(), moved: new Map(), relocated: new Set(), held: [], counts: migrationCounts([], new Set()) };
+  return { done: new Set(), failed: [], createdTexts: new Map(), sentTexts: new Map(), moved: new Map(), relocated: new Set(), detaching: new Set(), held: [], counts: migrationCounts([], new Set()) };
 }
