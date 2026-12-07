@@ -931,6 +931,10 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
     // decoration; any other that changed since keeps its mark until the next
     // run captures it.
     const unmarked = new Set<string>();
+    // A page held over git's left-out README shows the conflict mark while the tracked branch's README holds markers, as
+    // the write step recorded it (`gitConflict`): the page's own text cannot show them, and the record holds the page's
+    // text once capture takes an edit of it.
+    const gitConflict = (entry: IdEntry) => entry.overLeftOut === true && entry.gitConflict === true;
     const marking = new Set([
       ...result.blocked.map(({id}) => id),
       ...[...candidates].filter(([id, {doc}]) => byId.get(id)?.entry.saved !== undefined || detectConflicts(doc.content ?? '').length > 0).map(([id]) => id),
@@ -941,7 +945,7 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
       const blocked = result.blocked.find((item) => item.id === id);
       const doc = blocked === undefined ? candidates.get(id)?.doc : documents.get(id);
       const entry = blocked === undefined ? byId.get(id)?.entry ?? {id} : ids.get(blocked.path);
-      return doc === undefined || entry === undefined || markWritesLinear(doc, entry, blocked?.findings);
+      return doc === undefined || entry === undefined || markWritesLinear(doc, entry, blocked?.findings, gitConflict(entry));
     };
     const rereading = new Set([...[...marking].filter((id) => linear.transport.reads?.mode === 'replay' || writes(id)), ...restores.map(({doc}) => doc.id)]);
     const current = rereading.size === 0 ? new Map<string, LinearDocument>() : new Map((await linear.getDocuments([...rereading])).map((doc) => [doc.id, doc]));
@@ -1178,29 +1182,48 @@ export async function capture(context: RunContext, options: CaptureOptions): Pro
           const blob = observedOids.get(path) ?? recordedOids.get(path);
           const digest = verifiedObservedDigest(context.pushedKey, path, blob, before);
           const canRefresh = digest !== undefined && digest === observedDigest(doc);
-          const outcome = await reconcileDocumentMark({document: doc, entry: before, linear, blocked,
-            includeUpdatedBody: before.saved !== undefined && blocked.length === 0 && canRefresh,
+          // The observation a decoration's answer moved this run: every later save of the entry keeps it.
+          let followed: Partial<IdEntry> | undefined;
+          const persistEntry = async (entry: IdEntry, cleared?: LinearDocument) => {
+            if (followed !== undefined) entry = {...entry, ...followed};
+            // Clearing a mark can advance updatedAt. Refresh the digest only from a response holding the
+            // same accepted body, because a Linear edit may have arrived while the mark was cleared.
+            if (canRefresh && cleared !== undefined && matchesObservedBody(cleared, doc)) {
+              followed = observedFields(context.pushedKey, path, blob, cleared);
+              entry = {...entry, ...followed};
+            }
+            ids.set(path, entry);
+            const tip = await commitIds(git, result.state.ids, ids, identity, {reserved, superseded, message:'Capture document marks'});
+            const updated = {...next, ids:tip};
+            const saved = await pushAtomic(git, options.config, (['linear', 'ids', 'uploads'] as const).map((store) => ({ref:stateRef(options.config, store), expected:result.state[store], next:updated[store]})));
+            if (!saved.ok) { result.ok = false; result.code = 'state-moved'; throw lostLease; }
+            result.state = updated;
+          };
+          const outcome = await reconcileDocumentMark({document: doc, entry: before, linear, blocked, gitConflict: gitConflict(before),
+            includeUpdatedBody: (before.saved !== undefined && blocked.length === 0 || gitConflict(before)) && canRefresh,
             onConflictNotice: (change) => result.conflictNotices[change].push(path),
-            persistEntry: async (entry, cleared) => {
-              // Clearing a mark can advance updatedAt. Refresh the digest only from a response holding the
-              // same accepted body, because a Linear edit may have arrived while the mark was cleared.
-              if (canRefresh && cleared !== undefined && matchesObservedBody(cleared, doc)) {
-                entry = {...entry, ...observedFields(context.pushedKey, path, blob, cleared)};
-              }
-              ids.set(path, entry);
-              const tip = await commitIds(git, result.state.ids, ids, identity, {reserved, superseded, message:'Capture document marks'});
-              const updated = {...next, ids:tip};
-              const saved = await pushAtomic(git, options.config, (['linear', 'ids', 'uploads'] as const).map((store) => ({ref:stateRef(options.config, store), expected:result.state[store], next:updated[store]})));
-              if (!saved.ok) { result.ok = false; result.code = 'state-moved'; throw lostLease; }
-              result.state = updated;
-            },
+            persistEntry,
+            // A page held over git's conflicted README follows the decoration at once: a stop or a failure of the
+            // notice's requests after it leaves no update time the recorded observation does not know.
+            ...(gitConflict(before) && canRefresh ? {onDecorated: async (updated: LinearDocument) => persistEntry(ids.get(path)!, updated)} : {}),
           });
+          // A page held over git's left-out README is known only by its observation: a mark set on it moves its update
+          // time (the icon, the comment), so the page is read again and the observation follows when it still holds
+          // the text observed. Otherwise the next capture would take the mark for an edit of the page.
+          let leftAt = outcome.updatedDocument?.updatedAt;
+          if (gitConflict(before) && canRefresh && (outcome.updated || outcome.commented)) {
+            const after = await linear.getDocument(doc.id, {withContent: true});
+            if (after !== null && after.updatedAt !== doc.updatedAt) {
+              await persistEntry(ids.get(path)!, after);
+              leftAt = after.updatedAt;
+            }
+          }
           // Later steps read decorations from this map (the suspended mark saves the document's own): keep it current.
           if (outcome.updated) {
             const mark = outcome.state === 'clear' ? before.saved : MARKS[outcome.state];
             const listed = documents.get(doc.id);
             // The write's own answer carries the version it left, which the hold step compares with Linear's.
-            const version = outcome.updatedDocument === undefined ? {} : {updatedAt: outcome.updatedDocument.updatedAt};
+            const version = leftAt === undefined ? {} : {updatedAt: leftAt};
             if (mark !== undefined && listed !== undefined) documents.set(doc.id, {...listed, icon: mark.icon, color: mark.color, ...version});
           }
         }

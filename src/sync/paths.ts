@@ -168,7 +168,8 @@ function encodesAnother(name: string, encode: (title: string) => string, atRoot:
   } catch {
     return false;
   }
-  if (decoded === name || /[\u0000-\u001f\u007f]/.test(decoded)) return false;
+  // As `decodedName` reads names: encoded spaces only, or a control character, encode no other title.
+  if (decoded === name || decoded.trim() === '' || /[\u0000-\u001f\u007f]/.test(decoded)) return false;
   const encoded = encode(decoded);
   return encoded === name || (atRoot && rootName(encoded) === name);
 }
@@ -181,9 +182,9 @@ export function documentPath(folder: string, documentTitle: string, id: string, 
   // unless it would be read as an option or names the Git directory.
   const names = tail ? tailNames(title.normalize('NFC')) : [title];
   // A name that is the encoding of another title reads as that title: `ops%2Frunbook` is not the raw spelling of the
-  // title `ops%2Frunbook`.
+  // title `ops%2Frunbook`. Every name of a tail reads as a file name does (`nestingOf`), its folders' too.
   const readsAsItself = names.every((name, index) => !name.includes('/')
-    && !encodesAnother(name, index === names.length - 1 ? titlePath : titleFolder, folder === '' && index === 0));
+    && !encodesAnother(name, titlePath, folder === '' && index === 0));
   const raw = readsAsItself ? `${folder === '' ? '' : `${folder}/`}${names.join('/')}.md` : undefined;
   if (raw !== undefined && previous === raw && !conflicts(previous) && !unsafe(folder, previous)) return previous;
   const suffix = createHash('sha256').update(id).digest('hex').slice(0, 12);

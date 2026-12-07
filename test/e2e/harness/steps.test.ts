@@ -16,6 +16,7 @@ import type { LiveWorld, RunContext } from './context.ts';
 import { CANARY_FIXTURE } from './security-canary.ts';
 import type { RunTree } from './corpus.ts';
 import { captureCanaryEvidence, FIXTURE_PREPARATION } from './runner.ts';
+import { scanNight } from './night-scan.ts';
 import { DOCUMENT_FIXTURES, fixtureEdit, LINK_PAIR, paragraphEdit, prepareFixtures, publishesCheckWorkflow, reviewDocument, seededPng, SETUP_FIXTURES, SLICE_FIXTURES, STEP_PREPARATION } from './fixtures.ts';
 import { runNames } from './isolation.ts';
 import { OwnershipLedger } from './ownership.ts';
@@ -584,6 +585,44 @@ describe('workflows', () => {
         assert.deepEqual(evidence.texts, {});
       }
     }
+  });
+
+  it('mask the run\'s credentials in the canary evidence and keep its content canaries for the night scan', async () => {
+    const { ctx, linear, ids } = await fakeRun();
+    const live = ctx.live!;
+    live.githubToken = 'ghs_kx-host-token-value';
+    live.engineApp.clientSecret = 'kx-engine-client-secret';
+    live.outputSecrets = new Set(['ghs_kx-minted-token-value']);
+    // The engine's Linear bearer token, seen only by the run's proxy.
+    ctx.proxy = { ...ctx.proxy!, tokens: () => ['lin_oauth_kx-proxy-bearer'] };
+    const plan = ids['eng/platform/plan.md']!.id;
+    (linear.documents.get(plan) as LinearDocument).title = 'plan kx-engine-client-secret';
+    const file = live.manifest.files.find((entry) => entry.path === 'eng/platform/plan.md')!;
+    file.canary = 'kx-plan-content-canary';
+    const basic = Buffer.from('x-access-token:ghs_kx-host-token-value').toString('base64');
+    const credentials = `secret=kx-engine-client-secret token=ghs_kx-host-token-value minted=ghs_kx-minted-token-value bearer=lin_oauth_kx-proxy-bearer basic=${basic}`;
+    ctx.engine.results.push({ command: 'sync', exitCode: 1, signal: null, notImplemented: false, timedOut: false, durationMs: 1, stdout: `wrote kx-plan-content-canary ${credentials}`, stderr: `failed near kx-plan-content-canary; ${credentials}`, summary: credentials, report: null });
+    ctx.observations.set('cleanup.output', `cleanup ${credentials}`);
+    mkdirSync(ctx.runDir, { recursive: true });
+    await captureCanaryEvidence(ctx);
+    // A second capture reads pull request texts and comments from the first one's cache: they are masked too.
+    const cached = ctx.observations.get('canary.remoteTexts') as Record<string, string>;
+    ctx.observations.set('canary.remoteTexts', { ...cached, 'pull request #1': `title\n${credentials}`, [`comments on ${plan}`]: `quoted ${credentials}` });
+    await captureCanaryEvidence(ctx);
+    const stored = readFileSync(join(ctx.runDir, 'canary-evidence.json'), 'utf8');
+    for (const secret of ['kx-engine-client-secret', 'ghs_kx-host-token-value', 'ghs_kx-minted-token-value', 'lin_oauth_kx-proxy-bearer', basic]) assert.ok(!stored.includes(secret), `${secret} is in the canary evidence`);
+    const evidence = JSON.parse(stored) as { canaries: string[]; texts: Record<string, string>; documents: Record<string, { title: string }> };
+    const masked = 'secret=[masked] token=[masked] minted=[masked] bearer=[masked] basic=[masked]';
+    assert.equal(evidence.texts['run 0 stderr'], `failed near kx-plan-content-canary; ${masked}`);
+    assert.equal(evidence.texts['run 0 stdout'], `wrote kx-plan-content-canary ${masked}`);
+    assert.equal(evidence.texts['run 0 summary'], masked);
+    assert.equal(evidence.texts['cleanup stdout/stderr'], `cleanup ${masked}`);
+    assert.equal(evidence.texts['pull request #1'], `title\n${masked}`);
+    assert.equal(evidence.texts[`comments on ${plan}`], `quoted ${masked}`);
+    assert.equal(evidence.documents[plan]?.title, 'plan [masked]');
+    assert.deepEqual(evidence.canaries, ['kx-plan-content-canary']);
+    const scan = scanNight(ctx.runDir);
+    assert.deepEqual(scan.matches.map((match) => match.source).sort(), ['canary-evidence.json: run 0 stderr', 'canary-evidence.json: run 0 stdout']);
   });
 
   it('keep a failed run whose old post step says "not implemented" as a failure, not expected-red', async () => {

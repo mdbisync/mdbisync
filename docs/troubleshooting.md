@@ -332,6 +332,15 @@ whose page was renamed, put under another page, or moved to another project
 or team since the run read it. The run does not move, rename or trash that
 page, and the folder's files wait until the next capture takes the change in.
 
+When a file renamed to a folder's `README.md` brings its own document, that
+document becomes the folder's page and the folder's files go under it. The
+page the folder had until then goes to the trash, unless someone changed it
+in Linear: then it stays and is reported as `<folder>/`, `edited-in-linear`
+for a rename or text typed into it, and `pages-remain` while pages are still
+under it. The next capture takes typed text into git as the `README.md` of a
+folder of its own (`<folder>~<hash>/`). Rename or remove that page in Linear
+if you do not need it.
+
 None needs action unless the same document stays skipped.
 
 A document that exceeds a Markdown merge limit is also reported as `conflict`.
@@ -369,9 +378,12 @@ A folder's `README.md` that is left out does not keep the sync from
 completing: the folder's page keeps its generated heading. Text written on
 that page in Linear meanwhile never replaces the README: the sync pull
 request brings it in as a [conflict](conflicts.md) on `README.md`, with
-both texts. Once the README can be written, the page takes git's text again.
+both texts. While git's README holds the conflict markers, the page shows
+the [conflict mark](conflicts.md#in-linear) though its own text has none,
+and its comment says to resolve the conflict in git's `README.md`. The mark
+clears once git's README has no markers or is removed. Once the README can
+be written, the page takes git's text again.
 
-| Rule | Meaning | What to do |
 | Rule | Meaning | What to do |
 | --- | --- | --- |
 | `duplicate-title` | Two or more files map to one document title (their names differ only in letter case or Unicode normalization). | Rename all but one of them. |

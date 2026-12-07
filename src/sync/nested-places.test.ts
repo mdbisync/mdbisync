@@ -69,6 +69,56 @@ describe('nestedPlaces', () => {
     assert.deepEqual(place({docs, texts: {g: true}})('g'), {kind: 'text', folder: 'docs/guides', path: 'docs/guides/README.md'});
   });
 
+  describe('a folder whose recorded text took the place of the page the folders store names there', () => {
+    // Git renamed a file of `guides` to its README; the generated page it replaced is not trashed yet.
+    const setup = (text: string, page: string, under: string, written: boolean) => place({
+      docs: [
+        {id: text, title: 'guides', parentId: null}, {id: page, title: 'guides', parentId: null},
+        {id: 'p', title: 'Install', parentId: under}, {id: 'q', title: 'Upgrade', parentId: text},
+      ],
+      paths: {[text]: 'docs/guides/README.md', p: 'docs/guides/install.md', q: 'docs/guides/upgrade.md'}, folders: {[page]: 'docs/guides'},
+      texts: {[page]: written}, record: ['docs/guides/README.md', 'docs/guides/install.md', 'docs/guides/upgrade.md'],
+    });
+
+    it('gives the folder to the text, whatever the ids', () => {
+      for (const [text, page] of [['a', 'z'], ['z', 'a']] as const) {
+        const at = setup(text, page, text, false);
+        assert.deepEqual(at(text), {kind: 'text', folder: 'docs/guides', path: 'docs/guides/README.md'});
+        assert.deepEqual(at('p'), {kind: 'file', folder: 'docs/guides'});
+        assert.deepEqual(at(page), {kind: 'folder', folder: 'docs/guides'});
+      }
+    });
+
+    it('keeps the pages still under the old page in the folder: the writer moves them, git sees no rename', () => {
+      for (const [text, page] of [['a', 'z'], ['z', 'a']] as const) {
+        const at = setup(text, page, page, false);
+        assert.deepEqual(at('p'), {kind: 'file', folder: 'docs/guides'});
+        assert.deepEqual(at('q'), {kind: 'file', folder: 'docs/guides'});
+        assert.deepEqual(at(page), {kind: 'folder', folder: 'docs/guides'});
+      }
+    });
+
+    it('gives no such precedence to a plain file whose name matches the folder only in letter case', () => {
+      // `Guides.md` is left out beside `guides/` and keeps its document; the folder's page has a text now.
+      const at = place({
+        docs: [{id: 'a', title: 'guides', parentId: null}, {id: 'z', title: 'Guides', parentId: null}, {id: 'p', title: 'Install', parentId: 'a'}],
+        paths: {z: 'docs/Guides.md', p: 'docs/guides/install.md'}, folders: {a: 'docs/guides'}, texts: {a: true},
+        record: ['docs/Guides.md', 'docs/guides/install.md'],
+      });
+      assert.deepEqual(at('a'), {kind: 'text', folder: 'docs/guides', path: 'docs/guides/README.md'});
+      assert.deepEqual(at('p'), {kind: 'file', folder: 'docs/guides'});
+    });
+
+    it('gives an old page someone wrote in a folder of its own, so its text gets a README there', () => {
+      for (const [text, page] of [['a', 'z'], ['z', 'a']] as const) {
+        const at = setup(text, page, text, true);
+        assert.deepEqual(at(text), {kind: 'text', folder: 'docs/guides', path: 'docs/guides/README.md'});
+        assert.equal(at(page)?.kind, 'text');
+        assert.notEqual(at(page)?.folder, 'docs/guides');
+      }
+    });
+  });
+
   it('keeps a folder page\'s README before it has pages', () => {
     // Its pages were moved away in Linear; it is still the folder's page.
     const at = place({docs: [{id: 'd', title: 'dir', parentId: null}], paths: {d: 'docs/dir/README.md'}});

@@ -129,3 +129,18 @@ export function nextToken(ctx: RunContext): string {
   ctx.sequence += 1;
   return `${ctx.names.runId}-${String(ctx.sequence).padStart(3, '0')}`;
 }
+
+/**
+ * Every credential of the run, minted GitHub tokens included (they are among the output secrets): what run
+ * evidence masks. A Git `Authorization` header carries a GitHub token as Base64 of `x-access-token:<token>`,
+ * so that form is masked too; for an output secret that is not a GitHub token it is only an unused pattern.
+ */
+export function runSecrets(live: LiveWorld): string[] {
+  const tokens = [live.githubToken, ...(live.outputSecrets ?? [])].filter((secret) => secret !== '');
+  return [live.engineApp.clientSecret, ...tokens, ...tokens.map((token) => Buffer.from(`x-access-token:${token}`).toString('base64'))].filter((secret) => secret !== '');
+}
+
+/** The run's credentials and the Linear bearer tokens its proxy saw the engine use: what a run's kept output masks. */
+export function evidenceSecrets(ctx: RunContext): string[] {
+  return [...(ctx.live === null ? [] : runSecrets(ctx.live)), ...(ctx.proxy?.tokens() ?? [])];
+}

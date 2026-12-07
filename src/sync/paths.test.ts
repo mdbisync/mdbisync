@@ -23,6 +23,12 @@ describe('Title paths', () => {
     // Nor is a name that encodes another title: `ops%2Frunbook.md` reads as `ops/runbook`, so the literal title moves.
     assert.equal(documentPath('eng/notes', 'ops%2Frunbook', 'id-1', new Set(), 'eng/notes/ops%2Frunbook.md'), 'eng/notes/ops%252Frunbook.md');
     assert.equal(documentPath('eng/notes', 'Plan', 'id-1', new Set(), 'eng/notes/Plan.md'), 'eng/notes/Plan.md');
+    // A name of encoded spaces only reads as itself (`nestingOf`), so its file keeps that name.
+    assert.equal(documentPath('eng', '%20', 'id-1', new Set(), 'eng/%20.md'), 'eng/%20.md');
+    assert.equal(documentPath('eng', '%20%20', 'id-1', new Set(), 'eng/%20%20.md'), 'eng/%20%20.md');
+    // Every name of a tail reads as a file name does (`nestingOf`): `%61ssets` there is no folder `assets`.
+    assert.equal(nestingOf('a/b/c/d/%61ssets/notes.md').title, '%61ssets › notes');
+    assert.equal(documentPath('eng/a/b/c/d', '%61ssets › notes', 'id-1', new Set(), 'eng/a/b/c/d/%61ssets/notes.md', undefined, true), 'eng/a/b/c/d/%61ssets/notes.md');
   });
 });
 

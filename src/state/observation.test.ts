@@ -33,7 +33,7 @@ describe('state: signed linear commits', () => {
     const signed = await commit({ 'docs/a.md': '# A\n' }, { sign: key });
     assert.ok(await signedObservation(fixture.remote, signed, key));
     assert.ok(await signedObservation(fixture.remote, signed, new PushedKey('secret', 'owner/repo')));
-    assert.match(await fixture.remote.text(['show', '-s', '--format=%B', signed]), /^Capture Linear changes\n\nPlain-link: a b\n\nSync-signature: [0-9a-f]{64}\n$/);
+    assert.match(await fixture.remote.text(['show', '-s', '--format=%B', signed]), /^Capture Linear changes\n\nPlain-link: a b\n\nSync-format: 2\n\nSync-signature: [0-9a-f]{64}\n$/);
     assert.equal(await fixture.remote.text(['show', '-s', '--format=%s', signed]), 'Capture Linear changes');
   });
 
@@ -102,7 +102,8 @@ describe('state: signed linear commits', () => {
   it('drops only the final line breaks of a message it signs', () => {
     const sign = signObservation(key);
     const tree = '1'.repeat(40);
-    assert.match(sign(tree, [], 'A\n\nB\n\n\n'), /^A\n\nB\n\nSync-signature: [0-9a-f]{64}\n$/);
+    // A `linear` commit carries the format trailer before its signature.
+    assert.match(sign(tree, [], 'A\n\nB\n\n\n'), /^A\n\nB\n\nSync-format: 2\n\nSync-signature: [0-9a-f]{64}\n$/);
     assert.match(signIdsTrailers(key, tree)(tree, [], 'A\n\n'), /^A\n\nCapture-observation: 1{40}\n\nSync-signature: [0-9a-f]{64}\n$/);
   });
 
