@@ -1190,6 +1190,75 @@ describe('sync: the tracked branch to Linear', () => {
     assert.equal(other.archivedAt, undefined);
   });
 
+  /** A read of a document's body: by itself, or with others in one request. */
+  const readsBody = (call: { operationName?: string; variables?: Record<string, unknown> } | undefined, id: string) =>
+    call?.variables?.withContent === true && (call.operationName === 'GetDocument' ? call.variables.id === id : call.operationName === 'GetDocuments' && (call.variables.ids as string[]).includes(id));
+
+  it('removing many documents reads their bodies together and stays within the request budget', async () => {
+    const paths = Array.from({ length: 20 }, (_, index) => `eng/notes/note-${String(index).padStart(2, '0')}.md`);
+    await commit(Object.fromEntries(paths.map((path, index) => [path, `# Note ${index}\n\nA note. ${CANARY}\n`])));
+    assert.equal((await sync()).result.exitCode, 0);
+    await commit(Object.fromEntries(paths.map((path) => [path, null])));
+    const { result, report, graphql } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.deepEqual(report.sync?.trashed, paths);
+    // Each trash: one read right before it, and the trash; the bodies in one request. The end-to-end limit is 2.5 per
+    // written document plus 5 per run.
+    assert.ok(graphql <= 2.5 * paths.length + 5, `${graphql} requests`);
+  });
+
+  it('a removed leaf document trashed in Linear after its body is read counts as gone', async () => {
+    const guidePath = 'eng/notes/guide.md';
+    await commit({ [guidePath]: `# Guide\n\nHow to do things. ${CANARY}\n` });
+    assert.equal((await sync()).result.exitCode, 0);
+    const guide = await documentOf(guidePath);
+    await commit({ [guidePath]: null });
+    const request = fakeFetch(world);
+    fetchOverride = async (input, init) => {
+      const response = await request(input, init);
+      const call = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) : undefined;
+      if (readsBody(call, guide.id)) {
+        guide.trashed = true;
+        touch(guide);
+      }
+      return response;
+    };
+    const { result, report, writes } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.ok(!writes.includes('TrashDocument'));
+    assert.deepEqual(report.sync?.trashed, [guidePath]);
+    assert.deepEqual(report.sync?.skipped, []);
+    assert.equal((await ids())[guidePath], undefined);
+  });
+
+  it('a removed leaf document stays when a page moves under it after its body is read', async () => {
+    const guidePath = 'eng/notes/guide.md';
+    await commit({
+      [guidePath]: `# Guide\n\nHow to do things. ${CANARY}\n`,
+      'eng/notes/other.md': `# Other\n\nElsewhere. ${CANARY}\n`,
+    });
+    assert.equal((await sync()).result.exitCode, 0);
+    const guide = await documentOf(guidePath);
+    const other = await documentOf('eng/notes/other.md');
+    await commit({ [guidePath]: null });
+    const request = fakeFetch(world);
+    fetchOverride = async (input, init) => {
+      const response = await request(input, init);
+      const call = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) : undefined;
+      if (readsBody(call, guide.id)) {
+        other.parentDocumentId = guide.id;
+        touch(other);
+      }
+      return response;
+    };
+    const { result, report, writes } = await sync();
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(guide.trashed, undefined);
+    assert.equal(other.archivedAt, undefined);
+    assert.ok(!writes.includes('TrashDocument'));
+    assert.deepEqual(report.sync?.skipped, [{ path: guidePath, reason: 'pages-remain' }]);
+  });
+
   it('a removed folder README stays when a page moves under it after its body is read', async () => {
     const readme = 'eng/notes/guides/README.md';
     const install = 'eng/notes/guides/install.md';
@@ -1206,7 +1275,7 @@ describe('sync: the tracked branch to Linear', () => {
     fetchOverride = async (input, init) => {
       const response = await request(input, init);
       const call = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) : undefined;
-      if (call?.operationName === 'GetDocument' && call.variables.id === guide.id && call.variables.withContent === true) {
+      if (readsBody(call, guide.id)) {
         other.parentDocumentId = guide.id;
         touch(other);
       }

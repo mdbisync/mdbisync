@@ -448,6 +448,58 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.equal(world.linear.documents.find((d) => d.id === 'doc-new')?.archivedAt, undefined);
   });
 
+  it('keeps a document without a file that got its first page right before its read in the trash loop', async () => {
+    const world = fakeWorld();
+    world.linear.documents = [{ id: 'doc-leaf', title: 'leaf', teamId: 'team-eng', createdAt: '2026-01-01T00:00:01Z', content: `Leaf. ${CANARY}` }];
+    let written = false;
+    let attached = false;
+    const { result, report } = await run(world, {}, (fetch) => async (input, init) => {
+      const call = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: Record<string, unknown> } : undefined;
+      if (call?.operationName === 'CreateDocument') written = true;
+      // Once the writes are done, right before the document's own read in the trash loop.
+      if (call?.operationName === 'GetDocument' && call.variables?.id === 'doc-leaf' && written && !attached) {
+        attached = true;
+        world.linear.documents.push({ id: 'doc-new', title: 'new', teamId: 'team-eng', parentDocumentId: 'doc-leaf', createdAt: '2026-01-01T00:00:03Z', content: `New. ${CANARY}` });
+      }
+      return fetch(input, init);
+    });
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.ok(attached);
+    assert.deepEqual(report.initialSync?.trashed, []);
+    assert.deepEqual(report.initialSync?.leftOutAtWrite, [{ path: 'eng/doc-leaf.md', rule: 'changed-during-run' }]);
+    assert.equal(world.linear.documents.find((d) => d.id === 'doc-leaf')?.trashed, undefined);
+    assert.equal(world.linear.documents.find((d) => d.id === 'doc-new')?.archivedAt, undefined);
+  });
+
+  it('lists nothing before the trash, and a failed read right before a trash is a write failure with a summary', async () => {
+    const world = fakeWorld();
+    world.linear.documents = [{ id: 'doc-retired', title: 'retired', projectId: 'project-api', createdAt: '2026-01-01T00:00:01Z', content: 'Retired.' }];
+    let written = false;
+    let listedAfterWrites = false;
+    const failing = (fetch: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
+      const call = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: Record<string, unknown> } : undefined;
+      if (call?.operationName === 'CreateDocument') written = true;
+      if (call?.operationName === 'ListDocuments' && written) listedAfterWrites = true;
+      if (call?.operationName === 'GetDocument' && call.variables?.id === 'doc-retired' && written) {
+        return new Response(JSON.stringify({ errors: [{ message: 'Read failed', extensions: { code: 'INTERNAL_SERVER_ERROR' } }], data: null }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return fetch(input, init);
+    };
+    const first = await run(world, {}, failing);
+    assert.equal(first.result.exitCode, INCOMPLETE_EXIT_CODE, first.result.stderr);
+    assert.equal(first.report.code, 'write-failed');
+    assert.equal(listedAfterWrites, false);
+    assert.deepEqual(first.report.initialSync?.failed.map((entry) => [entry.path, entry.operation]), [['eng/notes/doc-retired.md', 'GetDocument']]);
+    assert.match(first.summary, /^\| `eng\/notes\/doc-retired\.md` \| GetDocument \|/m);
+    assert.equal(world.linear.documents.find((d) => d.id === 'doc-retired')?.trashed, undefined);
+    assert.equal((await refs())['refs/mdbisync/linear'], undefined);
+
+    const second = await run(world);
+    assert.equal(second.result.exitCode, 0, second.result.stderr);
+    assert.deepEqual(second.report.initialSync?.trashed, ['eng/notes/doc-retired.md']);
+    assert.equal(world.linear.documents.find((d) => d.id === 'doc-retired')?.trashed, true);
+  });
+
   for (const operation of ['UpdateDocument', 'TrashDocument'] as const) {
     it(`skips a later document moved to another project during the first ${operation}`, async () => {
       const world = fakeWorld();

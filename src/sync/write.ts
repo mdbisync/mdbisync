@@ -732,6 +732,8 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
    * that time, so this is the window's upper bound. A write that fails
    * records nothing.
    */
+  /** The bodies of the documents the run removes, read once at the first trash (`trashBody`). */
+  let trashBodies: Map<string, LinearDocument> | undefined;
   const timed = async <T>(write: () => Promise<T>, rereadAt: number): Promise<T> => {
     const done = await write();
     const window = Math.round((performance.now() - rereadAt) * 10) / 10;
@@ -1342,6 +1344,27 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
     return create(change);
   }
 
+  /**
+   * A removed document's body, read with the others in one request at the first trash: the comparison reads it, while
+   * the read right before each trash checks only that the document is as read here, with no live page under it. Not
+   * read, or tried again: each is read on its own.
+   */
+  async function trashBody(id: string): Promise<LinearDocument | null> {
+    if (trashBodies === undefined) {
+      const ids = merge.changes.flatMap((change) => (change.kind === 'trash' && !options.blockedIds?.has(change.id) ? [change.id] : []));
+      try {
+        trashBodies = new Map((await linear.getDocuments(ids, { withContent: true })).map((document) => [document.id, document]));
+      } catch (error) {
+        if (!(error instanceof LinearError) || error instanceof LinearStoppedError) throw error;
+        trashBodies = new Map();
+      }
+    }
+    // Once: a trash tried again (its pages moved away since) reads the document anew.
+    const body = trashBodies.get(id);
+    trashBodies.delete(id);
+    return body ?? (await linear.getDocument(id, { withContent: true }));
+  }
+
   async function trash(change: TrashChange): Promise<boolean> {
     if (options.blockedIds?.has(change.id)) return skip(change.path, 'capture-blocked');
     const kept = keptPages.get(change.path);
@@ -1357,22 +1380,25 @@ export async function writeTrackedToLinear(context: RunContext, options: WriteOp
       waitingForPages.add(change);
       return skip(change.path, 'pages-remain');
     }
-    const folderText = tipTexts.has(change.path);
-    const document = await linear.getDocument(change.id, { withContent: true, withLiveChildren: !folderText });
-    const rereadAt = performance.now();
+    const document = await trashBody(change.id);
     if (document !== null && !document.trashed && document.archivedAt === null) {
       if (movedSinceCapture(document) || !(await unchangedSinceCapture(document, change.path))) return skip(change.path, 'edited-in-linear');
-      // Check folder texts after the comparison so children attached during it still hold their parent.
-      const checked = folderText ? await linear.getDocument(change.id, { withLiveChildren: true }) : document;
-      if (checked === null || checked.trashed || checked.archivedAt !== null || !sameAsCaptured(checked, document)) return skip(change.path, 'edited-in-linear');
-      // Linear archives pages when their parent is trashed, even if they arrived after the run's listing.
-      if (checked.hasLiveChildren) {
-        pagesArrivedUnder.add(change.id);
-        waitingForPages.add(change);
-        return skip(change.path, 'pages-remain');
+      // The live pages are read after the comparison, which reads git and prepares transforms: a page attached during
+      // it still holds its parent. This read decides the trash.
+      const checked = await linear.getDocument(change.id, { withLiveChildren: true });
+      const rereadAt = performance.now();
+      // Gone since the first read: as if it was gone then.
+      if (checked !== null && !checked.trashed && checked.archivedAt === null) {
+        if (!sameAsCaptured(checked, document)) return skip(change.path, 'edited-in-linear');
+        // Linear archives pages when their parent is trashed, even if they arrived after the run's listing.
+        if (checked.hasLiveChildren) {
+          pagesArrivedUnder.add(change.id);
+          waitingForPages.add(change);
+          return skip(change.path, 'pages-remain');
+        }
+        await checkpoint('after-reread-before-write');
+        await timed(() => linear.trashDocument(change.id), rereadAt);
       }
-      await checkpoint('after-reread-before-write');
-      await timed(() => linear.trashDocument(change.id), rereadAt);
     }
     trashedIds.add(change.id);
     // Forget the id whether the run trashed the document or found it already gone.
