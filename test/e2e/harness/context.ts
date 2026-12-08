@@ -154,6 +154,6 @@ export function runSecrets(live: LiveWorld): string[] {
 }
 
 /** The run's credentials and the Linear bearer tokens its proxy saw the engine use: what a run's kept output masks. */
-export function evidenceSecrets(ctx: RunContext): string[] {
+export function evidenceSecrets(ctx: Pick<RunContext, 'live' | 'proxy'>): string[] {
   return [...(ctx.live === null ? [] : runSecrets(ctx.live)), ...(ctx.proxy?.tokens() ?? [])];
 }

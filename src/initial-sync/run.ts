@@ -5,7 +5,7 @@
 import { assessCapacity, containerKey, readContainerDocuments } from '../run/capacity.ts';
 import { type LinearDocument } from '../linear/index.ts';
 import { type RunContext } from '../run/preflight.ts';
-import { parseInitialSyncProgress, readBlobs, readIds, readInitialSyncProgress, readUploads } from '../state/index.ts';
+import { parseInitialSyncProgress, readBlobs, readFolders, readIds, readInitialSyncProgress, readUploads } from '../state/index.ts';
 import { type InitialSyncPlan, type PlaceDocuments, type PlanInput, SEGMENT, annotatedPlaces, leaveOutAtWrite, newFolderPages, pathTitleChain, planInitialSync, plannedAdditions, provenancePlan } from './plan.ts';
 import { predictUploadLeaveOuts } from './uploads.ts';
 import { readPlainLinkProvenance } from './provenance.ts';
@@ -99,6 +99,8 @@ export async function resumedIds(context: RunContext): Promise<Pick<PlanInput, '
   const progress = await readInitialSyncProgress(git, fetched.state.ids);
   if (progress === null) return {};
   const ids = new Map([...(await readIds(git, fetched.state.ids))].map(([path, entry]) => [path, entry.id]));
+  // The folders' pages it recorded: a README's document that became its folder's page left `ids` for `folders.json`.
+  const pages = new Map([...(await readFolders(git, fetched.state.ids))].map(([folder, entry]) => [entry.id, folder]));
   // Each run of the unfinished sync recorded the commit it wrote from, newest first, until the first commit that is not
   // its progress. A path recorded by an earlier run may have been renamed since that commit, also when a later run
   // stopped before it took the rename in; and the first path an id was recorded for, in that run's tree, is the title
@@ -150,6 +152,6 @@ export async function resumedIds(context: RunContext): Promise<Pick<PlanInput, '
     if (zone === undefined || zone === null) continue;
     created.set(id, { title: pathTitleChain(zoneFolder(zone), first.path).join(SEGMENT), place: placeOf(zone) });
   }
-  return { resumedIds: ids, ...(renames.size === 0 ? {} : { resumedRenames: renames }), ...(created.size === 0 ? {} : { resumedCreated: created }),
+  return { resumedIds: ids, ...(pages.size === 0 ? {} : { resumedPages: pages }), ...(renames.size === 0 ? {} : { resumedRenames: renames }), ...(created.size === 0 ? {} : { resumedCreated: created }),
     ...(unchanged.size === 0 ? {} : { resumedUnchanged: unchanged }) };
 }

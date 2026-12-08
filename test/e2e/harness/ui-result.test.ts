@@ -399,6 +399,30 @@ describe('held run file', () => {
     assert.equal(ctx.engine.results[0]!.stdout, 'kx-held-canary ghs_kx-held-token-value', 'the running process keeps its own output');
   });
 
+  it('masks Git push diagnostics in both copies of the report on disk', () => {
+    const { runDir, remote, deps } = heldRun();
+    const held = loadHeldRun(runDir);
+    const { ctx } = createRunContext(scenario, RUN, runDir, { ...deps, outDir: join(runDir, '..', '..') });
+    ctx.live = fakeLive(remote, held);
+    const token = 'ghs_0123456789abcdefghijABCD';
+    ctx.live.outputSecrets = new Set([token]);
+    const credential = Buffer.from(`x-access-token:${token}`).toString('base64');
+    const refusedPushes = [{ refs: ['refs/heads/sync'], output: [`push refused (${token}, ${credential})`] }];
+    const report = { ok: false, refusedPushes };
+    ctx.engine.results.push({ command: 'sync', exitCode: 1, signal: null, notImplemented: false, timedOut: false, durationMs: 1, stdout: '', stderr: '', summary: '', report });
+    ctx.observations.set('runs.0.refusedPushes', refusedPushes);
+    ctx.observations.set('runs.0.paths', new Set(['guide.md']));
+
+    saveHeldRun(runDir, heldRunOf(ctx, extra));
+
+    const saved = loadHeldRun(runDir);
+    const masked = [{ refs: ['refs/heads/sync'], output: ['push refused ([masked], [masked])'] }];
+    assert.deepEqual(saved.engine.results[0]?.report, { ok: false, refusedPushes: masked });
+    assert.deepEqual(saved.observations.get('runs.0.refusedPushes'), masked);
+    assert.deepEqual(saved.observations.get('runs.0.paths'), new Set(['guide.md']));
+    assert.deepEqual(refusedPushes[0]?.output, [`push refused (${token}, ${credential})`]);
+  });
+
   it('does not keep a run whose faults live only in this process', () => {
     const { runDir, remote, deps } = heldRun();
     const held = loadHeldRun(runDir);

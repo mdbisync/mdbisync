@@ -352,6 +352,28 @@ describe('planInitialSync: nested title paths', () => {
     assert.equal([...plan.overwrite, ...plan.trash, ...plan.leftOut].some((entry) => entry.documentId === 'child'), false);
     // The confirmed run keeps it for its file: reserved, and under its folder's page.
     assert.deepEqual(plan.waitingForLeftOut, [{ path: 'eng/0/A.md', documentId: 'child' }]);
+    // With its file unchanged since the stop, only a collision marks it for the trash: a lint finding keeps it.
+    const unchanged = planInitialSync({ mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('child', 'A')] }],
+      resumedIds: new Map([['eng/0/A.md', 'child']]), resumedUnchanged: new Set(['eng/0/A.md']) });
+    assert.deepEqual(unchanged.waitingForLeftOut, [{ path: 'eng/0/A.md', documentId: 'child', unchanged: true,
+      ...(why === 'collides with another file' ? { trashIfUnchanged: true } : {}) }]);
+  });
+
+  it('a resumed plan never trashes a folder page the unfinished run recorded, renamed by a person since', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/A.md': '# Child\n', 'eng/0/README.md': '# Zero\n' });
+    const input = { mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('zero', 'Zero, renamed')] }], resumedIds: new Map<string, string>() };
+    assert.ok(planInitialSync(input).trash.some((entry) => entry.documentId === 'zero'));
+    assert.equal(planInitialSync({ ...input, resumedPages: new Map([['zero', 'eng/0']]) }).trash.some((entry) => entry.documentId === 'zero'), false);
+  });
+
+  // `B` waits at the top level as `eng/0/B`'s page; a top-level file `eng/B.md` holds that title too.
+  it('a resumed plan matches a recorded folder page only by its own folder, not by another file of its title', () => {
+    const tree = mapTree({ ...ENG_ZONE, 'eng/0/B/x.md': '# X\n', 'eng/0/B/README.md': '# Bee\n', 'eng/B.md': '# Other\n' });
+    const input = { mapping: tree.mapping, texts: tree.texts, places: [{ place: ENG, documents: [listed('bee', 'B')] }], resumedIds: new Map<string, string>() };
+    assert.ok(planInitialSync(input).overwrite.some((entry) => entry.path === 'eng/B.md' && entry.documentId === 'bee'));
+    const plan = planInitialSync({ ...input, resumedPages: new Map([['bee', 'eng/0/B']]) });
+    assert.equal([...plan.overwrite, ...plan.trash, ...(plan.pages ?? [])].some((entry) => entry.documentId === 'bee'), false);
+    assert.ok(plan.create.some((entry) => entry.path === 'eng/B.md'));
   });
 
   it('a resumed plan counts a file whose recorded document it adopts as no new document', () => {

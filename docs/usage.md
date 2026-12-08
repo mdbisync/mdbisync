@@ -498,10 +498,15 @@ remain after release; its presence alone does not mean a batch is on hold.
 `required-checks` lists, one per line, checks that every sync pull
 request head must pass before the sync merges it. Anyone who may write
 commit statuses in the repository can post one under any name, so each
-line names the check together with the publisher it must come from:
+line names the check together with the publisher it must come from.
+The example sync workflow requires `pre-commit @ actions`, the check of
+the `pre-commit` workflow that runs your security hooks in CI
+([two layers of checks](quickstart.md#two-layers-of-checks)); keep it
+when you add others:
 
 ```yaml
 required-checks: |
+  pre-commit @ actions
   test (ubuntu-latest, 24) @ actions
   security @ app:57789
   deploy-preview @ status:1234567

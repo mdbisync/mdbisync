@@ -276,11 +276,14 @@ states, never content) and the job summary beside it as `summary.md`. Its
 (`folderPages` the folders that get a page; `adopt`, when a run resumes, the
 files whose document the unfinished run created and this run keeps instead
 of creating one; `keepForLeftOut` the files left out now whose document it
-keeps for them),
+keeps for them; `trashForLeftOut` the colliding files left out now whose
+document it moves to Linear's trash if that still holds only the unfinished
+run's write),
 `summary.leftOutFiles` the left-out files with their rules (for a title
 collision, `collidesWith` names up to three of the other files and
 `collidesWithMore` counts the rest), and `initialSync` the confirmed run's
-outcome (`createdPages` the folders it gave a page). A workflow can upload both as an
+outcome (`createdPages` the folders it gave a page; `trashedForLeftOut` the
+files whose document it moved to the trash). A workflow can upload both as an
 artifact.
 
 ## A run that stops

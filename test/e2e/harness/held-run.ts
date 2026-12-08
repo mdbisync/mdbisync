@@ -11,7 +11,7 @@
 
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { maskSecrets, type EngineResult } from './engine.ts';
+import { maskJsonStrings, maskSecrets, type EngineResult } from './engine.ts';
 import type { ProxyRequestRecord } from './fault-proxy.ts';
 import { evidenceSecrets, type EditRecord, type RunContext } from './context.ts';
 import type { Manifest, RunTree } from './corpus.ts';
@@ -110,6 +110,14 @@ export function heldRunOf(ctx: RunContext, extra: Pick<HeldRun, 'stepIndex' | 'a
   ];
   if (faults.length > 0) throw new Error(`the run holds state that cannot be saved: ${faults.join(', ')}`);
   const secrets = evidenceSecrets(ctx);
+  const observations = new Map<string, unknown>();
+  for (const [key, value] of ctx.observations) {
+    // The remote texts for the canary scan are read again after take-up.
+    if (key === 'canary.remoteTexts' || key === 'canary.documents') continue;
+    // Run observations include the same JSON fields as the engine report.
+    if (/^runs\.-?\d+\./.test(key)) observations.set(maskSecrets(key, secrets), maskedReportValue(value, secrets));
+    else observations.set(key, value);
+  }
   return {
     version: 1,
     scenarioId: ctx.scenario.id,
@@ -121,9 +129,7 @@ export function heldRunOf(ctx: RunContext, extra: Pick<HeldRun, 'stepIndex' | 'a
     ownCommits: ctx.ownCommits,
     sequence: ctx.sequence,
     uiSteps: ctx.uiSteps,
-    // Remote texts read for the canary scan, and the documents they came from, are read again after the
-    // take-up: steps run then may add to them.
-    observations: new Map([...ctx.observations].filter(([key]) => key !== 'canary.remoteTexts' && key !== 'canary.documents')),
+    observations,
     proxyRequests: [...(ctx.proxy?.requests ?? [])],
     live: {
       githubTokenSource: live.githubTokenSource,
@@ -140,7 +146,18 @@ export function heldRunOf(ctx: RunContext, extra: Pick<HeldRun, 'stepIndex' | 'a
 
 /** An engine result with the run's credentials masked in its output. */
 function maskedOutput(result: EngineResult, secrets: readonly string[]): EngineResult {
-  return { ...result, stdout: maskSecrets(result.stdout, secrets), stderr: maskSecrets(result.stderr, secrets), summary: maskSecrets(result.summary, secrets) };
+  return {
+    ...result,
+    stdout: maskSecrets(result.stdout, secrets),
+    stderr: maskSecrets(result.stderr, secrets),
+    summary: maskSecrets(result.summary, secrets),
+    report: maskedReportValue(result.report, secrets),
+  };
+}
+
+/** Masks a report or run observation using the same encoding as the held file. */
+function maskedReportValue<T>(value: T, secrets: readonly string[]): T {
+  return value === undefined ? value : JSON.parse(maskJsonStrings(JSON.stringify(value, replacer), secrets), reviver) as T;
 }
 
 export function saveHeldRun(runDir: string, held: HeldRun): void {

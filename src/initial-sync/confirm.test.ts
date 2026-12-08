@@ -1294,6 +1294,202 @@ describe('confirmed initial sync from git to Linear', () => {
       assert.equal(world.linear.documents.find((d) => d.id === id)?.content, written);
     });
 
+    // The stopped run wrote the folder's README; before the resume it fails a lint rule in git, or a person renames and edits its
+    // document in Linear (the run leaves the README out as changed during the run). Left out in git, its document stays
+    // the folder's one page and leaves the README's ids. One a person renamed is theirs: it keeps its title, is not the
+    // folder's page, and stays reserved for the README.
+    for (const change of ['left out in git', 'renamed and edited in Linear'] as const) {
+      const renamed = change === 'renamed and edited in Linear';
+      it(`${renamed ? 'leaves' : 'keeps'} a written README's document ${renamed ? 'to the first sync' : "as its folder's only page"} when the README is ${change} on resume`, async () => {
+        await fixture.seed(NESTED);
+        const world = fakeWorld();
+        const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '3' };
+        Object.assign(process.env, hooks);
+        try {
+          assert.equal((await run(world)).report.code, 'stopped');
+        } finally {
+          for (const name of Object.keys(hooks)) delete process.env[name];
+        }
+        const page = (await readIds())['eng/0/README.md']?.id as string;
+        assert.ok(world.linear.documents.some((d) => d.id === page), 'the README was not written');
+        if (change === 'left out in git') await fixture.seed({ 'eng/0/README.md': `# Zero\n\nThe folder.[^1] ${CANARY}\n\n[^1]: A source.\n` });
+        else {
+          const document = world.linear.documents.find((d) => d.id === page)!;
+          document.title = 'Zero, renamed';
+          document.content = `Edited. ${CANARY}`;
+          touch(document);
+        }
+
+        const { result } = await run(world);
+        assert.equal(result.exitCode, 0, result.stderr);
+        const ids = await readIds();
+        const reserved = Object.values(JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>);
+        const folderPage = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/0']?.id;
+        const live = world.linear.documents.filter((d) => d.trashed !== true);
+        assert.equal(Object.values(ids).some((entry) => entry.id === page), false);
+        if (renamed) {
+          assert.deepEqual([reserved.includes(page), folderPage === page], [true, false]);
+          assert.deepEqual(live.filter((d) => d.id === page).map((d) => d.title), ['Zero, renamed']);
+          assert.equal(live.find((d) => d.id === ids['eng/0/A.md']?.id)?.parentDocumentId, folderPage);
+          return;
+        }
+        assert.equal(reserved.includes(page), false);
+        assert.equal(folderPage, page);
+        assert.deepEqual(live.filter((d) => d.title === '0' || d.id === page).map((d) => d.id), [page]);
+        assert.equal(live.find((d) => d.id === ids['eng/0/A.md']?.id)?.parentDocumentId, page);
+      });
+    }
+
+    // The stopped run wrote a nested folder's README at the top level, waiting for its parent's page (one the run makes
+    // later, or the parent README's older document); before the resume a person makes its document too complex for the
+    // run to read, so the run leaves the README out while writing. The document it created stays the folder's one page,
+    // and the folder's files go under it. One a person renamed too is theirs: it stays reserved for the README.
+    for (const [parent, renamed] of [['made later', false], ['an older document', false], ['made later', true]] as const) {
+      it(`${renamed ? 'leaves a renamed' : 'keeps a'} created README document ${renamed ? 'reserved for the README' : "as its folder's only page"} when the resumed run leaves the README out while writing, its parent's page ${parent}`, async () => {
+        await fixture.seed({ ...NESTED, 'eng/0/B/README.md': `# Bee\n\nThe folder. ${CANARY}`, 'eng/0/B/x.md': `# X\n\nUnder bee. ${CANARY}` });
+        const world = fakeWorld();
+        if (parent === 'an older document') world.linear.documents.push({ id: 'zero', title: '0', teamId: 'team-eng', createdAt: '2025-01-01T00:00:00Z', content: `Old zero. ${CANARY}` });
+        const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '3' };
+        Object.assign(process.env, hooks);
+        try {
+          assert.equal((await run(world)).report.code, 'stopped');
+        } finally {
+          for (const name of Object.keys(hooks)) delete process.env[name];
+        }
+        const page = (await readIds())['eng/0/B/README.md']?.id as string;
+        const written = world.linear.documents.find((d) => d.id === page)!;
+        const waited = written.parentDocumentId === undefined;
+        if (parent === 'made later') assert.ok(waited, 'the README was not written at the top level');
+        const nested = '> '.repeat(130) + CANARY;
+        written.content = nested;
+        if (renamed) written.title = 'Bee, renamed';
+        touch(written);
+
+        const { result, report } = await run(world);
+        assert.equal(result.exitCode, 0, result.stderr);
+        assert.ok(report.initialSync?.leftOutAtWrite.some((entry) => entry.path === 'eng/0/B/README.md' && entry.rule === 'markdown-complexity'));
+        const ids = await readIds();
+        const folderPage = (JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/0/B']?.id;
+        const reserved = Object.values(JSON.parse(await show('refs/mdbisync/ids:reserved-ids.json').catch(() => '{}')) as Record<string, string>);
+        const live = world.linear.documents.filter((d) => d.trashed !== true);
+        assert.equal(Object.values(ids).some((entry) => entry.id === page), false);
+        assert.equal(live.find((d) => d.id === page)?.content, nested);
+        if (renamed) {
+          assert.deepEqual([folderPage === page, reserved.includes(page)], [false, true]);
+          assert.equal(live.find((d) => d.id === page)?.title, 'Bee, renamed');
+          return;
+        }
+        assert.deepEqual([folderPage, reserved.includes(page)], [page, false]);
+        assert.deepEqual(live.filter((d) => d.title === 'B').map((d) => d.id), [page], 'a second B page');
+        assert.equal(live.find((d) => d.id === ids['eng/0/B/x.md']?.id)?.parentDocumentId, page);
+      });
+    }
+
+    // A folder at the top of its zone: its README's document belongs at the top level, with nothing to wait for. The
+    // stopped run created it, lost the answer, and a person edited it before the read back; on resume the README is
+    // left out as changed during the run, and the document stays the folder's one page.
+    it('keeps a top-level folder\'s README document, created with a lost answer and edited, as its folder\'s only page on resume', async () => {
+      await fixture.seed(NESTED);
+      const world = fakeWorld();
+      const fault = { dropped: undefined as string | undefined };
+      const wrap = (fetch: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
+        const request = String(input) === `${LINEAR_API}/graphql` ? JSON.parse(String(init?.body)) as { operationName?: string; variables?: { input?: { id?: string; title?: string } } } : undefined;
+        if (fault.dropped === undefined && request?.operationName === 'CreateDocument' && request.variables?.input?.title === '0') {
+          fault.dropped = request.variables.input.id;
+          await fetch(input, init);
+          const document = world.linear.documents.find((d) => d.id === fault.dropped)!;
+          document.content = `${document.content ?? ''}\n\nTyped in Linear.`;
+          touch(document);
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
+        }
+        return fetch(input, init);
+      };
+      const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '3' };
+      Object.assign(process.env, hooks);
+      try {
+        assert.equal((await run(world, {}, wrap)).report.code, 'stopped');
+      } finally {
+        for (const name of Object.keys(hooks)) delete process.env[name];
+      }
+      const page = fault.dropped as string;
+      assert.ok(page !== undefined, 'the fault never fired');
+      assert.equal(world.linear.documents.find((d) => d.id === page)?.parentDocumentId, undefined);
+
+      const { result, report } = await run(world);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.ok(report.initialSync?.leftOutAtWrite.some((entry) => entry.path === 'eng/0/README.md' && entry.rule === 'changed-during-run'));
+      const ids = await readIds();
+      assert.equal((JSON.parse(await show('refs/mdbisync/ids:folders.json')) as Record<string, { id: string }>)['eng/0']?.id, page);
+      const live = world.linear.documents.filter((d) => d.trashed !== true);
+      assert.deepEqual(live.filter((d) => d.title === '0').map((d) => d.id), [page], 'a second 0 page');
+      assert.equal(live.find((d) => d.id === ids['eng/0/A.md']?.id)?.parentDocumentId, page);
+      assert.match(live.find((d) => d.id === page)?.content ?? '', /Typed in Linear\./);
+    });
+
+    // A folder `eng/0/A/` added beside `eng/0/A.md` gives its page the child's title: the child is left out, and its
+    // waiting document cannot go under the folder's page.
+    // Only one that holds nothing but the stopped run's write goes: an edit, a comment or a page under it keeps it.
+    // A person's own document (one the unfinished run overwrote) is never this app's to trash.
+    for (const side of ['unchanged', 'edited in Linear', 'commented on in Linear', 'given a page under it in Linear', 'created by a person'] as const) {
+      it(`${side === 'unchanged' ? 'trashes' : 'keeps'} a colliding child's waiting document when it is ${side} since the stop`, async () => {
+        await fixture.seed(NESTED);
+        const world = fakeWorld();
+        const hooks = { MDBISYNC_TEST_HOOKS: '1', MDBISYNC_TEST_HOOKS_DIR: join(fixture.root, 'hooks'), MDBISYNC_TEST_STOP_AFTER_DOCUMENTS: '2' };
+        Object.assign(process.env, hooks);
+        try {
+          assert.equal((await run(world)).report.code, 'stopped');
+        } finally {
+          for (const name of Object.keys(hooks)) delete process.env[name];
+        }
+        const child = (await readIds())['eng/0/A.md']?.id as string;
+        await fixture.seed({ 'eng/0/A/README.md': `# A folder\n\nCollides. ${CANARY}` });
+        if (side === 'edited in Linear') {
+          const document = world.linear.documents.find((d) => d.id === child)!;
+          document.content = `Edited. ${CANARY}`;
+          touch(document);
+        }
+        if (side === 'created by a person') world.linear.documents.find((d) => d.id === child)!.creatorId = 'a-person';
+        if (side === 'commented on in Linear') world.linear.comments.set('a-reader', { documentContentId: `content-${child}`, body: 'A question.', userId: 'a-person' });
+        // A person adds a page under it after the run's listing, as the run reads it once more before the trash.
+        let added = false;
+        const addPage = (fetch: typeof globalThis.fetch): typeof globalThis.fetch => async (input, init) => {
+          let request: { operationName?: string; variables?: { childParents?: string[] } } = {};
+          try {
+            request = JSON.parse(String(init?.body ?? '{}')) as typeof request;
+          } catch {
+            // Not a GraphQL request (the token request is a form).
+          }
+          const { operationName, variables } = request;
+          if (side === 'given a page under it in Linear' && !added && operationName === 'GetDocument' && variables?.childParents?.includes(child) === true) {
+            added = true;
+            const document = world.linear.documents.find((d) => d.id === child)!;
+            world.linear.documents.push({ id: 'under-child', title: 'Notes', teamId: document.teamId as string, parentDocumentId: child, createdAt: '2026-01-01T00:00:03Z', content: `Notes. ${CANARY}` });
+          }
+          return fetch(input, init);
+        };
+
+        const dry = await run(world, { MDBISYNC_CONFIRM: 'false' });
+        assert.equal(dry.result.exitCode, 0, dry.result.stderr);
+        assert.deepEqual((dry.report as { summary?: { plan: { trashForLeftOut?: string[] } } }).summary?.plan.trashForLeftOut, ['eng/0/A.md']);
+        const { result, report } = await run(world, {}, addPage);
+        assert.equal(result.exitCode, 0, result.stderr);
+        assert.equal(added, side === 'given a page under it in Linear');
+        const trashed = world.linear.documents.find((d) => d.id === child)?.trashed === true;
+        assert.deepEqual([trashed, report.initialSync?.trashedForLeftOut ?? []], side === 'unchanged' ? [true, ['eng/0/A.md']] : [false, []]);
+        if (side === 'unchanged') assert.match(await readFile(summaryFile(), 'utf8'), /`eng\/0\/A\.md`.*Linear's trash/);
+        if (side !== 'unchanged' && side !== 'edited in Linear') return;
+        for (let syncs = 0; syncs < 2; syncs += 1) {
+          const sync = await runCli(['sync'], { env: env({ MDBISYNC_DIRECTION: '', MDBISYNC_CONFIRM: '' }), cwd, fetch: fakeFetch(world), checkClock: virtualCheckClock() });
+          assert.equal(sync.exitCode, 0, sync.stderr);
+        }
+        // Unchanged, no copy comes back to git; edited, the document's text is kept in a file of its own.
+        const at = Object.entries(await readIds()).filter(([, entry]) => entry.id === child).map(([path]) => path);
+        if (side === 'unchanged') assert.deepEqual(at, []);
+        else assert.match(at[0] ?? '', /~[0-9a-f]+\.md$/);
+        assert.equal((await show('main:eng/0/A.md')).trimEnd(), body('eng/0/A.md'));
+      });
+    }
+
     it('keeps the child\'s document out of another file when the child\'s file is left out on resume', async () => {
       await fixture.seed(NESTED);
       const world = fakeWorld();

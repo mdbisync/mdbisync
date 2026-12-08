@@ -83,9 +83,12 @@ export interface InitialSyncPlan {
    * Files this run leaves out whose document an unfinished run created and left waiting at the top level: the
    * confirmed run keeps that document and moves it under its folder's page. `unchanged` when git's file is what the
    * unfinished run wrote it from (`PlanInput.resumedUnchanged`): proven by its receipt too, the document is recorded as
-   * the file's. Else its id is reserved for the file, and the first sync takes it in beside the file. Absent: none.
+   * the file's. Else its id is reserved for the file, and the first sync takes it in beside the file.
+   * `trashIfUnchanged` when the file is also left out as `duplicate-title` (and is no folder's text): the document cannot
+   * go under its folder's page, and the confirmed run moves it to Linear's trash when it still holds only the
+   * unfinished run's write, with no comment and no page under it. Absent: none.
    */
-  waitingForLeftOut?: Array<{ path: string; documentId: string; unchanged?: true }>;
+  waitingForLeftOut?: Array<{ path: string; documentId: string; unchanged?: true; trashIfUnchanged?: true }>;
   /** Folders without a text that no listed page matches: the run creates a page for each, in its place. */
   newPages?: Array<{ folder: string; place: Place }>;
   /**
@@ -135,6 +138,11 @@ export interface PlanInput {
   resumedCreated?: ReadonlyMap<string, { title: string; place: Place }>;
   /** Recorded paths whose file git holds as at every tracked commit of the unfinished sync's runs. */
   resumedUnchanged?: ReadonlySet<string>;
+  /**
+   * The folders' pages the unfinished sync recorded (`folders.json`), by id, with their folders: never trashed as
+   * unmatched, and matched only by their own folder (its text or its page), never by another file of their title.
+   */
+  resumedPages?: ReadonlyMap<string, string>;
 }
 
 /** Every place an annotation makes: each project, and each team zone (a team folder without a project). */
@@ -209,6 +217,10 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
   // folder without a text.
   const titlePaths = new Map<string, string>();
   const pageSlots = new Map<string, string>();
+  /** Folders' texts (each its folder's page): never a file whose waiting document the run may trash. */
+  const folderTexts = new Set<string>();
+  /** Each parent folder's text, by folder. */
+  const textOfFolder = new Map<string, string>();
   for (const { place, folder } of annotatedPlaces(mapping.zones)) {
     const nesting = mapping.nesting.get(folder);
     if (nesting === undefined) continue;
@@ -223,7 +235,21 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       return path;
     };
     const inZone = (relative: string) => (folder === '' ? relative : `${folder}/${relative}`);
+    // A displaced file that is a folder's text too: the folder's `README.md`, or `dir.md` beside a `dir/` without one
+    // (a folder shadowed by another of its Linear title is displaced with its text).
+    const zonePaths = [...nesting.documents.keys(), ...nesting.displaced.map((file) => file.path),
+      ...nesting.folders.flatMap((parent) => (parent.text === undefined ? [] : [parent.text]))];
+    const holdsFiles = (folderPath: string) => zonePaths.some((path) => path.startsWith(`${folderPath}/`));
+    for (const { path } of nesting.displaced) {
+      const name = path.split('/').at(-1) as string;
+      const sibling = path.slice(0, -'.md'.length);
+      const text = name === 'README.md' ? holdsFiles(path.slice(0, -'/README.md'.length))
+        : holdsFiles(sibling) && !zonePaths.includes(`${sibling}/README.md`);
+      if (text) folderTexts.add(inZone(path));
+    }
     for (const parent of nesting.folders) {
+      if (parent.text !== undefined) folderTexts.add(inZone(parent.text));
+      if (parent.text !== undefined) textOfFolder.set(inZone(parent.folder), inZone(parent.text));
       if (parent.text !== undefined) titlePaths.set(inZone(parent.text), folderPath(parent.folder));
       else {
         pageSlots.set(titleIn(place, folderPath(parent.folder)), inZone(parent.folder));
@@ -364,8 +390,11 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
       const file = owner.file === undefined ? undefined : mappedFiles.get(owner.file);
       if (file === undefined || file.place === undefined || placeKey(file.place) !== placeKey(place)) continue;
       if (leftOut.has(file.path)) {
+        const unchanged = owner.recorded === file.path && input.resumedUnchanged?.has(file.path) === true;
+        // Its title collides under its folder's page: it cannot go there. Unchanged, it may go to the trash.
+        const collides = leftOut.get(file.path)?.rules.includes('duplicate-title') === true && !folderTexts.has(file.path);
         (plan.waitingForLeftOut ??= []).push({ path: file.path, documentId: document.id,
-          ...(owner.recorded === file.path && input.resumedUnchanged?.has(file.path) === true ? { unchanged: true as const } : {}) });
+          ...(unchanged ? { unchanged: true as const } : {}), ...(unchanged && collides ? { trashIfUnchanged: true as const } : {}) });
         continue;
       }
       heldFiles.add(file.path);
@@ -407,6 +436,14 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
         }
         continue;
       }
+      // A folder's page an unfinished run recorded is its folder's only: its text, or its page slot, may match it; a
+      // file of another folder with its title leaves it as it is.
+      const pageFolder = input.resumedPages?.get(document.id);
+      if (pageFolder !== undefined) {
+        const own = textOfFolder.get(pageFolder);
+        const owner = filesByTitle.get(key)?.path ?? leftOutTitles.get(key);
+        if (!(owner !== undefined && owner === own) && pageSlots.get(key) !== pageFolder) continue;
+      }
       const file = filesByTitle.get(key);
       // A document with the title path of a file whose waiting document the run adopts stays as it is: the run
       // writes that file into the adopted one.
@@ -430,6 +467,9 @@ export function planInitialSync(input: PlanInput): InitialSyncPlan {
           continue;
         }
       }
+      // A folder's page an unfinished run recorded stays: the confirmed run takes it from `folders.json`, also when a
+      // person renamed it since, or it still waits at the top level for its parent's page.
+      if (input.resumedPages?.has(document.id) === true) continue;
       // A page with live pages under it is kept: trashing it would take them along, matched or not.
       if (documents.some((child) => child.parentId === document.id && live(child))) {
         (plan.parents ??= []).push({ path: wouldBeAt(key, document), title: shown(document), place, documentId: document.id });

@@ -27,7 +27,7 @@ async function start(workflows: string): Promise<{ status: number | null; output
   try {
     const log = join(dir, 'calls');
     await writeFile(join(dir, 'curl'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\n`, { mode: 0o755 });
-    const env = { PATH: `${dir}${delimiter}${process.env.PATH}`, GH_TOKEN: 'token', REPOSITORY: 'owner/repo', HEAD_BRANCH: 'mdbisync/linear', WORKFLOWS: workflows, WORKFLOW_REF: 'owner/repo/.github/workflows/pre-commit.yml@refs/heads/mdbisync/linear', BASE_SHA: 'a'.repeat(40) };
+    const env = { PATH: `${dir}${delimiter}${process.env.PATH}`, GH_TOKEN: 'token', REPOSITORY: 'owner/repo', HEAD_BRANCH: 'mdbisync/linear', WORKFLOWS: workflows, WORKFLOW_REF: 'owner/repo/.github/workflows/pre-commit.yml@refs/heads/mdbisync/linear' };
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run!], { env, encoding: 'utf8', timeout: 30_000 });
     assert.ifError(result.error);
     const calls = await readFile(log, 'utf8').then((text) => text.split('\n').filter(Boolean), () => []);
@@ -54,7 +54,7 @@ describe('pre-commit template: CI on the fixing commit', () => {
   });
 
   it('dispatches its own workflow even when the repository has no other CI', async () => {
-    assert.ok(Object.hasOwn(workflow.on, 'workflow_dispatch'));
+    assert.equal(workflow.on.workflow_dispatch, null);
     const { status, output, calls } = await start('');
     assert.equal(status, 0, output);
     assert.equal(calls.length, 1);
@@ -80,9 +80,7 @@ describe('pre-commit template: CI on the fixing commit', () => {
     const { status, output, calls } = await start('tests.yml, lint.yaml\nbuild.yml');
     assert.equal(status, 0, output);
     assert.deepEqual(calls.map((call) => /\/actions\/workflows\/([^/]+)\/dispatches/.exec(call)?.[1]), ['pre-commit.yml', 'tests.yml', 'lint.yaml', 'build.yml']);
-    // Its own run gets the pull request's base, so it checks the same files; the others take no input.
-    assert.ok(calls[0]!.includes(`--data {"ref":"mdbisync/linear","inputs":{"base":"${'a'.repeat(40)}"}}`), calls[0]);
-    for (const call of calls.slice(1)) assert.ok(call.includes('--data {"ref":"mdbisync/linear"}'), call);
+    for (const call of calls) assert.ok(call.endsWith('--data {"ref":"mdbisync/linear"}'), call);
   });
 
   it('refuses a list entry that is not a workflow file name, before it starts anything', async () => {

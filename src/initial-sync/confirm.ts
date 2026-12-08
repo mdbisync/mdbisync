@@ -182,6 +182,11 @@ export interface ConfirmedResult {
   /** The plan's paths of the documents without a file (`TrashEntry.path`); the documents are in Linear's trash. */
   trashed: string[];
   /**
+   * Left-out files whose waiting document the run moved to Linear's trash: one the unfinished run created that could
+   * not go under its folder's page, holding only that run's write of git's file, both unchanged since.
+   */
+  trashedForLeftOut: string[];
+  /**
    * Files a transform left out while writing, with its rule; and documents
    * that changed since the plan read them (`changed-during-run`), at the
    * path of their file or, without one, at the path named by their id
@@ -289,9 +294,26 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
    */
   const keepMatchedPage = (path: string, documentId: string) => {
     const folder = textFolders.get(path);
-    if (folder === undefined || folders.has(folder) || !usablePage(folder, documentId)) return;
+    if (folder === undefined || folders.has(folder) || [...folders.values()].some((entry) => entry.id === documentId)
+      || !usablePage(folder, documentId)) return;
     leftOutTexts.add(path);
     folders.set(folder, { id: documentId });
+    // The folder's page now, no file's document: it leaves `ids` before the next push.
+    for (const [recorded, entry] of ids) if (entry.id === documentId) ids.delete(recorded);
+  };
+  /**
+   * A folder text's document the stopped run created, as its folder's page when the run leaves the text out: only one
+   * that still waits as that run left it, with its folder's title, under its parent folder's page, at the top level
+   * for a folder at the top of its zone, or at the top level when the plan adopted it there (it holds the title that
+   * run gave it, in its place). One a person renamed or moved
+   * is theirs as it is, kept reserved for the text, and the first sync takes it in where it is.
+   */
+  const keepCreatedPage = (path: string, document: LinearDocument) => {
+    const own = parentFolders.get(textFolders.get(path) ?? '');
+    const above = own?.parent ?? null;
+    const abovePage = above === null ? undefined : folders.get(above)?.id ?? ids.get(folderTexts.get(above) ?? '')?.id;
+    if (own !== undefined && document.title.normalize('NFC') === own.title.normalize('NFC')
+      && (document.parentId === null ? above === null || adoptedIds.get(path) === document.id : document.parentId === abovePage)) keepMatchedPage(path, document.id);
   };
   // A page git now gives a file (a README added to its folder) is that file's document: its folder entry goes.
   const filed = new Set(plan.overwrite.map((entry) => entry.documentId));
@@ -336,6 +358,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     unchanged: [],
     skippedCompleted: [],
     trashed: [],
+    trashedForLeftOut: [],
     leftOutAtWrite: [],
     failed: [],
     notAttempted: [],
@@ -561,6 +584,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
   // A document the stopped run recorded for one file that the plan gives another file or a folder (a person renamed it
   // to that title) is no longer the first file's: each id stays on one path in every progress commit.
   const planned = new Map<string, string>([...(plan.pages ?? []).map((entry) => [entry.documentId, ''] as const),
+    // A left-out text's document its folder keeps as its page (above) is no file's.
+    ...[...folders.values()].map((entry) => [entry.id, ''] as const),
     ...[...plan.overwrite, ...(plan.adopted ?? []).filter((entry) => entry.from === undefined)].map((entry) => [entry.documentId, entry.path] as const)]);
   for (const [path, entry] of ids) {
     const owner = planned.get(entry.id);
@@ -659,6 +684,8 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
           skippedTitles.add(fileKey(item.entry.place, path));
           createdBefore.add(path);
+          // A folder's text keeps that document as its folder's page, as on every other leave-out: no second page.
+          keepCreatedPage(path, document);
           continue;
         }
         if (!beforeWriteReached) {
@@ -700,9 +727,11 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           if (current === null || !unchangedSince(current, document as LinearDocument)) {
             result.leftOutAtWrite.push({ path, rule: 'changed-during-run' });
             // A folder's text edited since the plan read it is still the folder's page, while it is live where it was.
+            // One a person renamed is theirs, as on the created document's leave-out.
             const listedAs = document as LinearDocument;
             if (current !== null && !current.trashed && current.archivedAt === null && current.projectId === listedAs.projectId
-              && current.teamId === listedAs.teamId && current.parentId === listedAs.parentId) keepMatchedPage(path, target);
+              && current.teamId === listedAs.teamId && current.parentId === listedAs.parentId
+              && current.title.normalize('NFC') === listedAs.title.normalize('NFC')) keepMatchedPage(path, target);
             // Its title's other documents stay too: one of them may be the only match left.
             skippedTitles.add(fileKey(item.entry.place, path));
             continue;
@@ -717,20 +746,41 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
           await reconcileMark(path, updated, hash, document);
         }
       } catch (error) {
+        // A folder's text left out here keeps its document as its folder's page: the one the plan matched, or the one
+        // the stopped run created for it.
+        // Not one this run wrote before the error (a mark after the write): that document is the text's. The created
+        // one is read again, as a person may have renamed or moved it since the plan read it.
+        const keepPage = async () => {
+          if ([result.created, result.overwritten, result.unchanged].some((paths) => paths.includes(path))) return;
+          if (item.kind === 'overwrite') {
+            keepMatchedPage(path, item.entry.documentId);
+            return;
+          }
+          if (document === undefined || !textFolders.has(path)) return;
+          let current: LinearDocument | null;
+          try {
+            current = await linear.getDocument(document.id);
+          } catch (readError) {
+            // Not read: the folder gets a page of its own, and the document stays reserved for the text.
+            if (readError instanceof LinearError) return;
+            throw readError;
+          }
+          if (current !== null && !current.trashed && current.archivedAt === null) keepCreatedPage(path, current);
+        };
         if (error instanceof MarkdownLimitError) {
           result.leftOutAtWrite.push({path, rule: 'markdown-complexity'});
-          if (item.kind === 'overwrite') keepMatchedPage(path, item.entry.documentId);
+          await keepPage();
           continue;
         }
         if (error instanceof LeaveOutError) {
           result.leftOutAtWrite.push(error.files.length > 0 ? { path, rule: error.rule, files: [...error.files] } : { path, rule: error.rule });
-          if (item.kind === 'overwrite') keepMatchedPage(path, item.entry.documentId);
+          await keepPage();
           continue;
         }
         if (error instanceof DocumentTooLongError) {
           // Refused before any request: the body grew past Linear's limit in a transform.
           result.leftOutAtWrite.push({ path, rule: 'content-too-long' });
-          if (item.kind === 'overwrite') keepMatchedPage(path, item.entry.documentId);
+          await keepPage();
           continue;
         }
         if (error instanceof LinearStoppedError) {
@@ -803,6 +853,7 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
 
     // The documents go under their folders' pages, and folders without a text get pages: the world a sync expects.
     if (result.stopped === undefined && result.failed.length === 0) await nestWritten();
+    if (result.stopped === undefined && result.failed.length === 0) await trashUnplacedWaiting();
     result.trashed.sort(compare);
     result.createdPages.sort(compare);
 
@@ -979,6 +1030,58 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     return page.id;
   }
 
+  /**
+   * A left-out file's waiting document that cannot go under its folder's page, because the file's title collides there
+   * (`trashIfUnchanged`), goes to Linear's trash when nothing but the unfinished run's write is in it: that run's signed
+   * receipt and the document's digest (its content and update time) show it holds that write, git's file is unchanged
+   * at every run's tracked commit, no page was under it in the plan's listing, and, read right before the trash, this
+   * app created it, and it is live at the top level with the title, team and project the plan listed it with, and with
+   * no comment and no page under it. A fresh run would have left the
+   * file out with no document; the trash keeps it restorable, and it leaves `ids` at once, so a run stopped after it
+   * never takes it for its file. Else it stays, and the first sync takes it in at a path of its own.
+   */
+  async function trashUnplacedWaiting(): Promise<void> {
+    const pages = new Set([...folders.values()].map((entry) => entry.id));
+    const listedDocuments = sources.input.places.flatMap(({ documents }) => documents);
+    const listed = new Map(listedDocuments.map((document) => [document.id, document]));
+    // A page under it when the plan read it may since have gone to the trash with the plan's other unmatched documents.
+    const parentedBefore = new Set(listedDocuments.flatMap((document) => (document.parentId === null ? [] : [document.parentId])));
+    const candidates = (plan.waitingForLeftOut ?? []).filter(({ path, documentId, trashIfUnchanged }) => trashIfUnchanged === true
+      && !keptForFile.has(path) && !pages.has(documentId) && !parentedBefore.has(documentId) && previous.get(path)?.id === documentId
+      && signedBefore(path));
+    for (const { path, documentId } of candidates) {
+      try {
+        const document = await linear.getDocument(documentId, { withContent: true, withLiveChildren: true, withComments: true, withCreator: true });
+        const listedAs = listed.get(documentId);
+        if (document === null || listedAs === undefined || document.createdByViewer !== true
+          || document.trashed || document.archivedAt !== null || document.parentId !== null
+          || document.title.normalize('NFC') !== listedAs.title.normalize('NFC')
+          || document.teamId !== listedAs.teamId || document.projectId !== listedAs.projectId
+          || document.hasLiveChildren !== false || document.hasComments !== false
+          || observedDigest(document) !== previous.get(path)?.observedDigest) continue;
+        try {
+          await linear.trashDocument(documentId);
+        } catch (error) {
+          // An answer lost after Linear applied it: the document is in the trash all the same.
+          if (!(error instanceof LinearError) || error instanceof LinearStoppedError || (await linear.getDocument(documentId))?.trashed !== true) throw error;
+        }
+        ids.delete(path);
+        sentHashes.delete(path);
+        vouched.delete(path);
+        result.trashedForLeftOut.push(path);
+      } catch (error) {
+        if (error instanceof LinearStoppedError) {
+          // The run stops; the next run reads the rest again.
+          result.stopped = error.reason;
+          break;
+        }
+        // Not read or not trashed: it keeps its reserved id, and the first sync takes it in.
+        if (!(error instanceof LinearError)) throw error;
+      }
+    }
+    result.trashedForLeftOut.sort(compare);
+  }
+
   /** Builds `linear`, the final `ids` and `uploads`, and pushes them together. Null when a ref moved. */
   async function record(): Promise<RecordResult | null> {
     const synced = new Set([...result.created, ...result.overwritten, ...result.unchanged, ...result.skippedCompleted]);
@@ -1028,8 +1131,10 @@ export async function confirmInitialSync(context: RunContext, options: ConfirmOp
     const stillReserved = new Map([
       ...result.leftOutAtWrite.filter(({ path }) => created.has(path)).map(({ path }) => [path, documentIds.get(path) as string] as const),
       // So do the documents an unfinished run left waiting for files this run leaves out.
-      ...(plan.waitingForLeftOut ?? []).filter(({ path }) => !keptForFile.has(path)).map(({ path, documentId }) => [path, documentId] as const),
-    ]);
+      ...(plan.waitingForLeftOut ?? []).filter(({ path }) => !keptForFile.has(path) && !result.trashedForLeftOut.includes(path))
+        .map(({ path, documentId }) => [path, documentId] as const),
+    // A left-out folder text's document its folder keeps as its page is recorded there, not reserved for the text.
+    ].filter(([, id]) => ![...folders.values()].some((entry) => entry.id === id)));
     // The record holds what Linear returned for each document written or found holding its body: the first
     // capture need not read those again when the title and place are the file's too. One a resumed run skipped
     // was not read, so it is read again.

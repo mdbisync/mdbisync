@@ -38,6 +38,7 @@
     ],
     "skippedCompleted": [],
     "trashed": [],
+    "trashedForLeftOut": [],
     "leftOutAtWrite": [],
     "failed": [],
     "notAttempted": [],

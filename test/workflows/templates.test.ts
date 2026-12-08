@@ -74,6 +74,32 @@ describe('workflow templates', () => {
     }
   });
 
+  // The sync merges its pull requests (both lanes) itself, and it does not
+  // read the tracked branch's rules; without this check a document edit
+  // pushed to a sync branch merges before the security hooks ran in CI.
+  it('every distributed sync step that merges waits for the pre-commit check', () => {
+    const examples = readdirSync(EXAMPLES).filter((file) => /\.ya?ml$/.test(file));
+    const copies = [
+      ['examples', Object.fromEntries(examples.map((file) => [file, read(file)]))],
+      ['src/init/workflows.json', initWorkflows],
+    ] as const;
+    // The job that publishes the check under that name.
+    const preCommitJob = (parse(read('pre-commit.yml')) as Workflow).jobs['pre-commit'] as { name?: string } | undefined;
+    assert.ok(preCommitJob !== undefined && preCommitJob.name === undefined, 'pre-commit.yml publishes no check named pre-commit');
+    for (const [source, workflows] of copies) {
+      const merging = Object.entries(workflows).flatMap(([file, text]) =>
+        Object.values((parse(text) as Workflow).jobs).flatMap((job) => job.steps)
+          // The initial sync's pull request is merged by a person; the sync merges its own.
+          .filter((step) => step.uses?.startsWith(ACTION) && step.with?.['operation'] === 'sync' && step.with?.['security-step'] !== 'stage')
+          .map((step) => [file, step] as const));
+      assert.deepEqual(merging.map(([file]) => file), ['mdbisync.yml'], `${source}: the merging sync steps`);
+      for (const [file, step] of merging) {
+        const checks = String(step.with?.['required-checks'] ?? '').split('\n').map((line) => line.trim());
+        assert.ok(checks.includes('pre-commit @ actions'), `${source}: ${file}: the merging sync step does not require pre-commit @ actions`);
+      }
+    }
+  });
+
   it('every template in examples/ pins each action to a full commit with its version beside it', () => {
     const files = readdirSync(EXAMPLES).filter((file) => file.endsWith('.yml'));
     for (const name of SYNC_TEMPLATES) assert.ok(files.includes(name), `${name} is missing`);
@@ -181,9 +207,10 @@ describe('workflow templates', () => {
           assert.equal(action.with?.['app-slug'], '${{ steps.app-token.outputs.app-slug }}');
           assert.equal(action.with?.['linear-client-id'], '${{ vars.MDBISYNC_LINEAR_CLIENT_ID }}');
           assert.equal(action.with?.['linear-client-secret'], '${{ secrets.MDBISYNC_LINEAR_CLIENT_SECRET }}');
-          // The same inputs in both steps, so the apply step runs the operation the stage step staged.
+          // The same inputs in both steps, so the apply step runs the operation the stage step staged;
+          // only the step that merges takes the checks to wait for.
           const { 'security-step': _stage, 'cleanup-tokens': _cleanup, ...same } = actions[0].with ?? {};
-          const { 'security-step': _apply, 'cleanup-tokens': _otherCleanup, ...other } = action.with ?? {};
+          const { 'security-step': _apply, 'cleanup-tokens': _otherCleanup, 'required-checks': _checks, ...other } = action.with ?? {};
           assert.deepEqual(other, same);
         }
         for (const step of steps(file)) {

@@ -48,7 +48,7 @@ const PULL_REQUEST_KEYS = {
   needed: true, pullRequest: true, branchMoved: true, checks: true, merged: true, paths: true, marked: true, decided: true, code: true, status: true, rateLimited: true, reason: true, unverified: true, misplaced: true,
 } satisfies Record<keyof PullRequestResult, true>;
 const CONFIRMED_KEYS = {
-  complete: true, created: true, createdPages: true, overwritten: true, unchanged: true, skippedCompleted: true, trashed: true,
+  complete: true, created: true, createdPages: true, overwritten: true, unchanged: true, skippedCompleted: true, trashed: true, trashedForLeftOut: true,
   leftOutAtWrite: true, failed: true, notAttempted: true, stopped: true, progressPushes: true, reformatted: true,
 } satisfies Record<keyof ConfirmedReport, true>;
 const CAPTURE_KEYS = {

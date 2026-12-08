@@ -13,7 +13,9 @@ import { after, describe, it } from 'node:test';
 import { cell } from '../../../src/run/summary.ts';
 import type { LiveWorld, RunContext } from './context.ts';
 import { runEngine, stderrTail, writeEngineEvidence, type EngineCall, type EngineResult } from './engine.ts';
+import { startFaultProxy } from './fault-proxy.ts';
 import { runNames } from './isolation.ts';
+import { writeRunReport } from './report.ts';
 import { classify, EnvBlockedError, ProductError, runGate, type ScenarioResult } from './results.ts';
 import { SETUP_TIMEOUT_MS, setupDeadlineError, setupState, setupSyncFailure } from './runner.ts';
 import type { Step } from './spec.ts';
@@ -25,6 +27,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const SECRET = 'client-secret-value-123';
 const TOKEN = 'ghs_tokenvalue456';
 const MINTED = 'ghs_mintedlater789';
+const BEARER = 'lin_oauth_0123456789abcdefghijABCD';
 const PRIVATE_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
 const KEY_LINE = PRIVATE_KEY.split('\n')[1]!;
 const names = runNames('abc123');
@@ -47,7 +50,7 @@ function standIn(name: string, options: { stderr: string; summary?: string; repo
  * A converged setup whose engine is `engine` and whose sandbox lists `refs`.
  * Its steps go to the harness's own executors; the ones it ran are in `steps`.
  */
-function setupRun(engine: string, refs: string[]) {
+function setupRun(engine: string, refs: string[], proxyTokens: string[] = []) {
   const runDir = mkdtempSync(join(root, 'run-'));
   const steps: Step[] = [];
   let phase = 'setup state';
@@ -62,7 +65,7 @@ function setupRun(engine: string, refs: string[]) {
   } as unknown as LiveWorld;
   const ctx = {
     scenario: { id: 'L2-00', setup: { state: 'converged', fixtures: [] }, steps: [], checks: { assertions: [] } },
-    names, runDir, live, proxy: null,
+    names, runDir, live, proxy: proxyTokens.length === 0 ? null : { tokens: () => proxyTokens },
     checkpoints: { dir: join(runDir, 'hooks') },
     engine: { results: [], setupRuns: 0, env: {}, restores: [], release: engine },
     observations: new Map(),
@@ -81,9 +84,15 @@ function setupRun(engine: string, refs: string[]) {
 }
 
 describe('setup initial sync gate', () => {
-  it('fails a mixed batch and names the scenario whose setup initial sync failed', async () => {
-    const engine = standIn('batch-failed-setup', { stderr: 'initial-sync: could not read the inputs\n', exitCode: 1 });
-    const { ctx, setup } = setupRun(engine, []);
+  it('fails a mixed batch and writes a masked setup failure reason to its reports', async (t) => {
+    const engine = standIn('batch-failed-setup', { stderr: `initial-sync: authorization Bearer ${BEARER}\n`, exitCode: 1 });
+    const { ctx, runDir, setup } = setupRun(engine, []);
+    const proxy = await startFaultProxy('https://example.test', { fetch: async () => Response.json({ data: {} }) });
+    t.after(() => proxy.close());
+    ctx.proxy = proxy;
+    const response = await fetch(`${proxy.url}/graphql`, { method: 'POST', headers: { authorization: `Bearer ${BEARER}` } });
+    await response.json();
+    assert.deepEqual(proxy.tokens(), [BEARER]);
     const base: Omit<ScenarioResult, 'result'> = {
       id: ctx.scenario.id, level: 'L2', slice: 'smoke', mode: 'local', runId: ctx.names.runId,
       startedAt: new Date().toISOString(), durationMs: 0, engineRequests: 0,
@@ -96,6 +105,12 @@ describe('setup initial sync gate', () => {
       ok: false,
       messages: [`setup initial sync failed: ${failed.id}`],
     });
+    const files = writeRunReport({ harnessRunId: ctx.names.runId, startedAt: base.startedAt, finishedAt: base.startedAt, host: 'test', selection: {}, results: [failed] }, runDir);
+    for (const file of [files.json, files.markdown]) {
+      const text = readFileSync(file, 'utf8');
+      assert.ok(!text.includes(BEARER));
+      assert.match(text, /authorization Bearer \[masked\]/);
+    }
   });
 
   it('stops as env-blocked when the initial sync made no request, wrote no report and exited non-zero', async () => {
@@ -203,11 +218,11 @@ describe('setup initial sync gate', () => {
   });
 
   it('keeps an out-of-space stop as env-blocked and adds the run\'s exit and stderr', async () => {
-    const engine = standIn('no-space', { stderr: `error: ENOSPC: no space left on device, write (${SECRET})\n`, exitCode: 1 });
-    const { setup } = setupRun(engine, [LINEAR_REF]);
+    const engine = standIn('no-space', { stderr: `error: ENOSPC: no space left on device, write (${SECRET}, ${BEARER})\n`, exitCode: 1 });
+    const { setup } = setupRun(engine, [LINEAR_REF], [BEARER]);
     assert.deepEqual(classify(await setup(), false), {
       result: 'env-blocked',
-      reason: "the engine's initial-sync run ran out of disk space (ENOSPC: No space left on device); the initial sync exited with 1; stderr: error: ENOSPC: no space left on device, write ([masked])",
+      reason: "the engine's initial-sync run ran out of disk space (ENOSPC: No space left on device); the initial sync exited with 1; stderr: error: ENOSPC: no space left on device, write ([masked], [masked])",
       setupInitialSyncFailed: true,
     });
   });
@@ -216,7 +231,12 @@ describe('setup initial sync gate', () => {
     const engine = standIn('refs-unreadable', { stderr: '', report: { ok: true, code: null, initialSync: { complete: true } }, exitCode: 0 });
     const run = setupRun(engine, []);
     // Git's error names the command and its remote; only its first line goes into the reason, masked.
-    (run.ctx.live as unknown as { sandbox: { runRefs(): Promise<never> } }).sandbox.runRefs = async () => { throw new Error(`git ls-remote exited with 128: fatal: could not read from remote (${TOKEN})\ngit ls-remote --refs https://example.invalid/repo.git`); };
+    const live = run.ctx.live!;
+    live.sandbox.runRefs = async () => {
+      const token = 'ghs_abcdefghij0123456789ABCD';
+      live.outputSecrets!.add(token);
+      throw new Error(`git ls-remote exited with 128: fatal: could not read from remote (${token})\ngit ls-remote --refs https://example.invalid/repo.git`);
+    };
     assert.equal((await run.setup()).message, "setup could not read the run's state refs after its initial sync (git ls-remote exited with 128: fatal: could not read from remote ([masked])); stderr was empty");
   });
 });

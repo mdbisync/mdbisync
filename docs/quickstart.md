@@ -361,10 +361,13 @@ those checks pass on the fixed commit too.
 | --- | --- | --- |
 | Variable | `MDBISYNC_CI_WORKFLOWS` | Your CI workflows' file names, for example `tests.yml lint.yml`; leave it unset when there are none |
 
-A repository with no CI at all gives the sync's steps
-`merge-without-checks: true` ([configuration](configuration.md#action-inputs);
-releases from `v0.1.0-rc.13` have it): otherwise the sync waits for a
-check before it merges.
+A repository with no CI at all, not even the `pre-commit` workflow, gives
+the sync's steps `merge-without-checks: true`
+([configuration](configuration.md#action-inputs); releases from
+`v0.1.0-rc.13` have it) and removes the `required-checks` line from the
+step with `security-step: apply`: otherwise the sync waits for a check
+before it merges. Its sync then merges without your security hooks having
+run in CI ([two layers of checks](#two-layers-of-checks)).
 
 The setup check runs at the start of the initial sync's dry run, so there
 is no separate `check` step here, and the required check comes after the
@@ -569,7 +572,7 @@ layers.
 | --- | --- | --- | --- | --- |
 | Before push | People and agents | on `git commit` and `git push`, after `pre-commit install` | all hooks of that stage | no: a clone without `pre-commit install`, or `--no-verify`, skips them |
 | Before push | The sync | on every change from Linear, before it pushes | hooks marked `alias: security` | yes: a rejected document is not pushed and is marked in Linear |
-| In CI | The `pre-commit` workflow | on every pull request, the sync's included | all hooks, in a job that can only read; a separate job commits their fixes to the pull request with the workflow's own token (it asks for `contents: write` and `actions: write` in its `permissions:`) and runs none of the pull request's code | yes, for people's pull requests where `pre-commit` is a required check on `main`, and for the sync's where its `required-checks` names it (below) |
+| In CI | The `pre-commit` workflow | on every pull request, the sync's included | all hooks, in a job that can only read; a separate job commits their fixes to the pull request with the workflow's own token (it asks for `contents: write` and `actions: write` in its `permissions:`) and runs none of the pull request's code | yes, for people's pull requests where `pre-commit` is a required check on `main`, and for the sync's through `required-checks` in `mdbisync.yml` (below) |
 
 The first layer keeps secrets and personal data from Linear off GitHub;
 the second catches what a person's machine skipped. Hooks that fix
@@ -580,23 +583,25 @@ separate pull request and are marked in Linear, and the rest go on (see
 the next section). A repository that prefers `make check` can wrap the same
 configuration.
 
-Make the CI layer required, so nothing reaches `main` without it. It
-takes two settings, after the [first sync run](#first-sync-run):
+Two settings make the CI layer required, so nothing reaches `main`
+without it; the sync workflow already has the second:
 
-- For pull requests by people: Settings → Rules → Rulesets → New ruleset → New branch ruleset → Ruleset name: any → Enforcement status: Active → Target
+- For pull requests by people, after the [first sync run](#first-sync-run): Settings → Rules → Rulesets → New ruleset → New branch ruleset → Ruleset name: any → Enforcement status: Active → Target
   branches: Add target → Include default branch → Require status checks to
   pass → Add checks → `pre-commit` → Create. The check is offered there
   only once it has run on a pull request: open any pull request first if
   none has run yet.
 - For the sync's own pull requests: the sync does not read that ruleset.
-  Give the step with `security-step: apply` in `mdbisync.yml` the input
+  The step with `security-step: apply` in `mdbisync.yml` has the input
   `required-checks: pre-commit @ actions`
   ([required checks](usage.md#required-checks)), so the sync merges no
-  head before that check has passed on it.
+  head before that check has passed on it. Keep that line and
+  `pre-commit.yml`; a sync workflow copied before the line was added
+  lacks it, so add it there.
 
 The workflow runs the `pre-commit` stage, so give each hook marked
 `alias: security` that stage, as in [security hooks](#security-hooks).
-Without `required-checks`, a document edit someone pushes to a sync
+Without that `required-checks` line, a document edit someone pushes to a sync
 branch can reach `main`, and then Linear, before your security hooks have
 checked it
 ([accepted risk AR-006](../security/accepted-risks.md#ar-006-a-document-edit-pushed-to-the-sync-branch-merges-without-review)).

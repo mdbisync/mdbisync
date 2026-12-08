@@ -41,6 +41,8 @@ export interface FakeDocument {
   /** The parent of a page, always in the same project or team zone. */
   parentDocumentId?: string;
   createdAt: string;
+  /** Who created it: `integration-one` (the app) for a document the sync created; a person when absent. */
+  creatorId?: string;
   /** Moves forward on every change; `createdAt` when absent. */
   updatedAt?: string;
   icon?: string | null;
@@ -692,8 +694,14 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
     const child = childParents === undefined ? undefined : world.linear.documents.find((d) =>
       d.parentDocumentId !== undefined && childParents.includes(d.parentDocumentId) &&
       d.trashed !== true && d.archivedAt === undefined && d.unlisted !== true);
+    // The query names the comments it asks for in its text, not in a variable.
+    const withComments = String(query ?? '').includes(' comments(first: 1');
+    const withCreator = String(query ?? '').includes(' creator { id }');
+    const comments = [...world.linear.comments.entries()].filter(([, comment]) => comment.documentContentId === contentIdOf(document)).map(([id]) => ({ id }));
     return json(200, { data: {
-      document: documentNode(document, variables.withContent === true),
+      document: { ...documentNode(document, variables.withContent === true), ...(withComments ? { comments: { nodes: comments.slice(0, 1) } } : {}),
+        ...(withCreator ? { creator: { id: document.creatorId ?? 'a-person' } } : {}) },
+      ...(withCreator ? { viewer: { id: 'integration-one' } } : {}),
       ...(childParents === undefined ? {} : { children: { nodes: child === undefined ? [] : [{ id: child.id }] } }),
     } });
   }
@@ -770,6 +778,7 @@ function documentMutation(world: FakeWorld, operation: string, variables: Record
       title: input.title,
       content: world.linear.store(input.content ?? ''),
       createdAt: new Date(Date.UTC(2026, 0, 2, 0, 0, documents.length)).toISOString(),
+      creatorId: 'integration-one',
       ...(place.projectId !== undefined ? { projectId: place.projectId } : { teamId: place.teamId as string }),
       ...(parent !== undefined ? { parentDocumentId: parent.id } : {}),
     };

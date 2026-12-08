@@ -15,7 +15,7 @@ import { CheckpointControl } from './checkpoints.ts';
 import { maskSecrets, stderrTail, type EngineResult } from './engine.ts';
 import { REF_MOVES, runChecks, snapshotRefs, recordRefs, startRefHistory, bodyOf, titleOf } from './checks.ts';
 import type { LinearApp, TestConfig } from './config.ts';
-import { runSecrets, type LiveWorld, type RunContext } from './context.ts';
+import { evidenceSecrets, type LiveWorld, type RunContext } from './context.ts';
 import { annotatedFolders, CORPUS_DIR, heldBack, inheritedTeam, owningFolder, readAnnotation, type Manifest, type RunTree } from './corpus.ts';
 import { startFaultProxy } from './fault-proxy.ts';
 import { runScheduled } from './schedule.ts';
@@ -439,18 +439,19 @@ export async function setupState(ctx: RunContext, live: LiveWorld, tools: Fixtur
       if (ctx.signal.aborted) throw error;
       const runs = ctx.engine.results.slice(before);
       const run = runs.at(-1);
-      if (run === undefined) throw new SetupInitialSyncError(error instanceof Error ? error.message : String(error));
+      const secrets = evidenceSecrets({ live, proxy: ctx.proxy });
+      if (run === undefined) throw new SetupInitialSyncError(maskSecrets(error instanceof Error ? error.message : String(error), secrets));
       if (error instanceof EnvBlockedError && run.exitCode !== 0) {
-        throw new SetupInitialSyncError(`${error.message}; ${setupRunDiagnostics(live, run)}`);
+        throw new SetupInitialSyncError(`${maskSecrets(error.message, secrets)}; ${setupRunDiagnostics(run, secrets)}`);
       }
       ctx.phase(SETUP_VERIFY_INITIAL_SYNC_PHASE);
-      await requireSetupSync(live, ctx.names, runs);
+      await requireSetupSync(ctx, live, runs);
       throw error;
     } finally {
       delete ctx.engine.setupInitialSyncIndex;
     }
     ctx.phase(SETUP_VERIFY_INITIAL_SYNC_PHASE);
-    await requireSetupSync(live, ctx.names, ctx.engine.results.slice(before));
+    await requireSetupSync(ctx, live, ctx.engine.results.slice(before));
     ctx.phase('setup after initial sync');
     await prepareFixtures(ctx, live, 'afterSync', tools);
   }
@@ -467,30 +468,32 @@ export async function setupState(ctx: RunContext, live: LiveWorld, tools: Fixtur
  * exit code and the end of its stderr; the run's engine directory keeps the
  * rest (`exit.json`, `engine.stderr`).
  */
-export async function requireSetupSync(live: LiveWorld, names: RunNames, runs: readonly EngineResult[]): Promise<void> {
+async function requireSetupSync(ctx: RunContext, live: LiveWorld, runs: readonly EngineResult[]): Promise<void> {
+  const evidence = { live, proxy: ctx.proxy };
   let unreadable: string | undefined;
   const failure = await setupSyncFailure(runs, async () => {
-    try { return (await live.sandbox.runRefs()).some((ref) => ref.ref === `${names.refPrefix}/linear`); }
+    try { return (await live.sandbox.runRefs()).some((ref) => ref.ref === `${ctx.names.refPrefix}/linear`); }
     catch (error) {
       // The first line of git's error, masked and bounded: not the whole command.
-      unreadable = maskSecrets(String((error as Error).message), runSecrets(live)).split('\n')[0]!.slice(0, 300);
+      unreadable = maskSecrets(String((error as Error).message), evidenceSecrets(evidence)).split('\n')[0]!.slice(0, 300);
       return false;
     }
   });
   if (failure === null) return;
-  const reason = unreadable === undefined ? `setup's initial sync did not succeed: ${failure}` : `setup could not read the run's state refs after its initial sync (${unreadable})`;
-  throw new SetupInitialSyncError(`${reason}; ${setupStderr(live, runs.at(-1))}`);
+  const secrets = evidenceSecrets(evidence);
+  const reason = unreadable === undefined ? `setup's initial sync did not succeed: ${maskSecrets(failure, secrets)}` : `setup could not read the run's state refs after its initial sync (${unreadable})`;
+  throw new SetupInitialSyncError(`${reason}; ${setupStderr(runs.at(-1), secrets)}`);
 }
 
 /** The end of a setup engine run's stderr, masked, for a reason that stops setup. */
-function setupStderr(live: LiveWorld, run: EngineResult | undefined): string {
-  const stderr = run === undefined ? '' : stderrTail(run.stderr, runSecrets(live));
+function setupStderr(run: EngineResult | undefined, secrets: readonly string[]): string {
+  const stderr = run === undefined ? '' : stderrTail(run.stderr, secrets);
   return stderr === '' ? 'stderr was empty' : `stderr: ${stderr}`;
 }
 
 /** A setup engine run's exit and the end of its stderr, for a reason that stops setup for another cause. */
-function setupRunDiagnostics(live: LiveWorld, run: EngineResult): string {
-  return `the initial sync ${endingOf(run)}; ${setupStderr(live, run)}`;
+function setupRunDiagnostics(run: EngineResult, secrets: readonly string[]): string {
+  return `the initial sync ${endingOf(run)}; ${setupStderr(run, secrets)}`;
 }
 
 function endingOf(run: EngineResult): string {
@@ -1175,6 +1178,7 @@ async function runScenarioCounted(scenario: Scenario, deps: RunnerDeps, runId: s
     if (!setupStuck) rmSync(join(runDir, 'hook-npm'), { recursive: true, force: true });
   }
   const outcome = classify(error, deps.expectedRed.has(scenario.id));
+  if (outcome.reason !== undefined) outcome.reason = maskSecrets(outcome.reason, evidenceSecrets(ctx));
   finishPersonClone(runDir, outcome.result, log);
   log(`${outcome.result}${outcome.reason === undefined ? '' : `: ${outcome.reason}`}`);
   writeFileSync(join(runDir, 'harness.log'), logLines.join('\n'));
