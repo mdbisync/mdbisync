@@ -1437,12 +1437,15 @@ branch so the files reach `main` in Linear's form.
 - On self-hosted runners, the jobs are kept apart only when each job gets a
   fresh runner (ephemeral runners); otherwise the hooks can leave files
   behind for the next job on that machine.
-- A push with the workflow's token starts no other workflows, so the
+- A push with the workflow's token runs no other workflows, so the
   repository's other CI must be started on the fixing commit: give each of
   those workflows a `workflow_dispatch:` trigger and list their files in the
   repository variable `MDBISYNC_CI_WORKFLOWS` (for example
   `tests.yml lint.yml`, separated by spaces or commas). The job starts this
-  workflow and the listed ones on the pull request's branch after it pushes a fix. Until those checks pass
+  workflow and the listed ones on the pull request's branch after it pushes
+  a fix. GitHub may still show `pull_request` runs for the fixing commit as
+  awaiting approval; they need no approval and can be left as they are,
+  because the dispatched runs give the checks. Until those checks pass
   on the fixing commit, the sync does not merge its pull request: it expects
   every check that ran on the pull request's earlier heads
   ([the sync pull request](usage.md#the-sync-pull-request)).
