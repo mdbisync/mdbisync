@@ -298,15 +298,17 @@ async function createProject(client: LinearClient, firstId: string, name: string
       if (!(error instanceof LinearGraphQLError) || isCredentialError(error)) throw error;
       failure = error;
     }
-    // A renamed project can still own the deterministic id. Only a lookup confirming a different name
-    // justifies retrying with the next id. If our original write landed, the next run re-plans against it.
-    const { projects } = await client.transport.queryLive<{ projects: { nodes: LinearProject[] } }>(
+    // Another project can still own the deterministic id: a renamed one, or an earlier one of the same name that
+    // was deleted (it stays in Linear's trash for 30 days) or archived. Only a lookup confirming such a project
+    // justifies retrying with the next id. If our original write landed, it is live under this name: the next run
+    // re-plans against it.
+    const { projects } = await client.transport.queryLive<{ projects: { nodes: Array<LinearProject & { archivedAt: string | null }> } }>(
       'ProjectByCreationId',
-      'query ProjectByCreationId($id: ID!) { projects(first: 1, includeArchived: true, filter: { id: { eq: $id } }) { nodes { id name } } }',
+      'query ProjectByCreationId($id: ID!) { projects(first: 1, includeArchived: true, filter: { id: { eq: $id } }) { nodes { id name archivedAt } } }',
       { id },
     );
     const existing = projects.nodes.find((project) => project.id === id);
-    if (existing === undefined || existing.name === name) throw failure;
+    if (existing === undefined || (existing.name === name && existing.archivedAt === null)) throw failure;
   }
 }
 

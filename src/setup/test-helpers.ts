@@ -211,8 +211,8 @@ export interface FakeWorld {
     uploads: FakeUpload[];
     /** Comments on documents, by comment id. */
     comments: Map<string, { documentContentId: string; body: string; resolved?: boolean; userId?: string | null }>;
-    /** Projects removed with `projectDelete`; their documents stay, archived. */
-    deletedProjects?: string[];
+    /** Projects removed with `projectDelete`, in Linear's trash; their documents stay, archived. */
+    deletedProjects?: FakeProject[];
     /**
      * How many of the next team lookups the token sees no team in, as one
      * run against the live service did while every team existed; `Infinity`
@@ -601,6 +601,11 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
       // As measured: Linear refuses to restore a trashed document whose project was deleted.
       return json(200, { errors: [{ message: 'Project not found', extensions: { code: 'INPUT_ERROR' } }], data: null });
     }
+    // Linear refuses a project id that a project in its trash still holds (seen live 2026-12-08: INPUT_ERROR).
+    const projectId = operationName === 'CreateProject' ? (variables.input as { id?: string }).id : undefined;
+    if (projectId !== undefined && world.linear.deletedProjects?.some((project) => project.id === projectId) === true) {
+      return json(200, { errors: [{ message: 'Argument Validation Error', extensions: { code: 'INPUT_ERROR' } }], data: null });
+    }
     const refusal = nestingRefusal(world, operationName, variables);
     if (refusal !== undefined) return json(200, { errors: [{ message: refusal[0], extensions: { code: 'INPUT_ERROR', userPresentableMessage: refusal[1] } }], data: null });
     if (operationName === 'UpdateDocument') world.updates.push({ id: variables.id as string, input: { ...(variables.input as Record<string, unknown>) } });
@@ -653,7 +658,13 @@ async function linear(world: FakeWorld, path: string, init: RequestInit | undefi
     return json(200, { data: { project: { teams: { nodes } } } });
   }
   if (operationName === 'ProjectByCreationId') {
-    const nodes = world.linear.projects.filter((project) => project.id === variables.id).map(({ id, name }) => ({ id, name }));
+    // As Linear: trashed projects only with includeArchived, and archivedAt only when the query selects it.
+    const trashed = /includeArchived: true/.test(query) ? world.linear.deletedProjects ?? [] : [];
+    const selects = /nodes \{[^}]*\barchivedAt\b/.test(query);
+    const nodes = [
+      ...world.linear.projects.map(({ id, name }) => ({ id, name, ...(selects ? { archivedAt: null } : {}) })),
+      ...trashed.map(({ id, name }) => ({ id, name, ...(selects ? { archivedAt: '2026-01-01T00:00:00.000Z' } : {}) })),
+    ].filter((project) => project.id === variables.id);
     return json(200, { data: { projects: { nodes } } });
   }
   if (operationName === 'UploadAccess') {
@@ -868,7 +879,7 @@ function documentMutation(world: FakeWorld, operation: string, variables: Record
     const index = world.linear.projects.findIndex((p) => p.id === variables.id);
     if (index === -1) return { projectDelete: { success: false } };
     const [project] = world.linear.projects.splice(index, 1);
-    (world.linear.deletedProjects ??= []).push(project!.id);
+    (world.linear.deletedProjects ??= []).push(project!);
     // Deleting a project archives its live documents; trashed ones stay trashed.
     for (const document of documents) {
       if (document.projectId === project!.id && document.archivedAt === undefined) document.archivedAt = new Date().toISOString();
@@ -895,7 +906,7 @@ function documentMutation(world: FakeWorld, operation: string, variables: Record
 
 function inDeletedProject(world: FakeWorld, id: string): boolean {
   const projectId = world.linear.documents.find((d) => d.id === id)?.projectId;
-  return projectId !== undefined && world.linear.deletedProjects?.includes(projectId) === true;
+  return projectId !== undefined && world.linear.deletedProjects?.some((project) => project.id === projectId) === true;
 }
 
 /** Whether the comment `id` is on a document that is in the trash. */

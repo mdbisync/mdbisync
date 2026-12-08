@@ -12,6 +12,7 @@ import { type LogEntry } from '../linear/index.ts';
 import { runCli } from '../cli.ts';
 import { NO_STATE_EXIT_CODE, SETUP_FAILED_EXIT_CODE } from '../commands.ts';
 import { CHECK_NAMES } from '../setup/index.ts';
+import { stableId } from '../sync/stable-id.ts';
 import { type FakeWorld, FAKE_APP_SLUG, GITHUB_API, LINEAR_API, fakeFetch, fakeWorld } from '../setup/test-helpers.ts';
 import { PushedKey, commitIds, commitTree, commitUploads, signObservation } from '../state/index.ts';
 import { IDENTITY, type Fixture, createFixture } from '../state/test-helpers.ts';
@@ -195,6 +196,51 @@ describe('preflight', () => {
     const replacement = world.linear.projects.find((entry) => entry.name === 'Studio handbook');
     assert.ok(replacement && replacement.id !== studio.id);
     assert.equal(studio.name, 'Workshop handbook');
+  });
+
+  it('creates a missing project under a new id when its earlier project of the same name is in the trash', async (t) => {
+    const world = fakeWorld();
+    world.linear.projects[0]!.teamIds = ['team-docs'];
+    const firstId = stableId('project', 'team-eng', 'Field notes');
+    const trashed = { id: firstId, name: 'Field notes', teamIds: ['team-eng'] };
+    world.linear.deletedProjects = [trashed];
+    const isolated = await createFixture();
+    t.after(() => isolated.cleanup());
+    await isolated.seed(MINI);
+    const work = (await isolated.clone('work')).dir;
+    const configure = env({ MDBISYNC_DIRECTION: 'git-to-linear', MDBISYNC_CONFIRM: 'true', MDBISYNC_CREATE_PROJECTS: 'true' });
+    const result = await runCli(['initial-sync'], { env: configure, cwd: work, fetch: fakeFetch(world) });
+    assert.equal(result.exitCode, 0, result.stderr);
+    const project = world.linear.projects.find((entry) => entry.name === 'Field notes' && entry.teamIds.includes('team-eng'));
+    assert.equal(project?.id, stableId('project', firstId));
+    assert.deepEqual(world.linear.deletedProjects, [trashed], 'the trashed project stays in the trash');
+    assert.deepEqual(world.writes.filter((write) => write === 'CreateProject'), ['CreateProject', 'CreateProject']);
+    assert.ok(world.linear.documents.some((document) => document.title === 'plan' && document.projectId === project.id));
+  });
+
+  it('passes over a chain of trashed ids but stops on a live project of the same name holding the id', async (t) => {
+    const isolated = await createFixture();
+    t.after(() => isolated.cleanup());
+    await isolated.seed(MINI);
+    const work = (await isolated.clone('work')).dir;
+    const configure = env({ MDBISYNC_DIRECTION: 'git-to-linear', MDBISYNC_CONFIRM: 'true', MDBISYNC_CREATE_PROJECTS: 'true' });
+    const firstId = stableId('project', 'team-eng', 'Field notes');
+    const secondId = stableId('project', firstId);
+
+    const chain = fakeWorld();
+    chain.linear.projects[0]!.teamIds = ['team-docs'];
+    chain.linear.deletedProjects = [firstId, secondId].map((id) => ({ id, name: 'Field notes', teamIds: ['team-eng'] }));
+    const passed = await runCli(['initial-sync'], { env: configure, cwd: work, fetch: fakeFetch(chain) });
+    assert.equal(passed.exitCode, 0, passed.stderr);
+    assert.ok(chain.linear.projects.some((entry) => entry.id === stableId('project', secondId) && entry.name === 'Field notes'));
+
+    // A live project of the same name on the id may be this run's own landed write: it is never duplicated.
+    const live = fakeWorld();
+    live.linear.projects[0] = { id: firstId, name: 'Field notes', teamIds: ['team-docs'] };
+    const stopped = await runCli(['initial-sync'], { env: configure, cwd: work, fetch: fakeFetch(live) });
+    assert.match(stopped.stdout, /Could not create project "Field notes"/);
+    assert.deepEqual(live.writes, ['CreateProject']);
+    assert.equal(live.linear.projects.filter((entry) => entry.name === 'Field notes').length, 1);
   });
 
   it('refuses the write when the project team is missing or the destination is ambiguous', async () => {
