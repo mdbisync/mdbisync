@@ -51,6 +51,13 @@
       "review": "2027-03-02"
     },
     {
+      "advisory": "GHSA-343g-5v7x-x325",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "This npm runs only in the end-to-end tests, to check the git hook. It installs only this project's hook and its dependencies, never untrusted archives. Not in the built action. Remove at tar 8.0.0.",
+      "review": "2027-03-02"
+    },
+    {
       "advisory": "GHSA-3wwj-8j6r-q339",
       "package": "tar",
       "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
@@ -62,6 +69,13 @@
       "package": "tar",
       "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
       "reason": "Only in the npm that the end-to-end test harness installs to run Node-based hooks; not part of the released action. No npm release bundles tar 8.0.0 yet; remove once the pinned npm bundles it.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-5qxq-cgm8-6j7r",
+      "package": "tar",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "This npm runs only in the end-to-end tests, to check the git hook. It installs only this project's hook and its dependencies, never untrusted archives. Not in the built action. Remove at tar 8.0.0.",
       "review": "2027-03-02"
     },
     {
