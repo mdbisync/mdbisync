@@ -19683,7 +19683,9 @@ var MESSAGES = {
   "pull-request.head-unverified": "waits for a person ({code}): the sync pull request also changes files that are not synchronized documents or their assets ({files}); a person reviews and merges it",
   "pull-request.push-rejected": "setup error ({code}): GitHub refused the push to the sync branch ({reason}); let the sync's GitHub App push to it",
   "pull-request.github-refused": "setup error ({code}): GitHub refused a request for the sync pull request (HTTP {status}); the job summary names it",
+  "pull-request.description-too-long": "setup error ({code}): the checks a sync pull request's head must pass do not fit in its description; GitHub takes 65,536 characters. Use fewer or shorter check names",
   "pull-request.suspended-asset-discovery": "the batch stays suspended ({code}). {reason}",
+  "pull-request.suspended-episode-unverified": "waits for a person ({code}): the sync did not sign the suspended state of {documents}; delete the suspended branch and the next run builds it again",
   "pull-request.suspended-bases-unknown": "waits for a person ({code}): the suspended branch's head is not one the sync recorded its merge bases for; delete the suspended branch and the next run builds it again",
   // The setup check.
   "setup.left-out": "{count} files left out, not synced: {files}{more}",
@@ -19713,6 +19715,7 @@ var MESSAGES = {
   "setup.security-hooks-missing": 'no pre-commit hook marked "alias: {alias}": content is pushed unchecked',
   "setup.hooks-invalid-yaml": "{file} is not valid YAML",
   "setup.hooks-no-repos": '{file} has no "repos" list',
+  "setup.hooks-too-large": "{file} is larger than {bytes} bytes",
   "setup.format-hook-missing": "{file} has no {hook} hook",
   "setup.linear-refused-credentials": "Linear refused the OAuth app client credentials",
   "setup.linear-refused-teams": "Linear refused the token while reading teams",
@@ -19727,6 +19730,7 @@ var MESSAGES = {
   "setup.project-create-failed": "Linear did not confirm project creation",
   "setup.project-name-changed": "Linear returned a different name for the created project",
   "setup.linear-untrusted": "{ref} is at a commit the sync did not sign: someone else pushed it, or the sync wrote it before it signed its records or under another linear-client-secret. Its files could reach the sync pull request unchecked. Run initial sync again to record the state anew. The sync wrote nothing.",
+  "setup.state-from-1-0": "{ref} was written by mdbisync 1.0, which kept every document at the top level of its team or project with its folders in its title. This version keeps folders as pages and a / in a title as a character, and does not convert what 1.0 wrote. Start over: run the last sync on 1.0.4, empty the synchronized Linear teams and projects, then run an initial sync from git to Linear with this version. The sync wrote nothing.",
   "setup.initial-sync-unfinished": "An initial sync stopped before it finished: run it again with the same inputs first. The sync wrote nothing.",
   "setup.initial-sync-required": "{ref} does not exist: run initial sync first. The sync wrote nothing.",
   "setup.initial-pull-request-pending": "The pull request of the initial sync from Linear is not merged into {tracked} yet: a person reviews and merges it with a merge commit (it can remove files), then the sync runs. Closing the pull request or deleting its branch does not cancel this unmerged snapshot. To start over instead, close that pull request, delete the branch {sync} and run initial sync again to replace the snapshot. The sync wrote nothing.",
@@ -19738,6 +19742,10 @@ var MESSAGES = {
   "annotations.nested-project": '{readme}: names a project inside the folder of project "{project}" ({folder})',
   "annotations.project-without-team": "{readme}: names a project, but neither it nor a folder above names a team",
   "mapping.content-not-read": "the content of {path} was not read",
+  "mapping.not-parent-folder": "{folder} is not a folder that holds nested documents",
+  "mapping.not-markdown-path": "{path} is not a Markdown document path",
+  "mapping.not-plain-document": "{path} cannot become the text of a folder",
+  "mapping.no-deeper-parent": "a page under {folder} cannot hold pages of its own",
   "mapping.blob-budget": "mapping-blob-budget: Markdown blob reads exceed the {bytes}-byte budget",
   // State refs and their files.
   "config.invalid-remote": 'remote "{remote}" is not a valid remote name',
@@ -19764,6 +19772,7 @@ var MESSAGES = {
   "state.same-ref-twice": "a push names the same ref twice",
   "state.invalid-path-entry": "{file} has an invalid entry for a path",
   "state.duplicate-document-id": "{file} maps a document id to more than one path",
+  "state.folder-id-in-ids": "{file} and {ids} both map the same document id",
   "state.invalid-entry": "{file} has an invalid entry",
   "state.file-missing": "{file} is missing in state commit {commit}",
   "state.invalid-json": "{file} in {commit} is not valid JSON",
@@ -19772,6 +19781,9 @@ var MESSAGES = {
   // Linear and its storage.
   "linear.cleanup-not-exclusive": "token cleanup requires exclusive use of the Linear app",
   "linear.comment-mismatch": "Comment identity does not match its document",
+  "linear.missing-child-check": "Linear did not return the child page check",
+  "linear.missing-comment-check": "Linear did not return the comment check",
+  "linear.missing-creator-check": "Linear did not return who the app is",
   "linear.updated-comment-mismatch": "Updated comment identity does not match",
   "linear.created-comment-mismatch": "Created comment identity does not match",
   "linear.no-upload-target": "{operation}: Linear returned no upload target",
@@ -19837,12 +19849,15 @@ var MESSAGES = {
   "sync.needs-comment-target": "A marked document requires a comment target",
   "sync.no-merge-tree": "git merge-tree gave no tree",
   "sync.no-safe-path": "no safe destination for a document",
+  "sync.parent-id-taken": "the page kept for {folder} is in trash or archived",
+  "sync.parent-id-elsewhere": "the page kept for {folder} is outside the synchronized projects and teams",
   "sync.invalid-update-time": "a document has an invalid update time",
   "sync.invalid-security-config": "invalid security hook configuration",
   "sync.needs-pre-commit": "security hooks require pre-commit on PATH; install pre-commit before capture",
   "sync.security-link-outside": "a tracked symbolic link leads outside the tree the security hooks check",
   "sync.security-scratch-tree": "security-scratch-tree: the scratch repository of the security hooks differs from the tracked tree, most often because this file system ignores case or Unicode normalization",
   "sync.security-scratch-budget": "security-scratch-budget: the tracked files the security hooks need exceed the {bytes}-byte scratch budget",
+  "sync.security-scratch-listing": "security-scratch-listing: the listing of the tracked tree the security hooks need exceeds {bytes} bytes",
   "sync.no-runner-temp": "RUNNER_TEMP is not set; the staged security steps run in a GitHub Actions job",
   "sync.staged-version": "the staged candidates come from another version of the action",
   "sync.staged-hash": "the staged manifest names a file that is not a content hash",
@@ -19944,14 +19959,18 @@ function emitLog(log, entry) {
   }
 }
 
+// src/strings.ts
+function trimTrailingSlashes(text) {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "/") end--;
+  return text.slice(0, end);
+}
+
 // src/linear/transport.ts
 var DEFAULT_BASE_URL = "https://api.linear.app";
 var MAX_RESPONSE_BYTES = 128 * 1024 * 1024;
 var DOCUMENT_BODY_BUDGET_BYTES = 256 * 1024 * 1024;
 var defaultFetch = (input, init) => globalThis.fetch(input, init);
-function trimSlash(url) {
-  return url.replace(/\/+$/, "");
-}
 
 // src/linear/token.ts
 async function revokeToken(accessToken, options = {}) {
@@ -19974,7 +19993,7 @@ async function oauthPost(operation, path, body, options, requestedScopes) {
   options.stats?.count(operation);
   let response;
   try {
-    response = await fetchImpl(`${trimSlash(options.baseUrl ?? DEFAULT_BASE_URL)}${path}`, {
+    response = await fetchImpl(`${trimTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL)}${path}`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body,

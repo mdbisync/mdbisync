@@ -7450,7 +7450,9 @@ var MESSAGES = {
   "pull-request.head-unverified": "waits for a person ({code}): the sync pull request also changes files that are not synchronized documents or their assets ({files}); a person reviews and merges it",
   "pull-request.push-rejected": "setup error ({code}): GitHub refused the push to the sync branch ({reason}); let the sync's GitHub App push to it",
   "pull-request.github-refused": "setup error ({code}): GitHub refused a request for the sync pull request (HTTP {status}); the job summary names it",
+  "pull-request.description-too-long": "setup error ({code}): the checks a sync pull request's head must pass do not fit in its description; GitHub takes 65,536 characters. Use fewer or shorter check names",
   "pull-request.suspended-asset-discovery": "the batch stays suspended ({code}). {reason}",
+  "pull-request.suspended-episode-unverified": "waits for a person ({code}): the sync did not sign the suspended state of {documents}; delete the suspended branch and the next run builds it again",
   "pull-request.suspended-bases-unknown": "waits for a person ({code}): the suspended branch's head is not one the sync recorded its merge bases for; delete the suspended branch and the next run builds it again",
   // The setup check.
   "setup.left-out": "{count} files left out, not synced: {files}{more}",
@@ -7480,6 +7482,7 @@ var MESSAGES = {
   "setup.security-hooks-missing": 'no pre-commit hook marked "alias: {alias}": content is pushed unchecked',
   "setup.hooks-invalid-yaml": "{file} is not valid YAML",
   "setup.hooks-no-repos": '{file} has no "repos" list',
+  "setup.hooks-too-large": "{file} is larger than {bytes} bytes",
   "setup.format-hook-missing": "{file} has no {hook} hook",
   "setup.linear-refused-credentials": "Linear refused the OAuth app client credentials",
   "setup.linear-refused-teams": "Linear refused the token while reading teams",
@@ -7494,6 +7497,7 @@ var MESSAGES = {
   "setup.project-create-failed": "Linear did not confirm project creation",
   "setup.project-name-changed": "Linear returned a different name for the created project",
   "setup.linear-untrusted": "{ref} is at a commit the sync did not sign: someone else pushed it, or the sync wrote it before it signed its records or under another linear-client-secret. Its files could reach the sync pull request unchecked. Run initial sync again to record the state anew. The sync wrote nothing.",
+  "setup.state-from-1-0": "{ref} was written by mdbisync 1.0, which kept every document at the top level of its team or project with its folders in its title. This version keeps folders as pages and a / in a title as a character, and does not convert what 1.0 wrote. Start over: run the last sync on 1.0.4, empty the synchronized Linear teams and projects, then run an initial sync from git to Linear with this version. The sync wrote nothing.",
   "setup.initial-sync-unfinished": "An initial sync stopped before it finished: run it again with the same inputs first. The sync wrote nothing.",
   "setup.initial-sync-required": "{ref} does not exist: run initial sync first. The sync wrote nothing.",
   "setup.initial-pull-request-pending": "The pull request of the initial sync from Linear is not merged into {tracked} yet: a person reviews and merges it with a merge commit (it can remove files), then the sync runs. Closing the pull request or deleting its branch does not cancel this unmerged snapshot. To start over instead, close that pull request, delete the branch {sync} and run initial sync again to replace the snapshot. The sync wrote nothing.",
@@ -7505,6 +7509,10 @@ var MESSAGES = {
   "annotations.nested-project": '{readme}: names a project inside the folder of project "{project}" ({folder})',
   "annotations.project-without-team": "{readme}: names a project, but neither it nor a folder above names a team",
   "mapping.content-not-read": "the content of {path} was not read",
+  "mapping.not-parent-folder": "{folder} is not a folder that holds nested documents",
+  "mapping.not-markdown-path": "{path} is not a Markdown document path",
+  "mapping.not-plain-document": "{path} cannot become the text of a folder",
+  "mapping.no-deeper-parent": "a page under {folder} cannot hold pages of its own",
   "mapping.blob-budget": "mapping-blob-budget: Markdown blob reads exceed the {bytes}-byte budget",
   // State refs and their files.
   "config.invalid-remote": 'remote "{remote}" is not a valid remote name',
@@ -7531,6 +7539,7 @@ var MESSAGES = {
   "state.same-ref-twice": "a push names the same ref twice",
   "state.invalid-path-entry": "{file} has an invalid entry for a path",
   "state.duplicate-document-id": "{file} maps a document id to more than one path",
+  "state.folder-id-in-ids": "{file} and {ids} both map the same document id",
   "state.invalid-entry": "{file} has an invalid entry",
   "state.file-missing": "{file} is missing in state commit {commit}",
   "state.invalid-json": "{file} in {commit} is not valid JSON",
@@ -7539,6 +7548,9 @@ var MESSAGES = {
   // Linear and its storage.
   "linear.cleanup-not-exclusive": "token cleanup requires exclusive use of the Linear app",
   "linear.comment-mismatch": "Comment identity does not match its document",
+  "linear.missing-child-check": "Linear did not return the child page check",
+  "linear.missing-comment-check": "Linear did not return the comment check",
+  "linear.missing-creator-check": "Linear did not return who the app is",
   "linear.updated-comment-mismatch": "Updated comment identity does not match",
   "linear.created-comment-mismatch": "Created comment identity does not match",
   "linear.no-upload-target": "{operation}: Linear returned no upload target",
@@ -7604,12 +7616,15 @@ var MESSAGES = {
   "sync.needs-comment-target": "A marked document requires a comment target",
   "sync.no-merge-tree": "git merge-tree gave no tree",
   "sync.no-safe-path": "no safe destination for a document",
+  "sync.parent-id-taken": "the page kept for {folder} is in trash or archived",
+  "sync.parent-id-elsewhere": "the page kept for {folder} is outside the synchronized projects and teams",
   "sync.invalid-update-time": "a document has an invalid update time",
   "sync.invalid-security-config": "invalid security hook configuration",
   "sync.needs-pre-commit": "security hooks require pre-commit on PATH; install pre-commit before capture",
   "sync.security-link-outside": "a tracked symbolic link leads outside the tree the security hooks check",
   "sync.security-scratch-tree": "security-scratch-tree: the scratch repository of the security hooks differs from the tracked tree, most often because this file system ignores case or Unicode normalization",
   "sync.security-scratch-budget": "security-scratch-budget: the tracked files the security hooks need exceed the {bytes}-byte scratch budget",
+  "sync.security-scratch-listing": "security-scratch-listing: the listing of the tracked tree the security hooks need exceeds {bytes} bytes",
   "sync.no-runner-temp": "RUNNER_TEMP is not set; the staged security steps run in a GitHub Actions job",
   "sync.staged-version": "the staged candidates come from another version of the action",
   "sync.staged-hash": "the staged manifest names a file that is not a content hash",
@@ -8095,6 +8110,13 @@ var LinearReads = class _LinearReads {
   }
 };
 
+// src/strings.ts
+function trimTrailingSlashes(text6) {
+  let end2 = text6.length;
+  while (end2 > 0 && text6[end2 - 1] === "/") end2--;
+  return text6.slice(0, end2);
+}
+
 // src/linear/upload-url.ts
 var UPLOAD_ORIGIN = "https://uploads.linear.app/";
 function isUploadUrl(url) {
@@ -8133,7 +8155,7 @@ var GraphQLTransport = class {
     this.#renewToken = options.renewToken;
     if (options.reads !== void 0) this.reads = options.reads;
     this.#auth = authMetadata(options.auth);
-    this.baseUrl = trimSlash(options.baseUrl ?? DEFAULT_BASE_URL);
+    this.baseUrl = trimTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL);
     this.#floor = { ...DEFAULT_BUDGET_FLOOR, ...options.budgetFloor };
     this.#limits = { responseBytes: MAX_RESPONSE_BYTES, bodyBytes: DOCUMENT_BODY_BUDGET_BYTES, ...options.limits };
     this.#maxRetryAfterSeconds = options.maxRetryAfterSeconds ?? 10;
@@ -8405,9 +8427,6 @@ function isRateLimited(status, errors) {
   return status === 429 || (errors ?? []).some((error) => error.extensions?.code === "RATELIMITED");
 }
 var defaultFetch = (input, init) => globalThis.fetch(input, init);
-function trimSlash(url) {
-  return url.replace(/\/+$/, "");
-}
 
 // src/linear/client.ts
 var MAX_PAGE_SIZE = 250;
@@ -8419,7 +8438,8 @@ var DOCUMENT_FIELDS = `
   id title slugId icon color trashed archivedAt createdAt updatedAt documentContentId
   content @include(if: $withContent)
   project { id }
-  team { id }`;
+  team { id }
+  parentDocument { id }`;
 var LinearClient = class {
   transport;
   /** What the client assumes about Linear; the measured `LINEAR_FACTS` unless a test or the probe sets others. */
@@ -8520,17 +8540,34 @@ var LinearClient = class {
    * body is not counted toward the run's body budget: one document at a
    * time, bounded by Linear's content limit and the per-answer limit, read
    * by the write step just before it writes that document.
+   * Trash callers can check for a live child in the same request.
    */
-  async getDocument(id, { withContent = false } = {}) {
+  async getDocument(id, { withContent = false, withLiveChildren = false, withComments = false, withCreator = false } = {}) {
     try {
       const data = await this.transport.query(
         "GetDocument",
-        `query GetDocument($id: String!, $withContent: Boolean!) {
-          document(id: $id) { ${DOCUMENT_FIELDS} }
+        `query GetDocument($id: String!, $withContent: Boolean!${withLiveChildren ? ", $childParents: [ID!]!" : ""}) {
+          ${withCreator ? "viewer { id }" : ""}
+          document(id: $id) { ${DOCUMENT_FIELDS}${withComments ? " comments(first: 1, includeArchived: true) { nodes { id } }" : ""}${withCreator ? " creator { id }" : ""} }
+          ${withLiveChildren ? "children: documents(first: 1, includeArchived: false, filter: { parentDocument: { id: { in: $childParents } } }) { nodes { id } }" : ""}
         }`,
-        { id, withContent }
+        { id, withContent, ...withLiveChildren ? { childParents: [id] } : {} }
       );
-      return data.document === null ? null : toDocument(data.document);
+      if (data.document === null) return null;
+      const document4 = toDocument(data.document);
+      if (withLiveChildren) {
+        if (!Array.isArray(data.children?.nodes)) throw new LinearError("GetDocument", message("linear.missing-child-check"));
+        document4.hasLiveChildren = data.children.nodes.length > 0;
+      }
+      if (withComments) {
+        if (!Array.isArray(data.document.comments?.nodes)) throw new LinearError("GetDocument", message("linear.missing-comment-check"));
+        document4.hasComments = data.document.comments.nodes.length > 0;
+      }
+      if (withCreator) {
+        if (!data.viewer?.id) throw new LinearError("GetDocument", message("linear.missing-creator-check"));
+        document4.createdByViewer = data.document.creator?.id === data.viewer.id;
+      }
+      return document4;
     } catch (error) {
       if (error instanceof LinearGraphQLError && error.notFound) return null;
       throw error;
@@ -8551,7 +8588,7 @@ var LinearClient = class {
    * safe: Linear cannot hold two documents with it.
    *
    * A document found that way is this create's write only while it is as
-   * sent: in the place and under the title sent, not trashed or archived, and holding the
+   * sent: in the place, under the parent and under the title sent, not trashed or archived, and holding the
    * content sent (`sameContent(stored, sent)`, or exact equality without it).
    * Someone may have edited, renamed, moved or trashed it between the lost
    * answer and the read, so any other one throws `LinearCreateEditedError`
@@ -8571,7 +8608,7 @@ var LinearClient = class {
         if (found !== void 0) {
           this.stats.wrote("CreateDocument");
           const contentAsSent = sameContent(found.content ?? "", input.content ?? "");
-          const samePlace = place.projectId !== void 0 ? found.projectId === place.projectId : found.teamId === place.teamId && found.projectId === null;
+          const samePlace = (place.projectId !== void 0 ? found.projectId === place.projectId : found.teamId === place.teamId && found.projectId === null) && found.parentId === (input.parentDocumentId ?? null);
           if (!contentAsSent || !samePlace || found.title.normalize("NFC") !== input.title.normalize("NFC") || found.trashed || found.archivedAt !== null) throw new LinearCreateEditedError("CreateDocument", found, contentAsSent);
           return found;
         }
@@ -8592,7 +8629,7 @@ var LinearClient = class {
     return this.#storedRecord("CreateDocument", created);
   }
   /**
-   * Updates a document: content, rename (title), move (projectId or teamId),
+   * Updates a document: content, rename (title), move (projectId or teamId, or parentDocumentId for a page),
    * icon and color. Like `createDocument`, refuses a too-long title or
    * content without a request and returns the stored content of a content
    * change: one request as measured, two when the facts call for a read-back.
@@ -8927,8 +8964,8 @@ function succeeded(operation, payload) {
   return payload;
 }
 function toDocument(raw) {
-  const { project, team, trashed, ...rest } = raw;
-  return { ...rest, projectId: project?.id ?? null, teamId: team?.id ?? null, trashed: trashed === true };
+  const { project, team, parentDocument, trashed, ...rest } = raw;
+  return { ...rest, projectId: project?.id ?? null, teamId: team?.id ?? null, parentId: parentDocument?.id ?? null, trashed: trashed === true };
 }
 function isCursorNotFound(error) {
   return error instanceof LinearGraphQLError && error.code === "INPUT_ERROR" && /cursor not found/i.test(error.detail ?? "");
@@ -9058,7 +9095,7 @@ async function oauthPost(operation, path2, body2, options, requestedScopes) {
   options.stats?.count(operation);
   let response;
   try {
-    response = await fetchImpl(`${trimSlash(options.baseUrl ?? DEFAULT_BASE_URL)}${path2}`, {
+    response = await fetchImpl(`${trimTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL)}${path2}`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: body2,
@@ -9133,7 +9170,7 @@ function resolveStateConfig(input = {}) {
     remote: pick("remote"),
     trackedBranch: pick("trackedBranch"),
     syncBranch: pick("syncBranch"),
-    refPrefix: pick("refPrefix").replace(/\/+$/, "")
+    refPrefix: trimTrailingSlashes(pick("refPrefix"))
   };
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(config.remote)) {
     throw new StateConfigError(message("config.invalid-remote", { remote: config.remote }));
@@ -10380,6 +10417,33 @@ var PushedKey = class {
     const expected = Buffer.from(this.#laneBasesMac(ref, record.head, record.bases), "hex");
     return timingSafeEqual(expected, Buffer.from(record.mac, "hex")) ? { head: record.head, bases: record.bases } : void 0;
   }
+  /**
+   * The signature of a document's suspension episode on the lane `ref`: every field of it, bound to the document's id
+   * rather than its path, so the episode keeps it while capture renames the document or keeps its entry after a
+   * removal (see `suspended.ts`).
+   */
+  episodeMac(ref, id, episode) {
+    const list4 = (value) => value === void 0 ? null : [...value];
+    return createHmac("sha256", this.#key).update(JSON.stringify([
+      "episode-v1",
+      this.#repository,
+      ref,
+      id,
+      episode.noticeId,
+      episode.head ?? null,
+      episode.pushed ?? null,
+      episode.pushedMac ?? null,
+      [...episode.paths],
+      [...episode.checks],
+      list4(episode.timedOut),
+      episode.edited === true,
+      list4(episode.editedFiles)
+    ])).digest("hex");
+  }
+  verifiesEpisode(ref, id, episode) {
+    if (typeof episode.mac !== "string" || !PUSHED_MAC.test(episode.mac)) return false;
+    return timingSafeEqual(Buffer.from(this.episodeMac(ref, id, episode), "hex"), Buffer.from(episode.mac, "hex"));
+  }
   /** Bind a Linear body digest to its path, document and recorded file version. */
   observedMac(path2, id, blob, digest) {
     return createHmac("sha256", this.#key).update(JSON.stringify(["observed-v1", this.#repository, path2, id, blob, digest])).digest("hex");
@@ -10402,8 +10466,16 @@ ${head}`).digest("hex");
 var SIGNATURE = "Sync-signature";
 var SIGNED = new RegExp(`^([\\s\\S]*)\\n\\n${SIGNATURE}: ([0-9a-f]{64})\\n$`);
 var CAPTURE_OBSERVATION = /\n\nCapture-observation: ([0-9a-f]{40}|[0-9a-f]{64})$/;
+var FORMAT_TRAILER = "Sync-format: 2";
+var FORMAT_LINE = new RegExp(`^${FORMAT_TRAILER}$`, "m");
 function signObservation(key2) {
-  return signMessage(key2.observationMac.bind(key2));
+  const sign = signMessage(key2.observationMac.bind(key2));
+  return (tree, parents, message2) => sign(tree, parents, `${withoutFinalNewlines(message2)}
+
+${FORMAT_TRAILER}`);
+}
+async function hasFormatTrailer(git, commit2) {
+  return FORMAT_LINE.test(await showCommit(git, "%B", commit2));
 }
 function signIdsTrailers(key2, observation) {
   const sign = signMessage(key2.idsTrailersMac.bind(key2));
@@ -10591,6 +10663,7 @@ size ${pointer.size}
 }
 
 // src/state/state.ts
+import { setTimeout as delay } from "node:timers/promises";
 async function fetchState(git, config) {
   const tracked = branchRef(config.trackedBranch);
   const sync = branchRef(config.syncBranch);
@@ -10627,6 +10700,10 @@ async function lsRemote(git, remote, refs) {
   }
   return result;
 }
+var LEASE_RETRY_DELAY_MS = 3e3;
+function refusalStands(push3) {
+  return push3.retry === void 0 || push3.retry === "refused";
+}
 function landedRefs(push3) {
   const after = push3.remoteAfter;
   if (after === null) return [...push3.moved];
@@ -10638,6 +10715,14 @@ function landedRefs(push3) {
 var refusals = /* @__PURE__ */ new WeakMap();
 function refusedPushes(git) {
   return refusals.get(git) ?? [];
+}
+function onlyOwnStateRefused(git) {
+  const last = refusedPushes(git).at(-1);
+  return last !== void 0 && refusalStands(last) && last.ownState;
+}
+var ownPushes = /* @__PURE__ */ new WeakMap();
+function ownPush(git, ref) {
+  return ownPushes.get(git)?.get(ref);
 }
 var moves = /* @__PURE__ */ new WeakMap();
 function movedRefs(git) {
@@ -10665,7 +10750,7 @@ var NotFastForwardError = class extends Error {
     this.name = "NotFastForwardError";
   }
 };
-async function pushAtomic(git, config, updates) {
+async function pushAtomic(git, config, updates, options = {}) {
   if (new Set(updates.map((update) => update.ref)).size !== updates.length) {
     throw new Error(message("state.same-ref-twice"));
   }
@@ -10676,11 +10761,31 @@ async function pushAtomic(git, config, updates) {
       if (!await isAncestor(git, update.expected, update.next)) throw new NotFastForwardError(update.ref);
     }
   }
-  const before = await lsRemote(git, config.remote, updates.map((update) => update.ref));
+  const first = await pushOnce(git, config, updates, changing);
+  if (first.refusal === void 0) return first.result;
+  if (!first.refusal.ownState) {
+    logRefusal(git, first.refusal);
+    return first.result;
+  }
+  const refusal = { ...first.refusal, retry: "failed" };
+  logRefusal(git, refusal);
+  await delay(options.retryDelayMs ?? LEASE_RETRY_DELAY_MS);
+  const second = await pushOnce(git, config, updates, changing);
+  refusal.retry = second.result.ok ? "pushed" : second.refusal !== void 0 ? "refused" : "rejected";
+  if (second.refusal !== void 0) logRefusal(git, second.refusal);
+  return second.result;
+}
+async function pushOnce(git, config, updates, changing) {
+  const sent = updates.map((update) => update.ref);
+  const pushed = Object.fromEntries(updates.map((update) => [update.ref, update.next]));
+  const held = (remote2) => remote2 === null ? null : Object.fromEntries(sent.map((ref) => [ref, remote2.get(ref) ?? null]));
+  const before = await lsRemote(git, config.remote, sent);
   const skipped = updates.filter((update) => update.next !== update.expected && before.get(update.ref) === update.next);
   if (skipped.length > 0) {
-    logRefusal(git, { refs: changing.map((update) => update.ref), moved: [], output: [], pushed: {}, remoteAfter: {} });
-    return { ok: false, reason: "stale", refs: skipped.map((update) => ({ ref: update.ref, message: "already at the new value, not at the expected one" })) };
+    return {
+      result: { ok: false, reason: "stale", refs: skipped.map((update) => ({ ref: update.ref, message: "already at the new value, not at the expected one" })) },
+      refusal: { refs: changing.map((update) => update.ref), moved: [], output: [], pushed, remoteAfter: held(before), ownState: false }
+    };
   }
   const args = ["push", "--atomic", "--porcelain", "--no-verify", config.remote];
   for (const update of updates) args.push(`--force-with-lease=${update.ref}:${update.expected ?? ""}`);
@@ -10694,29 +10799,41 @@ async function pushAtomic(git, config, updates) {
     await git.run(["update-ref", "--stdin"], { input, okCodes: [0, 1, 128] });
     const unchanged = new Set(lines3.filter((line2) => line2.flag === "=").map((line2) => line2.ref));
     logMoves(git, config, changing.map((update) => update.ref).filter((ref) => !unchanged.has(ref)));
-    return { ok: true, updated: changing.map((update) => update.ref) };
+    const own6 = ownPushes.get(git) ?? /* @__PURE__ */ new Map();
+    for (const update of changing) own6.set(update.ref, update.next);
+    ownPushes.set(git, own6);
+    return { result: { ok: true, updated: changing.map((update) => update.ref) } };
   }
   const rejected = lines3.filter((line2) => line2.flag === "!");
   if (rejected.length === 0) throw new GitError(args, result.code, result.stderr);
-  const remote = rejected.some((line2) => line2.summary.includes("stale info")) ? void 0 : await lsRemote(git, config.remote, updates.map((update) => update.ref));
-  const stale = remote === void 0 || updates.some((update) => (remote.get(update.ref) ?? null) !== update.expected);
-  if (stale) {
-    const moved = lines3.filter((line2) => line2.flag !== "!" && line2.flag !== "=").map((line2) => line2.ref);
-    const sent = updates.map((update) => update.ref);
-    const after = moved.length === 0 ? void 0 : remote ?? await lsRemote(git, config.remote, sent).catch(() => null);
-    logRefusal(git, {
+  const clientRefused = rejected.some((line2) => line2.summary.includes("stale info"));
+  const remote = clientRefused ? await lsRemote(git, config.remote, sent).catch(() => null) : await lsRemote(git, config.remote, sent);
+  const stale = clientRefused || updates.some((update) => (remote.get(update.ref) ?? null) !== update.expected);
+  const refused = { ok: false, reason: stale ? "stale" : "rejected", refs: rejected.map((line2) => ({ ref: line2.ref, message: line2.summary })) };
+  if (!stale) return { result: refused };
+  const moved = lines3.filter((line2) => line2.flag !== "!" && line2.flag !== "=").map((line2) => line2.ref);
+  return {
+    result: refused,
+    refusal: {
       refs: changing.map((update) => update.ref),
       moved,
-      output: moved.length === 0 ? [] : outputLines(stdout, result.stderr),
-      pushed: moved.length === 0 ? {} : Object.fromEntries(updates.map((update) => [update.ref, update.next])),
-      remoteAfter: after === void 0 ? {} : after === null ? null : Object.fromEntries(sent.map((ref) => [ref, after.get(ref) ?? null]))
-    });
-  }
-  return {
-    ok: false,
-    reason: stale ? "stale" : "rejected",
-    refs: rejected.map((line2) => ({ ref: line2.ref, message: line2.summary }))
+      output: outputLines(stdout, result.stderr),
+      pushed,
+      remoteAfter: held(remote),
+      ownState: moved.length === 0 && await onlyOwnState(git, updates, remote)
+    }
   };
+}
+async function onlyOwnState(git, updates, remote) {
+  if (remote === null) return false;
+  for (const update of updates) {
+    const held = remote.get(update.ref) ?? null;
+    if (held === update.expected) continue;
+    if (update.expected === null || ownPush(git, update.ref) !== update.expected) return false;
+    if (held === null) continue;
+    if (!await isAncestor(git, held, update.expected).catch(() => false)) return false;
+  }
+  return true;
 }
 function logRefusal(git, refusal) {
   const log = refusals.get(git) ?? [];
@@ -10738,6 +10855,12 @@ function parsePorcelain(output) {
 }
 var IDS_FILE = "ids.json";
 var UPLOADS_FILE = "uploads.json";
+var FORMAT_FILE = "format.json";
+var STATE_FORMAT = 2;
+async function writtenBy10(git, ids, linear = null) {
+  if (ids !== null) return (await git.objectInfo(`${ids}:${FORMAT_FILE}`))?.type !== "blob";
+  return linear !== null && !await hasFormatTrailer(git, linear);
+}
 var UPLOAD_MACS_FILE = "upload-macs.json";
 async function readIds(git, commit2) {
   const data = await readJsonFile(git, commit2, IDS_FILE);
@@ -10750,11 +10873,13 @@ async function readIds(git, commit2) {
   checkUniqueDocumentIds(map4);
   return map4;
 }
-function checkUniqueDocumentIds(ids) {
+function checkUniqueDocumentIds(ids, folders = /* @__PURE__ */ new Map()) {
   const seen = /* @__PURE__ */ new Set();
-  for (const entry of ids.values()) {
-    if (seen.has(entry.id)) throw new Error(message("state.duplicate-document-id", { file: IDS_FILE }));
-    seen.add(entry.id);
+  for (const [file, entries] of [[IDS_FILE, ids.values()], [FOLDERS_FILE, folders.values()]]) {
+    for (const entry of entries) {
+      if (seen.has(entry.id)) throw new Error(file === FOLDERS_FILE && [...ids.values()].some((other) => other.id === entry.id) ? message("state.folder-id-in-ids", { file, ids: IDS_FILE }) : message("state.duplicate-document-id", { file }));
+      seen.add(entry.id);
+    }
   }
 }
 async function readUploads(git, commit2, key2) {
@@ -10791,7 +10916,9 @@ function parseInitialSyncProgress(message2) {
   };
 }
 async function readInitialSyncProgress(git, commit2) {
-  return commit2 === null ? null : parseInitialSyncProgress(await showCommit(git, "%B", commit2));
+  if (commit2 === null) return null;
+  const progress = parseInitialSyncProgress(await showCommit(git, "%B", commit2));
+  return progress === null || await writtenBy10(git, commit2) ? null : progress;
 }
 var INITIAL_SYNC_FROM_LINEAR_RECORD = "Initial sync from Linear: Linear's state";
 var INITIAL_SYNC_FROM_LINEAR_TITLE = "Initial sync from Linear";
@@ -10834,6 +10961,25 @@ function readReservedIds(git, commit2) {
 var SUPERSEDED_IDS_FILE = "superseded-ids.json";
 function readSupersededIds(git, commit2) {
   return readStringMap(git, commit2, SUPERSEDED_IDS_FILE);
+}
+var PARKED_FILE = "parked.json";
+function readParked(git, commit2) {
+  return readStringMap(git, commit2, PARKED_FILE);
+}
+var FOLDERS_FILE = "folders.json";
+async function readFolders(git, commit2) {
+  const folders = /* @__PURE__ */ new Map();
+  const data = await readJsonFile(git, commit2, FOLDERS_FILE, { missingAsEmpty: true });
+  for (const [folder, value] of Object.entries(data)) {
+    const id = value?.id;
+    if (!isFolderPath(folder) || typeof id !== "string" || id === "") throw new Error(message("state.invalid-entry", { file: FOLDERS_FILE }));
+    folders.set(folder, { id });
+  }
+  checkUniqueDocumentIds(/* @__PURE__ */ new Map(), folders);
+  return folders;
+}
+function isFolderPath(folder) {
+  return folder !== "" && !folder.includes("\\") && !folder.includes("\0") && folder.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 async function readStringMap(git, commit2, file) {
   if (commit2 === null) return /* @__PURE__ */ new Map();
@@ -10914,15 +11060,20 @@ async function readLaneBases(git, commit2) {
   };
 }
 async function commitIds(git, parent, ids, identity, options = {}) {
-  checkUniqueDocumentIds(ids);
+  const folders = options.folders ?? await readFolders(git, parent);
+  const parked = options.parked ?? await readParked(git, parent);
+  for (const [folder, entry] of folders) if (!isFolderPath(folder) || entry.id === "") throw new Error(message("state.invalid-entry", { file: FOLDERS_FILE }));
+  checkUniqueDocumentIds(ids, folders);
   const entries = [...ids.entries()].sort(([a], [b]) => compareStrings(a, b));
   const data = Object.fromEntries(entries.map(([path2, entry]) => [path2, entry]));
-  const files = /* @__PURE__ */ new Map([[IDS_FILE, data]]);
+  const files = /* @__PURE__ */ new Map([[IDS_FILE, data], [FORMAT_FILE, { version: STATE_FORMAT }]]);
   const sorted = (map4) => Object.fromEntries([...map4.entries()].sort(([a], [b]) => compareStrings(a, b)));
   if (options.reserved !== void 0 && options.reserved.size > 0) files.set(RESERVED_IDS_FILE, sorted(options.reserved));
   if (options.superseded !== void 0 && options.superseded.size > 0) files.set(SUPERSEDED_IDS_FILE, sorted(options.superseded));
   if (options.written !== void 0 && options.written.size > 0) files.set(WRITTEN_FILE, sorted(options.written));
   if (options.writtenMacs !== void 0 && options.writtenMacs.size > 0) files.set(WRITTEN_MACS_FILE, sorted(options.writtenMacs));
+  if (parked.size > 0) files.set(PARKED_FILE, sorted(parked));
+  if (folders.size > 0) files.set(FOLDERS_FILE, Object.fromEntries([...folders.entries()].sort(([a], [b]) => compareStrings(a, b)).map(([folder, entry]) => [folder, { id: entry.id }])));
   const syncPushed = options.syncPushed ?? await readSyncPushed(git, parent);
   if (syncPushed !== void 0) files.set(SYNC_PUSHED_FILE, syncPushed.mac === void 0 ? { head: syncPushed.head } : { head: syncPushed.head, mac: syncPushed.mac });
   const laneBases2 = options.laneBases === void 0 ? await readLaneBases(git, parent) : options.laneBases;
@@ -10955,6 +11106,8 @@ function isIdEntry(value) {
   if (entry.plainFiles !== void 0 && (!Array.isArray(entry.plainFiles) || !entry.plainFiles.every((path2) => typeof path2 === "string"))) return false;
   if (entry.releasePaths !== void 0 && (!Array.isArray(entry.releasePaths) || !entry.releasePaths.every((path2) => typeof path2 === "string"))) return false;
   if (entry.capturedWith !== void 0 && typeof entry.capturedWith !== "string") return false;
+  if (entry.overLeftOut !== void 0 && entry.overLeftOut !== true) return false;
+  if (entry.gitConflict !== void 0 && entry.gitConflict !== true) return false;
   if (entry.releaseBase !== void 0 && (typeof entry.releaseBase !== "string" || !/^[0-9a-f]{40,64}$/.test(entry.releaseBase))) return false;
   if (entry.suspended !== void 0) {
     const episode = entry.suspended;
@@ -10982,7 +11135,7 @@ async function readJsonFile(git, commit2, file, options = {}) {
   if (commit2 === null) return {};
   const blob = await git.readBlob(`${commit2}:${file}`);
   if (blob === null) {
-    if (options.optional) return {};
+    if (options.optional || options.missingAsEmpty) return {};
     throw new Error(message("state.file-missing", { file, commit: commit2 }));
   }
   let data;
@@ -11264,7 +11417,7 @@ async function checkApp(target) {
   return { app: passed("github-app", `commits name the App ${account.login}`), identity };
 }
 function requester(target, prefix = `/repos/${target.repository}`) {
-  const base = `${(target.apiUrl ?? DEFAULT_GITHUB_API_URL).replace(/\/+$/, "")}${prefix}`;
+  const base = `${trimTrailingSlashes(target.apiUrl ?? DEFAULT_GITHUB_API_URL)}${prefix}`;
   const fetchImpl = target.fetch ?? fetch;
   const send = async (method, path2, body2) => {
     const response = await fetchImpl(`${base}${path2}`, {
@@ -11292,12 +11445,12 @@ function requester(target, prefix = `/repos/${target.repository}`) {
     for (let attempt = 0; ; attempt += 1) {
       const outcome2 = await send(method, path2).then((answer) => ({ answer }), (error) => ({ error }));
       const transient = "answer" in outcome2 ? outcome2.answer.status >= 500 && outcome2.answer.status <= 599 : isNetworkFailure(outcome2.error);
-      const delay = delays[attempt];
-      if (!transient || delay === void 0) {
+      const delay2 = delays[attempt];
+      if (!transient || delay2 === void 0) {
         if ("answer" in outcome2) return outcome2.answer;
         throw outcome2.error;
       }
-      await setTimeout2(delay);
+      await setTimeout2(delay2);
     }
   };
 }
@@ -11435,7 +11588,7 @@ function toPullRequest(value) {
   };
 }
 async function request(target, method, path2, body2, write) {
-  const base = `${(target.apiUrl ?? DEFAULT_GITHUB_API_URL).replace(/\/+$/, "")}/repos/${target.repository}`;
+  const base = `${trimTrailingSlashes(target.apiUrl ?? DEFAULT_GITHUB_API_URL)}/repos/${target.repository}`;
   let status;
   let text6;
   let headers;
@@ -21607,8 +21760,8 @@ function definition2(node2, _, state, info) {
   subexit();
   if (
     // If there’s no url, or…
-    !node2.url || // If there are control characters or whitespace.
-    /[\0- \u007F]/.test(node2.url)
+    !node2.url || // If there are control characters, whitespace, or a leading `<`.
+    /^<|[\0- \u007F]/.test(node2.url)
   ) {
     subexit = state.enter("destinationLiteral");
     value += tracker.move("<");
@@ -22254,8 +22407,8 @@ function image(node2, _, state, info) {
   subexit();
   if (
     // If there’s no url but there is a title…
-    !node2.url && node2.title || // If there are control characters or whitespace.
-    /[\0- \u007F]/.test(node2.url)
+    !node2.url && node2.title || // If there are control characters, whitespace, or a leading `<`.
+    /^<|[\0- \u007F]/.test(node2.url)
   ) {
     subexit = state.enter("destinationLiteral");
     value += tracker.move("<");
@@ -22418,7 +22571,7 @@ function link(node2, _, state, info) {
   value += tracker.move(text6);
   subexit();
   value += tracker.move("](");
-  const enclose = /[\0- \u007F]/.test(node2.url);
+  const enclose = /^<|[\0- \u007F]/.test(node2.url);
   const last = info.before.charAt(info.before.length - 1);
   let title = node2.title || void 0;
   if (!title && !enclose && (last === "\n" || last === "\r")) {
@@ -22897,7 +23050,8 @@ var unsafe = [
   // HTML could start with an exclamation mark (declaration, cdata, comment),
   // slash (closing tag), question mark (instruction), or a letter (tag).
   // An autolink also starts with a letter.
-  // Finally, it could break out of a destination literal.
+  // It could break out of a destination literal,
+  // or start one at the start of a destination raw.
   { atBreak: true, character: "<", after: "[!/?A-Za-z]" },
   {
     character: "<",
@@ -22906,6 +23060,7 @@ var unsafe = [
     notInConstruct: fullPhrasingSpans
   },
   { character: "<", inConstruct: "destinationLiteral" },
+  { character: "<", before: "[( ]", inConstruct: "destinationRaw" },
   // An equals to can start setext heading underlines.
   { atBreak: true, character: "=" },
   // A greater than can start block quotes and it can break out of a
@@ -24985,10 +25140,12 @@ function parse3(body2, mdastExtensions = [], linearDomains = false, extraSyntax 
       if (Array.isArray(constructs2)) syntax.text[code4] = constructs2.filter((construct) => construct.name !== "wwwAutolink");
     }
   }
-  const tree = fromMarkdown(body2, { extensions: [syntax, ...extraSyntax, inlineBudget(), indentedCodeEnds(), lazyBudget()], mdastExtensions: [...untransformed, ...mdastExtensions] });
   const source = body2.startsWith("\uFEFF") ? body2.slice(1) : body2;
+  const literals = /* @__PURE__ */ new WeakMap();
+  const placement = TEXT_LINK_HINT.test(source) ? [literalText(literals)] : [];
+  const tree = fromMarkdown(body2, { extensions: [syntax, ...extraSyntax, inlineBudget(), indentedCodeEnds(), lazyBudget()], mdastExtensions: [...untransformed, ...placement, ...mdastExtensions] });
   taskChecksBelowMarkerLines(tree, source);
-  placeTextLinks(tree, source, transforms, linearDomains);
+  placeTextLinks(tree, source, transforms, linearDomains, literals);
   if (linearDomains && /https?:\/\//i.test(source)) placeLinearHttpEnds(tree, source);
   if (linearDomains && BARE_DOMAIN_HINT.test(source)) placeLinearDomains(tree, source);
   if (linearDomains && source.includes(")*** ")) placeLinkedBoldItalicSuffixes(tree, source);
@@ -25130,7 +25287,7 @@ function joinUnlinkedText(children) {
 }
 var TEXT_LINK_HINT = /https?:\/\/|www\.|@/i;
 var BARE_DOMAIN_HINT = /[\p{L}\p{M}\p{N}\p{Extended_Pictographic}]\.[\p{L}\p{M}\p{N}]/u;
-function placeTextLinks(tree, source, transforms, linearDomains) {
+function placeTextLinks(tree, source, transforms, linearDomains, literals) {
   if (transforms.length === 0) return;
   const found = /* @__PURE__ */ new Map();
   visit2(tree, (node2, ancestors) => {
@@ -25142,7 +25299,6 @@ function placeTextLinks(tree, source, transforms, linearDomains) {
     else texts.push(node2);
   });
   if (found.size === 0) return;
-  const points = new PointIndex(source);
   for (const [parent, texts] of found) {
     const replaced = /* @__PURE__ */ new Map();
     for (const node2 of texts) {
@@ -25155,7 +25311,7 @@ function placeTextLinks(tree, source, transforms, linearDomains) {
         return [part];
       }) : paragraph2.children);
       if (parts.length === 1 && parts[0].type === "text") continue;
-      placeParts(parts, node2, source, points);
+      placeParts(parts, node2, source, literals.get(node2));
       replaced.set(node2, parts);
     }
     if (replaced.size > 0) parent.children = parent.children.flatMap((child) => replaced.get(child) ?? [child]);
@@ -25225,19 +25381,12 @@ function decodeTextLiteral(raw) {
     return point3 > 0 && point3 <= 1114111 ? String.fromCodePoint(point3) : reference;
   });
 }
-function placeParts(parts, text6, source, points) {
-  const from = start2(text6);
-  const raw = source.slice(from, end(text6));
-  const decoded = new Uint32Array(raw.length + 1);
-  for (const match of raw.matchAll(DECODED)) {
-    if (match[1] !== void 0 && decodeNamedCharacterReference(match[1]) === false) continue;
-    decoded.fill(1, match.index + 1, match.index + match[0].length + 1);
-  }
-  for (let at2 = 1; at2 <= raw.length; at2++) decoded[at2] = decoded[at2 - 1] + decoded[at2];
-  const literal = (at2, length) => decoded[at2 + length] === decoded[at2];
-  const labels = /* @__PURE__ */ new Map();
-  const ranges = [];
-  let valueAt = 0;
+function placeParts(parts, text6, source, literal) {
+  if (text6.position === void 0 || literal === void 0) return;
+  const { spans } = literal;
+  const positions = [];
+  let spanIndex = 0;
+  let valueAt = start2(text6) - literal.start;
   for (const part of parts) {
     if (part.type === "text") {
       valueAt += part.value.length;
@@ -25245,38 +25394,56 @@ function placeParts(parts, text6, source, points) {
     }
     if (part.type !== "link" || part.children.length !== 1 || part.children[0].type !== "text") return;
     const label = part.children[0].value;
-    let found = labels.get(label);
-    if (found === void 0) {
-      found = { value: occurrences(text6.value, label), source: occurrences(raw, label).filter((at3) => literal(at3, label.length)), next: 0 };
-      if (found.value.length !== found.source.length) return;
-      labels.set(label, found);
-    }
-    while (found.next < found.value.length && found.value[found.next] < valueAt) found.next++;
-    const at2 = found.source[found.next];
-    if (at2 === void 0 || at2 < (ranges.at(-1)?.[1] ?? 0)) return;
-    ranges.push([at2, at2 + label.length]);
-    valueAt += label.length;
+    const valueEnd = valueAt + label.length;
+    while (spans[spanIndex] !== void 0 && spans[spanIndex].to <= valueAt) spanIndex++;
+    const span = spans[spanIndex];
+    if (span === void 0 || valueAt < span.from || valueEnd > span.to) return;
+    const { line: line2, column, offset } = span.point;
+    const within = valueAt - span.from;
+    if (!source.startsWith(label, offset + within)) return;
+    positions.push({
+      start: { line: line2, column: column + within, offset: offset + within },
+      end: { line: line2, column: column + within + label.length, offset: offset + within + label.length }
+    });
+    valueAt = valueEnd;
   }
-  const position2 = (a, b) => ({ start: points.at(from + a), end: points.at(from + b) });
   let link2 = 0;
-  let at = 0;
+  let at = text6.position.start;
   for (const part of parts) {
     if (part.type === "link") {
-      const [a, b] = ranges[link2++];
-      part.position = position2(a, b);
-      part.children[0].position = position2(a, b);
-      at = b;
+      const position2 = positions[link2++];
+      part.position = position2;
+      part.children[0].position = position2;
+      at = position2.end;
       continue;
     }
-    const next = ranges[link2]?.[0] ?? raw.length;
-    part.position = position2(at, next);
+    const next = positions[link2]?.start ?? text6.position.end;
+    part.position = { start: at, end: next };
     at = next;
   }
 }
-function occurrences(haystack, needle) {
-  const found = [];
-  for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + 1)) found.push(at);
-  return found;
+function literalText(literals) {
+  return { afterExit(token) {
+    if (token.type !== "data" || token.start.line !== token.end.line) return;
+    const parent = this.stack.at(-1);
+    if (parent === void 0 || !("children" in parent)) return;
+    const text6 = parent.children.at(-1);
+    if (text6?.type !== "text" || text6.position?.end.offset !== token.end.offset) return;
+    const { line: line2, column, offset } = token.end;
+    const to = text6.value.length;
+    const length = Math.min(this.sliceSerialize(token).length, offset - token.start.offset);
+    if (length === 0) return;
+    const point3 = { line: line2, column: column - length, offset: offset - length };
+    const literal = literals.get(text6);
+    const previous3 = literal?.spans.at(-1);
+    if (previous3 !== void 0 && previous3.to === to - length && previous3.point.line === line2 && previous3.point.offset + previous3.to - previous3.from === point3.offset) {
+      previous3.to = to;
+    } else {
+      const span = { from: to - length, to, point: point3 };
+      if (literal === void 0) literals.set(text6, { start: start2(text6), spans: [span] });
+      else literal.spans.push(span);
+    }
+  } };
 }
 var PointIndex = class {
   lineStarts = [0];
@@ -27507,7 +27674,7 @@ function parseXml(xml, options) {
 
 // src/sync/upload-type.ts
 var ASSETS_FOLDER = "assets";
-var UPLOAD_EXTENSIONS = /* @__PURE__ */ new Set([".png", ".jpg", ".gif", ".webp", ".pdf", ".avif", ".mp4", ".webm", ".svg"]);
+var UPLOAD_EXTENSIONS = /* @__PURE__ */ new Set([".png", ".jpg", ".gif", ".webp", ".pdf", ".avif", ".mp4", ".webm", ".svg", ".ico"]);
 var CAPTURE_SUFFIX_LIMIT = 100;
 function isCaptureName(path2) {
   const match = /^[0-9a-f]{64}(?:-([1-9][0-9]*))?(\.[a-z0-9]+)$/.exec(path2.slice(path2.lastIndexOf("/") + 1));
@@ -27518,10 +27685,11 @@ function admitsCapturedFile(path2, bytes) {
   const extension2 = uploadExtension(bytes);
   return extension2 !== null && path2.endsWith(extension2);
 }
+var PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 function uploadExtension(bytes) {
   const starts = (signature) => bytes.subarray(0, signature.length).equals(Buffer.from(signature));
   const text6 = (from, to) => bytes.toString("latin1", from, to);
-  if (starts([137, 80, 78, 71, 13, 10, 26, 10])) return ".png";
+  if (bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return ".png";
   if (starts([255, 216, 255])) return ".jpg";
   if (["GIF87a", "GIF89a"].includes(text6(0, 6))) return ".gif";
   if (bytes.length >= 12 && text6(0, 4) === "RIFF" && text6(8, 12) === "WEBP") return ".webp";
@@ -27536,7 +27704,25 @@ function uploadExtension(bytes) {
     }
   }
   if (starts([26, 69, 223, 163]) && webmHeader(bytes)) return ".webm";
+  if (starts([0, 0, 1, 0]) && icoDirectory(bytes)) return ".ico";
   return safeSvg(bytes) ? ".svg" : null;
+}
+function icoDirectory(bytes) {
+  const headerSize = 6;
+  const entrySize = 16;
+  if (bytes.length < headerSize) return false;
+  const count4 = bytes.readUInt16LE(4);
+  const directoryEnd = headerSize + count4 * entrySize;
+  if (count4 === 0 || directoryEnd > bytes.length) return false;
+  for (let entry = headerSize; entry < directoryEnd; entry += entrySize) {
+    const size = bytes.readUInt32LE(entry + 8);
+    const offset = bytes.readUInt32LE(entry + 12);
+    if (size < PNG_SIGNATURE.length || offset < directoryEnd || offset + size > bytes.length) return false;
+    if (bytes.subarray(offset, offset + PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) continue;
+    const dibHeaderSize = bytes.readUInt32LE(offset);
+    if (dibHeaderSize > size || ![12, 40, 52, 56, 108, 124].includes(dibHeaderSize)) return false;
+  }
+  return true;
 }
 function webmHeader(bytes) {
   const vint = (at, id = false) => {
@@ -28710,7 +28896,7 @@ function lintTree(file, tree, body2, report, options) {
     return;
   }
   visit2(tree, (node2, ancestors) => {
-    if (node2.type === "link" && node2.position === void 0) report("unplaced-link", unplacedLine(node2, ancestors));
+    reportUnplacedLinks(node2, ancestors, report);
     switch (node2.type) {
       case "code":
       case "inlineCode":
@@ -28861,23 +29047,37 @@ function lintTree(file, tree, body2, report, options) {
       if (!(error instanceof MarkdownLimitError)) throw error;
       report("markdown-complexity", 1);
     }
-    for (const at of firstInItem) report("block-first-in-list-item", escaped2.slice(0, at).split("\n").length);
-    for (const at of plusText) report("section-marker-text", body2.slice(0, at).split("\n").length);
+    for (const line2 of linesAtOffsets(escaped2, firstInItem)) report("block-first-in-list-item", line2);
+    for (const line2 of linesAtOffsets(body2, plusText)) report("section-marker-text", line2);
   }
 }
-function unplacedLine(node2, ancestors) {
-  const parent = ancestors.at(-1);
+function* linesAtOffsets(body2, offsets) {
+  if (offsets.length === 0) return;
+  let line2 = 1;
+  let newline = body2.indexOf("\n");
+  for (const at of offsets) {
+    while (newline !== -1 && newline < at) {
+      line2++;
+      newline = body2.indexOf("\n", newline + 1);
+    }
+    yield line2;
+  }
+}
+function reportUnplacedLinks(parent, ancestors, report) {
+  if (!("children" in parent)) return;
+  let at = parent.position?.start.line;
   let breaks = 0;
-  if (parent !== void 0 && "children" in parent) {
-    const siblings = parent.children;
-    for (let index2 = siblings.indexOf(node2) - 1; index2 >= 0; index2--) {
-      const sibling = siblings[index2];
-      if (sibling.position !== void 0) return sibling.position.end.line + breaks;
-      if (sibling.type === "text") breaks += sibling.value.split("\n").length - 1;
+  for (const child of parent.children) {
+    if (child.position !== void 0) {
+      at = child.position.end.line;
+      breaks = 0;
+    } else if (child.type === "text") {
+      breaks += lineCount(child.value);
+    } else if (child.type === "link") {
+      at ??= ancestors.findLast((node2) => node2.position !== void 0)?.position?.start.line ?? 1;
+      report("unplaced-link", at + breaks);
     }
   }
-  const placed = ancestors.findLast((ancestor) => ancestor.position !== void 0);
-  return (placed === void 0 ? 1 : line(placed)) + breaks;
 }
 function imageProblem(file, url, options) {
   const target = resolveTarget(file, url);
@@ -30936,8 +31136,15 @@ function relativeFileBlocksAsLinks(body2) {
     if (node2.type !== "listItem" || node2.children.length !== 1) return;
     const [paragraph2] = node2.children;
     if (paragraph2?.type !== "paragraph" || attachmentLink(paragraph2) === void 0) return;
-    const gap = /[ \t]*\r?\n[ \t>]*$/.exec(body2.slice(start2(node2), start2(paragraph2)));
-    if (gap !== null) joins.push({ from: start2(paragraph2) - gap[0].length, to: start2(paragraph2) });
+    const itemStart = start2(node2);
+    const paragraphStart = start2(paragraph2);
+    let from = paragraphStart;
+    while (from > itemStart && (body2[from - 1] === " " || body2[from - 1] === "	" || body2[from - 1] === ">")) from--;
+    if (from === itemStart || body2[from - 1] !== "\n") return;
+    from--;
+    if (from > itemStart && body2[from - 1] === "\r") from--;
+    while (from > itemStart && (body2[from - 1] === " " || body2[from - 1] === "	")) from--;
+    joins.push({ from, to: paragraphStart });
   });
   const parts = [];
   let at = 0;
@@ -31264,7 +31471,7 @@ function text5(value) {
   return toMarkdown({ type: "root", children: [{ type: "paragraph", children: [{ type: "text", value }] }] }).trimEnd();
 }
 function linkLabelText(value) {
-  return text5(value).replace(/(\\*)\]/g, (bracket, backslashes) => backslashes.length % 2 === 0 ? `${backslashes}\\]` : bracket);
+  return text5(value).replace(/(?<!\\)(\\*)\]/g, (bracket, backslashes) => backslashes.length % 2 === 0 ? `${backslashes}\\]` : bracket);
 }
 function linearLink(label, url) {
   const link2 = (destination2) => toMarkdown({ type: "root", children: [{ type: "paragraph", children: [{ type: "link", url: destination2, children: [{ type: "text", value: label }] }] }] }, { resourceLink: true }).trimEnd();
@@ -31726,7 +31933,7 @@ function sameFile(a, b) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION2 = true ? "1.0.4" : packageJson.version;
+var VERSION2 = true ? "1.1.0-rc.1" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -31768,7 +31975,8 @@ var FIX_ANCHORS = {
   "annotation-target-ambiguous": "folder-annotations",
   "annotation-target-shared": "folder-annotations",
   "initial-sync-required": "initial-sync",
-  "initial-pull-request-pending": "initial-sync"
+  "initial-pull-request-pending": "initial-sync",
+  "state-from-1-0": "initial-sync"
 };
 function fixUrl(code4) {
   if (code4 === void 0 || !Object.hasOwn(FIX_ANCHORS, code4)) return void 0;
@@ -31777,10 +31985,10 @@ function fixUrl(code4) {
 
 // src/sync/capture.ts
 var import_yaml3 = __toESM(require_dist(), 1);
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 import { mkdtemp as mkdtemp5, rm as rm5 } from "node:fs/promises";
 import { tmpdir as tmpdir7 } from "node:os";
-import { join as join13, posix as posix9 } from "node:path";
+import { join as join14, posix as posix10 } from "node:path";
 
 // src/mapping/front-matter.ts
 var import_yaml = __toESM(require_dist(), 1);
@@ -31979,6 +32187,272 @@ var MappingBlobBudget = class {
   }
 };
 
+// src/sync/paths.ts
+import { createHash as createHash4 } from "node:crypto";
+import { posix as posix2 } from "node:path";
+var PATH_RULE = "percent-encode-unsafe-segments";
+var escapeFirst = (text6) => text6 === "" ? "%00" : `%${text6.charCodeAt(0).toString(16).toUpperCase()}${text6.slice(1)}`;
+function shorten(name, source) {
+  if (Buffer.byteLength(name) <= 180) return name;
+  const short = `${[...name].slice(0, 40).join("")}~${createHash4("sha256").update(source).digest("hex").slice(0, 16)}`;
+  return isGitDirectoryName(short) ? escapeFirst(short) : short;
+}
+function titlePath(title) {
+  return safeName(title.normalize("NFC"), UNSAFE_IN_NAME);
+}
+var TAIL_SEPARATOR = " \u203A ";
+var SPACED_ANGLE = / (\\*)›(?= )/g;
+var ESCAPED_ANGLE = / \\(\\*)›(?= )/g;
+function atSeparators(name, index2, count4, change) {
+  const before = index2 > 0 ? " " : "";
+  const after = index2 < count4 - 1 ? " " : "";
+  const changed2 = change(`${before}${name}${after}`);
+  return changed2.slice(before.length, changed2.length - after.length);
+}
+function tailTitle(names) {
+  const [only] = names;
+  if (names.length === 1 && only !== void 0) {
+    const back = tailNames(only);
+    if (back.length === 1 && back[0] === only) return only;
+  }
+  return names.map((name, index2) => atSeparators(name, index2, names.length, (padded) => padded.replace(SPACED_ANGLE, " \\$1\u203A"))).join(TAIL_SEPARATOR);
+}
+function tailNames(title) {
+  const names = title.split(TAIL_SEPARATOR);
+  if (names.length > 1 && names.some((name) => name === "")) return [title];
+  return names.map((name, index2) => atSeparators(name, index2, names.length, (padded) => padded.replace(ESCAPED_ANGLE, " $1\u203A")));
+}
+function titleNames(title, tail) {
+  return tail ? tailNames(title.normalize("NFC")).map((name) => safeName(name, UNSAFE_IN_NAME)).join("/") : titlePath(title);
+}
+function titleFolder(title, atRoot = false) {
+  const name = safeName(fileTitle(title).normalize("NFC"), UNSAFE_IN_NAME);
+  if (name === ASSETS_FOLDER) return escapeFirst(name);
+  return atRoot ? rootName(name) : name;
+}
+var UNSAFE_IN_NAME = /[%\\/\u0000-\u001f\u007f:*?"<>|]/g;
+function safeName(part, unsafe3) {
+  let safe2 = part.replace(unsafe3, (char) => char === "*" ? "%2A" : encodeURIComponent(char));
+  if (safe2 === "" || safe2 === "." || safe2 === ".." || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe2)) safe2 = escapeFirst(safe2);
+  let end2 = safe2.length;
+  while (end2 > 0 && (safe2[end2 - 1] === "." || safe2[end2 - 1] === " ")) end2--;
+  safe2 = safe2.slice(0, end2) + [...safe2.slice(end2)].map((char) => char === "." ? "%2E" : "%20").join("");
+  if (isGitDirectoryName(safe2) || safe2.toLowerCase() === ".github") safe2 = escapeFirst(safe2);
+  return shorten(safe2, part);
+}
+function rootName(name) {
+  return name.startsWith("-") ? escapeFirst(name) : name;
+}
+function inFolder(folder, name) {
+  return posix2.join(folder, folder === "" ? rootName(name) : name);
+}
+var UNTITLED = "Untitled";
+function isUntitled(title) {
+  return title.normalize("NFC").trim() === "";
+}
+function fileTitle(title) {
+  return isUntitled(title) ? UNTITLED : title;
+}
+function titleFile(folder, title, tail = false) {
+  return `${inFolder(folder, titleNames(fileTitle(title), tail))}.md`;
+}
+function pathKey(path2) {
+  return path2.normalize("NFC").toLowerCase();
+}
+function conflictsIn(folder, occupied, invalid2) {
+  const keys = [...occupied].map(pathKey);
+  const inAssets = (path2) => inAssetsFolder(folder === "" ? path2 : path2.slice(folder.length + 1));
+  return (path2) => inAssets(path2) || invalid2(path2) || keys.some((key2) => key2 === pathKey(path2) || key2.startsWith(`${pathKey(path2)}/`) || pathKey(path2).startsWith(`${key2}/`));
+}
+var unsafe2 = (folder, path2) => folder === "" && path2.startsWith("-") || path2.split("/").some(isGitDirectoryName);
+var ENCODED_EMPTY = /^%00(?:~[0-9a-f]{12}(?:-\d+)?)?\.md$/;
+function keptPath(folder, occupied, previous3, invalid2 = () => false) {
+  if (conflictsIn(folder, occupied, invalid2)(previous3) || unsafe2(folder, previous3) || ENCODED_EMPTY.test(posix2.basename(previous3))) return void 0;
+  return previous3;
+}
+function titleNamesFile(folder, title, id, path2, tail) {
+  const occupied = /* @__PURE__ */ new Set();
+  return isUntitled(title) && keptPath(folder, occupied, path2) === path2 || documentPath(folder, title, id, occupied, path2, void 0, tail) === path2;
+}
+function encodesAnother(name, encode2, atRoot) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(name);
+  } catch {
+    return false;
+  }
+  if (decoded === name || decoded.trim() === "" || /[\u0000-\u001f\u007f]/.test(decoded)) return false;
+  const encoded = encode2(decoded);
+  return encoded === name || atRoot && rootName(encoded) === name;
+}
+function documentPath(folder, documentTitle, id, occupied, previous3, invalid2 = () => false, tail = false) {
+  const title = fileTitle(documentTitle);
+  const conflicts = conflictsIn(folder, occupied, invalid2);
+  let candidate = titleFile(folder, title, tail);
+  const names = tail ? tailNames(title.normalize("NFC")) : [title];
+  const readsAsItself = names.every((name, index2) => !name.includes("/") && !encodesAnother(name, titlePath, folder === "" && index2 === 0));
+  const raw = readsAsItself ? `${folder === "" ? "" : `${folder}/`}${names.join("/")}.md` : void 0;
+  if (raw !== void 0 && previous3 === raw && !conflicts(previous3) && !unsafe2(folder, previous3)) return previous3;
+  const suffix = createHash4("sha256").update(id).digest("hex").slice(0, 12);
+  const flattened = titleNames(title, tail).replaceAll("/", "%2F");
+  const flat = shorten(flattened, title);
+  if (previous3 !== void 0 && !conflicts(previous3)) {
+    const prefix = inFolder(folder, `${flat}~${suffix}`);
+    if (previous3 === `${prefix}.md` || previous3.startsWith(`${prefix}-`) && /^\d+\.md$/.test(previous3.slice(prefix.length + 1))) return previous3;
+  }
+  if (!conflicts(candidate)) return candidate;
+  for (let index2 = 0; ; index2 += 1) {
+    candidate = inFolder(folder, `${flat}~${suffix}${index2 === 0 ? "" : `-${index2}`}.md`);
+    if (!conflicts(candidate)) return candidate;
+    if (index2 > occupied.size + 1) throw new Error(message("sync.no-safe-path"));
+  }
+}
+
+// src/mapping/nesting.ts
+var MAX_LEVELS = 5;
+var PARENT_DEPTH = MAX_LEVELS - 1;
+var EXTENSION = ".md";
+function segments(path2) {
+  return path2 === "" ? [] : path2.split("/");
+}
+function parentOf2(parts) {
+  return parts.length === 0 ? null : parts.join("/");
+}
+function isParentFolder(folder) {
+  const depth2 = segments(folder).length;
+  return depth2 >= 1 && depth2 <= PARENT_DEPTH;
+}
+function levelUnder(parent) {
+  return parent === null ? 1 : segments(parent).length + 1;
+}
+function folderNesting(folder, rootZone = false) {
+  if (!isParentFolder(folder)) throw new Error(message("mapping.not-parent-folder", { folder }));
+  const parts = segments(folder);
+  const name = parts.pop();
+  const title = folderTitle(name, rootZone && parts.length === 0);
+  return { parent: parentOf2(parts), title };
+}
+function folderTitle(name, atRoot = false) {
+  return decodedName(name, titleFolder, atRoot);
+}
+function fileNameTitle(name, atRoot = false) {
+  return decodedName(name, titlePath, atRoot);
+}
+function decodedName(name, encode2, atRoot) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+  if (decoded === name || decoded.trim() === "" || /[\u0000-\u001f\u007f]/.test(decoded)) return name;
+  const encoded = encode2(decoded);
+  return encoded === name || atRoot && rootName(encoded) === name ? decoded : name;
+}
+function nestingOf(path2, rootZone = false) {
+  if (!isMarkdownPath(path2)) throw new Error(message("mapping.not-markdown-path", { path: path2 }));
+  const parts = segments(path2);
+  const name = parts.pop();
+  if (name === ANNOTATION_FILE && isParentFolder(parts.join("/"))) return folderNesting(parts.join("/"), rootZone);
+  const file = name.slice(0, -EXTENSION.length);
+  if (parts.length < PARENT_DEPTH) return { parent: parentOf2(parts), title: fileNameTitle(file, rootZone && parts.length === 0) };
+  return { parent: parts.slice(0, PARENT_DEPTH).join("/"), title: tailTitle([...parts.slice(PARENT_DEPTH), file].map((name2) => fileNameTitle(name2))) };
+}
+function foldersOf(path2) {
+  const parts = segments(path2).slice(0, -1).slice(0, PARENT_DEPTH);
+  return parts.map((_, index2) => parts.slice(0, index2 + 1).join("/"));
+}
+function placeKey({ parent, title }) {
+  return `${parent ?? ""}\0${title.normalize("NFC").toLowerCase()}`;
+}
+function byDepthThenPath(a, b) {
+  return segments(a).length - segments(b).length || (a < b ? -1 : a > b ? 1 : 0);
+}
+function nestZone(paths, rootZone = false) {
+  const files = [...new Set(paths)].filter(isMarkdownPath);
+  const folderSet = new Set(files.flatMap(foldersOf));
+  const texts = /* @__PURE__ */ new Map();
+  const displaced = [];
+  for (const path2 of files) {
+    const parts = segments(path2);
+    const name = parts.pop();
+    const folder = parts.join("/");
+    if (name === ANNOTATION_FILE && folderSet.has(folder)) texts.set(folder, path2);
+  }
+  const readmes = new Set(texts.values());
+  const candidates2 = [];
+  for (const path2 of files) {
+    if (readmes.has(path2)) continue;
+    const sibling = path2.slice(0, -EXTENSION.length);
+    if (!folderSet.has(sibling)) {
+      candidates2.push(path2);
+    } else {
+      const readme = texts.get(sibling);
+      if (readme === void 0) texts.set(sibling, path2);
+      else displaced.push({ path: path2, by: readme });
+    }
+  }
+  const folderKeys = /* @__PURE__ */ new Map();
+  const shadowed = /* @__PURE__ */ new Map();
+  const folders = [];
+  for (const folder of [...folderSet].sort(byDepthThenPath)) {
+    const above = [...shadowed].find(([gone]) => folder.startsWith(`${gone}/`));
+    if (above !== void 0) {
+      shadowed.set(folder, above[1]);
+      continue;
+    }
+    const text6 = texts.get(folder);
+    const parent = { folder, ...folderNesting(folder, rootZone), ...text6 === void 0 ? {} : { text: text6 } };
+    const taken = folderKeys.get(placeKey(parent));
+    if (taken !== void 0) {
+      shadowed.set(folder, taken);
+      continue;
+    }
+    folderKeys.set(placeKey(parent), folder);
+    folders.push(parent);
+  }
+  const shadowedBy = (path2) => [...shadowed].find(([gone]) => path2.startsWith(`${gone}/`) || texts.get(gone) === path2)?.[1];
+  for (const path2 of new Set(texts.values())) {
+    const by = shadowedBy(path2);
+    if (by !== void 0) displaced.push({ path: path2, by });
+  }
+  const documents = /* @__PURE__ */ new Map();
+  for (const path2 of candidates2) {
+    const by = shadowedBy(path2);
+    if (by !== void 0) {
+      displaced.push({ path: path2, by });
+      continue;
+    }
+    const nesting = nestingOf(path2, rootZone);
+    const folder = folderKeys.get(placeKey(nesting));
+    if (folder === void 0) documents.set(path2, nesting);
+    else displaced.push({ path: path2, by: folder });
+  }
+  return { folders, documents, displaced };
+}
+function childFolder(parent, title, rootZone = false) {
+  if (parent === null) return titleFolder(title, rootZone);
+  const name = titleFolder(title);
+  const folder = `${parent}/${name}`;
+  if (!isParentFolder(folder)) throw new Error(message("mapping.no-deeper-parent", { folder: parent }));
+  return folder;
+}
+var MARKDOWN = /[\\`*_[\]<>#|~!&]/g;
+function generatedHeading(title) {
+  return `# ${title.replace(MARKDOWN, "\\$&")}
+`;
+}
+var ESCAPED = /\\([!-/:-@[-`{-~])/g;
+function headingText(text6) {
+  const line2 = text6.normalize("NFC").trim();
+  if (!line2.startsWith("# ") || line2.includes("\n")) return void 0;
+  return line2.slice(2).trim().replace(ESCAPED, "$1");
+}
+function isGeneratedHeading(title, text6) {
+  const read = headingText(text6);
+  return read !== void 0 && read === headingText(generatedHeading(title));
+}
+
 // src/mapping/mapping.ts
 var MARKDOWN_EXTENSION = ".md";
 function annotationFiles(entries) {
@@ -32024,9 +32498,37 @@ function mapFiles(entries, zones, contents) {
     }
     mapped.push({ path: entry.path, oid: entry.oid, title: titleOf(entry.path, zone), place: placeOf(zone) });
   }
-  const { documents, leftOut } = separateCollisions(mapped);
+  const byZone = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    if (!isMarkdown(entry)) continue;
+    const zone = nearestZone(zones, folderOf(entry.path));
+    if (zone === void 0) continue;
+    const folder = zoneFolder(zone);
+    const paths = byZone.get(folder) ?? [];
+    paths.push(entry.path.slice(folder === "" ? 0 : folder.length + 1));
+    byZone.set(folder, paths);
+  }
+  const nesting = new Map([...byZone].map(([folder, paths]) => [folder, nestZone(paths, folder === "")]));
+  const placed = [];
+  const displaced = [];
+  const displacedBy = new Map([...nesting].map(([folder, zone]) => [folder, new Map(zone.displaced.map((file) => [file.path, file.by]))]));
+  const textOf = new Map([...nesting].map(([folder, zone]) => [folder, new Map(zone.folders.flatMap((parent) => parent.text === void 0 ? [] : [[parent.text, parent]]))]));
+  for (const document4 of mapped) {
+    const folder = zoneFolder(nearestZone(zones, folderOf(document4.path)));
+    const zone = nesting.get(folder);
+    const relative5 = document4.path.slice(folder === "" ? 0 : folder.length + 1);
+    const inZone2 = (path2) => folder === "" ? path2 : `${folder}/${path2}`;
+    const by = displacedBy.get(folder)?.get(relative5);
+    if (by !== void 0) {
+      displaced.push({ path: document4.path, oid: document4.oid, rule: "duplicate-title", title: document4.title, place: document4.place, collidesWith: [inZone2(by)] });
+      continue;
+    }
+    const own6 = zone.documents.get(relative5) ?? textOf.get(folder)?.get(relative5);
+    placed.push({ ...document4, nesting: { parent: own6.parent === null ? null : inZone2(own6.parent), title: own6.title } });
+  }
+  const { documents, leftOut } = separateCollisions(placed);
   const files = new Set(entries.filter(isRegularFile).map((entry) => entry.path));
-  return { documents, unsynced, leftOut, files };
+  return { documents, nesting, unsynced, leftOut: [...leftOut, ...displaced], files };
 }
 async function loadMapping(git, commit2) {
   return mapTree(git, await listTree(git, commit2, MAPPING_TREE_BYTES), new MappingBlobBudget());
@@ -32077,7 +32579,7 @@ var COLLISIONS_NAMED2 = 3;
 function separateCollisions(mapped) {
   const groups = /* @__PURE__ */ new Map();
   for (const document4 of mapped) {
-    const key2 = titleKey(document4.place, document4.title);
+    const key2 = titleKey(document4.place, `${document4.nesting.parent ?? ""}\0${document4.nesting.title}`);
     const group = groups.get(key2);
     if (group === void 0) groups.set(key2, [document4]);
     else group.push(document4);
@@ -32106,10 +32608,13 @@ function separateCollisions(mapped) {
   }
   return { documents, leftOut };
 }
+function zoneFolder(zone) {
+  return zone.projectFolder ?? zone.teamFolder;
+}
 function titleOf(path2, zone) {
-  const base = zone.projectFolder ?? zone.teamFolder;
-  const relative4 = base === "" ? path2 : path2.slice(base.length + 1);
-  return relative4.slice(0, -MARKDOWN_EXTENSION.length);
+  const base = zoneFolder(zone);
+  const relative5 = base === "" ? path2 : path2.slice(base.length + 1);
+  return relative5.slice(0, -MARKDOWN_EXTENSION.length);
 }
 function placeOf(zone) {
   return zone.project !== void 0 ? { kind: "project", team: zone.team, project: zone.project } : { kind: "team", team: zone.team };
@@ -32142,9 +32647,9 @@ function baseName(path2) {
 import { setTimeout as setTimeout4 } from "node:timers/promises";
 
 // src/sync/stable-id.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 function stableId(...parts) {
-  const hex = createHash4("sha256").update(parts.join("\0")).digest("hex");
+  const hex = createHash5("sha256").update(parts.join("\0")).digest("hex");
   const variant = (parseInt(hex[16], 16) & 3 | 8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
@@ -32175,21 +32680,28 @@ function checkLinearScopes(scope) {
 function linearCredentialFailure(detail) {
   return failed("linear-credentials", "linear-credential-failed", detail);
 }
-var TEAM_DOCUMENT_INPUTS = `mutation ValidateTeamDocumentInputs {
+var TEAM_DOCUMENT_INPUTS = `
   documentCreate(input: { title: "Planning notes", teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
-  documentUpdate(id: "00000000-0000-4000-8000-000000000000", input: { teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+  documentUpdate(id: "00000000-0000-4000-8000-000000000000", input: { teamId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }`;
+var PARENT_DOCUMENT_INPUTS = `
+  pageCreate: documentCreate(input: { title: "Planning notes", parentDocumentId: "00000000-0000-4000-8000-000000000000" }) @skip(if: true) { success }
+  pageUpdate: documentUpdate(id: "00000000-0000-4000-8000-000000000000", input: { parentDocumentId: null }) @skip(if: true) { success }`;
+var documentInputs = (teamZones) => `mutation ValidateDocumentInputs {${teamZones ? TEAM_DOCUMENT_INPUTS : ""}${PARENT_DOCUMENT_INPUTS}
 }`;
 var TEAM_DOCUMENT_FILTER = ', filter: { team: { id: { eq: "00000000-0000-4000-8000-000000000000" } } }';
 var DOCUMENT_TEAM_ERRORS = [
   [/^Cannot query field "team" on type "Document"\./, "Document.team"],
   [/^Field "team" is not defined by type "DocumentFilter"\./, "DocumentFilter.team"],
   [/^Field "teamId" is not defined by type "DocumentCreateInput"\./, "DocumentCreateInput.teamId"],
-  [/^Field "teamId" is not defined by type "DocumentUpdateInput"\./, "DocumentUpdateInput.teamId"]
+  [/^Field "teamId" is not defined by type "DocumentUpdateInput"\./, "DocumentUpdateInput.teamId"],
+  [/^Cannot query field "parentDocument" on type "Document"\./, "Document.parentDocument"],
+  [/^Field "parentDocumentId" is not defined by type "DocumentCreateInput"\./, "DocumentCreateInput.parentDocumentId"],
+  [/^Field "parentDocumentId" is not defined by type "DocumentUpdateInput"\./, "DocumentUpdateInput.parentDocumentId"]
 ];
 async function resolveTargets(client, zones, { retryDelayMs = TEAMS_RETRY_DELAY_MS, createProjects = false, live = false, validateDocumentSchema = false } = {}) {
   const zoneList = [...zones];
   const validateTeamZones = validateDocumentSchema && zoneList.some((zone) => zone.project === void 0);
-  const documentCheck = validateDocumentSchema ? `documents(first: 1${validateTeamZones ? TEAM_DOCUMENT_FILTER : ""}) @skip(if: true) { nodes { team { id } } }` : "";
+  const documentCheck = validateDocumentSchema ? `documents(first: 1${validateTeamZones ? TEAM_DOCUMENT_FILTER : ""}) @skip(if: true) { nodes { team { id } parentDocument { id } } }` : "";
   const teamRefs = /* @__PURE__ */ new Set();
   const projectRefs = /* @__PURE__ */ new Map();
   for (const zone of zoneList) {
@@ -32216,7 +32728,7 @@ async function resolveTargets(client, zones, { retryDelayMs = TEAMS_RETRY_DELAY_
           ${first ? "visible: teams(first: 1) { nodes { id } }" : ""}
           ${first ? documentCheck : ""}
         }
-        ${first && validateTeamZones ? TEAM_DOCUMENT_INPUTS : ""}`,
+        ${first && validateDocumentSchema ? documentInputs(validateTeamZones) : ""}`,
         withProjects ? { refs: batch, first: batch.length * 2, names } : { refs: batch, first: batch.length * 2 }
       );
       teamNodes2.push(...data.teams.nodes.filter((team) => !teamNodes2.some((known) => known.id === team.id)));
@@ -32437,10 +32949,12 @@ function trailingEntity(url, end2) {
   while (at > 0 && /[A-Za-z0-9]/.test(url[at - 1])) at--;
   return at < end2 - 1 && url[at - 1] === "&" ? at - 1 : -1;
 }
+var OWN_STATE_REFUSED = "GitHub refused this run's push of the sync state twice, though no other run had moved the state refs,";
 
 // src/setup/hooks.ts
 var import_yaml2 = __toESM(require_dist(), 1);
 var PRE_COMMIT_CONFIG = ".pre-commit-config.yaml";
+var HOOK_CONFIG_BYTES = 1024 * 1024;
 var SECURITY_ALIAS = "security";
 var LINEAR_FORMAT_HOOK = "linear-format";
 var IGNORE_INLINE_ALLOW = "--ignore-gitleaks-allow";
@@ -32448,6 +32962,16 @@ var IGNORES_INLINE_ALLOW = /(?:^|\s)--ignore-gitleaks-allow(?:=true)?(?=\s|$)/;
 var LOCAL_REPOS = /* @__PURE__ */ new Set(["local", "meta"]);
 var PRE_COMMIT_HOOKS = "https://github.com/pre-commit/pre-commit-hooks";
 var PRE_COMMIT_HOOKS_REV = "3e8a8703264a2f4a69428a0aa4dcb512790b2c8c";
+async function readTrackedHookConfig(git, commit2, maxBytes = HOOK_CONFIG_BYTES) {
+  let blob;
+  try {
+    blob = await git.readBlob(`${commit2}:${PRE_COMMIT_CONFIG}`, maxBytes);
+  } catch (error) {
+    if (error instanceof GitOutputLimitError) return { hooks: [], invalid: message("setup.hooks-too-large", { file: PRE_COMMIT_CONFIG, bytes: String(maxBytes) }) };
+    throw error;
+  }
+  return readHookConfig(blob?.toString("utf8") ?? null);
+}
 function readHookConfig(text6) {
   if (text6 === null) return { hooks: [] };
   let data;
@@ -32460,7 +32984,11 @@ function readHookConfig(text6) {
   const repos = isRecord(data) ? data.repos : void 0;
   if (!Array.isArray(repos)) return { hooks: [], invalid: message("setup.hooks-no-repos", { file: PRE_COMMIT_CONFIG }) };
   const hooks = [];
-  let securityBatchable = !merges && !/!!merge|!<|%TAG/.test(text6);
+  const narrowed = isRecord(data) && ("files" in data || "exclude" in data);
+  let securityBatchable = !merges && !/!!merge|!<|%TAG/.test(text6) && !narrowed;
+  let securityCoversFiles = securityBatchable;
+  const everyFileNames = [];
+  const securityNames = [];
   for (const repo of repos) {
     if (!isRecord(repo)) continue;
     if (!Array.isArray(repo.hooks)) continue;
@@ -32471,17 +32999,29 @@ function readHookConfig(text6) {
       if (typeof hook.id !== "string") continue;
       if (selectedBySecurity(hook)) {
         securityBatchable &&= fileLocalHook(source, pinned2, hook);
+        securityCoversFiles &&= selectsEveryFile(source, pinned2, hook);
+        const name = source === "local" && typeof hook.name === "string" ? hook.name : null;
+        securityNames.push(name);
+        if (name !== null && selectsEveryFile(source, pinned2, hook)) everyFileNames.push(name);
       } else if (typeof hook.alias !== "string") {
         securityBatchable &&= LOCAL_REPOS.has(source) || pinned2;
+        securityCoversFiles &&= LOCAL_REPOS.has(source) || pinned2 || source === PROJECT_URL && OWN_HOOKS.has(hook.id);
       }
       const command = [hook.entry, ...Array.isArray(hook.args) ? hook.args : []].filter((part) => typeof part === "string").join(" ");
       hooks.push({ id: hook.id, repo: source, ...typeof hook.alias === "string" ? { alias: hook.alias } : {}, ...command ? { command } : {} });
     }
   }
-  return { hooks, securityBatchable };
+  const distinct2 = securityNames.every((name) => name !== null && securityNames.indexOf(name) === securityNames.lastIndexOf(name));
+  const trusted = !merges && !/!!merge|!<|%TAG/.test(text6) && !narrowed && distinct2;
+  return { hooks, securityBatchable, securityCoversFiles, ...trusted ? { securityEveryFileNames: everyFileNames } : {} };
+}
+var OWN_HOOKS = /* @__PURE__ */ new Set([LINEAR_FORMAT_HOOK, `${LINEAR_FORMAT_HOOK}-check`]);
+function selectsEveryFile(repo, pinned2, hook) {
+  if (["files", "exclude", "types", "types_or", "exclude_types"].some((key2) => key2 in hook)) return false;
+  return repo === "local" || pinned2 && hook.id === "detect-private-key";
 }
 function fileLocalHook(repo, pinned2, hook) {
-  const selection = ["id", "name", "alias", "description", "files", "exclude", "types", "types_or", "exclude_types", "stages", "require_serial", "verbose", "pass_filenames", "always_run"];
+  const selection = ["id", "name", "alias", "description", "stages", "require_serial", "verbose", "pass_filenames", "always_run"];
   if (hook.pass_filenames !== void 0 && hook.pass_filenames !== true) return false;
   if (hook.always_run !== void 0 && hook.always_run !== false) return false;
   if (repo === "local" && hook.language === "pygrep") {
@@ -32583,6 +33123,12 @@ function checkAnnotations(mapping) {
 
 // src/setup/state.ts
 function checkSyncState(state, config, findings = {}) {
+  if (findings.writtenBy10 === true && !(state.ids === null && findings.linearUntrusted === true)) {
+    return {
+      code: "state-from-1-0",
+      message: message("setup.state-from-1-0", { ref: stateRef(config, state.ids === null ? "linear" : "ids") })
+    };
+  }
   if (findings.initialSyncUnfinished === true) {
     return {
       code: "initial-sync-required",
@@ -32633,8 +33179,549 @@ function renderStateRefusal(refusal) {
   return ["## Sync", "", `Stopped before any write: \`${refusal.code}\`.`, "", refusal.message, "", `How to fix it: ${QUICKSTART_URL}#${FIX_ANCHORS[refusal.code]}`, ""].join("\n");
 }
 
+// src/sync/placement.ts
+import { createHash as createHash6 } from "node:crypto";
+
+// src/sync/depth.ts
+var PageTree = class {
+  nodes = /* @__PURE__ */ new Map();
+  children = /* @__PURE__ */ new Map();
+  /** The live pages, as listed. */
+  constructor(pages) {
+    const live = [...pages].filter((page) => page.live);
+    const ids = new Set(live.map((page) => page.id));
+    for (const page of live) this.put(page.id, page.parentId !== null && ids.has(page.parentId) ? page.parentId : null, page.title);
+  }
+  has(id) {
+    return this.nodes.has(id);
+  }
+  parentOf(id) {
+    return this.nodes.get(id)?.parentId;
+  }
+  titleOf(id) {
+    return this.nodes.get(id)?.title;
+  }
+  /** The level a page has under `parentId`: 1 is the top level. A parent the tree does not hold counts as the top. */
+  levelUnder(parentId) {
+    let level = 1;
+    const seen = /* @__PURE__ */ new Set();
+    for (let at = parentId; at !== null && this.nodes.has(at) && !seen.has(at); at = this.nodes.get(at).parentId) {
+      seen.add(at);
+      level += 1;
+    }
+    return level;
+  }
+  /** The levels a page's subtree spans, the page itself included. */
+  height(id) {
+    let height = 0;
+    let level = [id];
+    const seen = /* @__PURE__ */ new Set();
+    while (level.length > 0) {
+      height += 1;
+      for (const at of level) seen.add(at);
+      level = level.flatMap((at) => [...this.children.get(at) ?? []].filter((child) => !seen.has(child)));
+    }
+    return height;
+  }
+  /** Whether `id` with its subtree, put at `level`, would end below the fifth level. */
+  overDepth(id, level) {
+    return level + this.height(id) - 1 > MAX_LEVELS;
+  }
+  /**
+   * The pages to take out of `id`'s subtree so that it fits at `level`: those that would sit just below the fifth
+   * level, each with the pages under it. None when it fits.
+   */
+  cut(id, level) {
+    if (!this.overDepth(id, level)) return [];
+    const keep = MAX_LEVELS - level + 1;
+    let at = [id];
+    for (let depth2 = 1; depth2 < keep; depth2 += 1) at = at.flatMap((page) => [...this.children.get(page) ?? []]);
+    return at.flatMap((page) => [...this.children.get(page) ?? []]);
+  }
+  /** A page the run created, or moved: under `parentId` (null: the top level), with its title. */
+  put(id, parentId, title) {
+    const before = this.nodes.get(id);
+    if (before !== void 0) this.children.get(before.parentId)?.delete(id);
+    this.nodes.set(id, { parentId, title });
+    if (!this.children.has(parentId)) this.children.set(parentId, /* @__PURE__ */ new Set());
+    this.children.get(parentId).add(id);
+  }
+};
+
+// src/sync/nesting-migration.ts
+var MIGRATION_STEPS_PER_RUN = 500;
+function planZoneMigration(input, limit, newId) {
+  const zone = input.zoneFolder;
+  const inZone2 = (path2) => zone === "" ? path2 : path2 === "" ? zone : `${zone}/${path2}`;
+  const namesFile = (file, nesting, title, id) => titleNamesFile(inZone2(nesting.parent ?? ""), title, id, inZone2(file), atTail(nesting));
+  const plan = { steps: [], reserve: /* @__PURE__ */ new Map(), reserveTexts: /* @__PURE__ */ new Map(), remaining: 0, blocked: [], deferred: [], finals: /* @__PURE__ */ new Map() };
+  const parents = /* @__PURE__ */ new Map();
+  const blockedFolders = /* @__PURE__ */ new Set();
+  const parentOf3 = (folder) => {
+    if (folder === null) return null;
+    if (blockedFolders.has(folder)) return "blocked";
+    return parents.get(folder) ?? "waiting";
+  };
+  const add = (step, parent) => {
+    if (plan.steps.length >= limit) {
+      plan.remaining += 1;
+      return false;
+    }
+    plan.steps.push({ ...step, after: parent?.waitFor === void 0 ? [] : [parent.waitFor] });
+    return true;
+  };
+  const place = (path2, id, nesting, folderText, file, isFolder, heading2 = false) => {
+    const document4 = input.listed.get(id);
+    if (document4 === void 0 && isFolder && input.elsewhere?.has(id) === true) return relocate2(path2, id, nesting);
+    if (document4 === void 0 || document4.removed) {
+      plan.blocked.push(path2);
+      return { state: "blocked" };
+    }
+    const parent = parentOf3(nesting.parent);
+    if (parent === "blocked") {
+      plan.blocked.push(path2);
+      return { state: "blocked" };
+    }
+    const names = (title2) => {
+      if (!isFolder) return namesFile(file, nesting, title2, id);
+      if (childFolder(nesting.parent, title2, zone === "") === file) return true;
+      if (title2.includes("/")) return false;
+      if (nesting.parent !== null) return `${nesting.parent}/${title2}` === file;
+      return title2 === file && (zone !== "" || folderTitle(file, true) === folderTitle(file));
+    };
+    let title = document4.title;
+    if (!names(title)) title = nesting.title;
+    const parentId = parent === null ? null : parent === "waiting" ? void 0 : parent.id;
+    const above = parent === null || parent === "waiting" ? void 0 : parent.waitFor;
+    if (parentId !== void 0 && document4.asRecorded) plan.finals.set(id, { parentId, title, path: path2, ...heading2 ? { heading: true } : {}, ...above === void 0 ? {} : { waitFor: above } });
+    if (parentId !== void 0 && document4.parentId === parentId && same(document4.title, title)) return { state: "placed", ...above === void 0 ? {} : { waitFor: above } };
+    if (parentId === void 0 || !document4.asRecorded) {
+      plan.remaining += 1;
+      if (isFolder) plan.deferred.push(path2);
+      return { state: "waiting", ...above === void 0 ? {} : { waitFor: above } };
+    }
+    if (add({ kind: "move", id, path: path2, parentId, title, folderText, ...heading2 ? { heading: true } : {} }, parent)) return { state: "pending", waitFor: id };
+    if (isFolder) plan.deferred.push(path2);
+    return { state: "waiting" };
+  };
+  const relocate2 = (path2, id, nesting) => {
+    const parent = parentOf3(nesting.parent);
+    if (parent === "blocked") {
+      plan.blocked.push(path2);
+      return { state: "blocked" };
+    }
+    if (parent !== "waiting") {
+      const step = { kind: "create", id, folder: path2, parentId: parent?.id ?? null, title: nesting.title, text: generatedHeading(nesting.title), reserved: true };
+      if (add(step, parent)) return { state: "pending", waitFor: id };
+    } else plan.remaining += 1;
+    plan.deferred.push(path2);
+    return { state: "waiting" };
+  };
+  const settle = (folder, id, placed) => {
+    if (placed.state === "blocked") blockedFolders.add(folder);
+    else parents.set(folder, { id, ...placed.waitFor === void 0 ? {} : { waitFor: placed.waitFor } });
+  };
+  const unmade = (id) => input.reservedIds?.has(id) === true && !input.listed.has(id);
+  for (const folder of input.nesting.folders) {
+    const textId = folder.text === void 0 ? void 0 : input.ids.get(folder.text);
+    if (folder.text !== void 0 && textId !== void 0 && !unmade(textId)) {
+      const readme = folder.text.endsWith(`/${ANNOTATION_FILE}`);
+      settle(folder.folder, textId, place(folder.folder, textId, folder, readme, folder.folder, true));
+      continue;
+    }
+    const existing = input.folders.get(folder.folder);
+    if (existing !== void 0 && input.listed.has(existing)) {
+      if (folder.text !== void 0 && textId !== existing) plan.reserveTexts.set(folder.text, existing);
+      settle(folder.folder, existing, place(folder.folder, existing, folder, false, folder.folder, true, true));
+      continue;
+    }
+    const known = textId ?? existing ?? (folder.text === void 0 ? void 0 : input.reservedTexts?.get(folder.text));
+    const parent = parentOf3(folder.parent);
+    if (parent === "blocked") {
+      blockedFolders.add(folder.folder);
+      plan.blocked.push(folder.folder);
+      continue;
+    }
+    if (parent === "waiting") {
+      plan.remaining += 1;
+      plan.deferred.push(folder.folder);
+      continue;
+    }
+    if (plan.steps.length >= limit) {
+      plan.remaining += 1;
+      plan.deferred.push(folder.folder);
+      continue;
+    }
+    const reserved = known !== void 0;
+    const id = known ?? newId();
+    const step = {
+      kind: "create",
+      id,
+      folder: folder.folder,
+      parentId: parent?.id ?? null,
+      title: folder.title,
+      text: generatedHeading(folder.title),
+      reserved,
+      ...folder.text === void 0 ? {} : { textPath: folder.text }
+    };
+    if (add(step, parent)) {
+      if (folder.text !== void 0) {
+        if (textId !== id) plan.reserveTexts.set(folder.text, id);
+      } else if (!reserved) plan.reserve.set(folder.folder, id);
+      parents.set(folder.folder, { id, waitFor: id });
+    }
+  }
+  for (const [path2, nesting] of input.nesting.documents) {
+    const id = input.ids.get(path2);
+    if (id === void 0 || unmade(id)) continue;
+    place(path2, id, nesting, false, path2, false);
+  }
+  for (const [path2, id] of input.movedFiles ?? []) {
+    const nesting = input.nesting.documents.get(path2);
+    const document4 = input.listed.get(id);
+    if (nesting === void 0 || document4?.removed === true || document4?.asRecorded === false) continue;
+    const parent = nesting.parent === null ? null : parents.get(nesting.parent);
+    if (parent === void 0) continue;
+    const title = document4 !== void 0 && namesFile(path2, nesting, document4.title, id) ? document4.title : nesting.title;
+    plan.finals.set(id, { parentId: parent?.id ?? null, title, path: path2, ...parent?.waitFor === void 0 ? {} : { waitFor: parent.waitFor } });
+  }
+  return plan;
+}
+function migrationCounts(plans, done) {
+  const counts2 = { moved: 0, parentsCreated: 0, parentsFromText: 0, remaining: 0, blocked: 0 };
+  for (const plan of plans) {
+    counts2.remaining += plan.remaining;
+    counts2.blocked += plan.blocked.length;
+    for (const step of plan.steps) {
+      if (!done.has(step.id)) {
+        counts2.remaining += 1;
+        continue;
+      }
+      if (step.kind === "create") counts2.parentsCreated += 1;
+      else {
+        counts2.moved += 1;
+        if (step.folderText) counts2.parentsFromText += 1;
+      }
+    }
+  }
+  return counts2;
+}
+function migrationSummaryLine(counts2) {
+  if (counts2.moved + counts2.parentsCreated + counts2.remaining + counts2.blocked === 0) return void 0;
+  const fromText = counts2.parentsFromText === 0 ? "" : `, ${counts2.parentsFromText} of them folder ${counts2.parentsFromText === 1 ? "text" : "texts"}`;
+  const left = counts2.remaining === 0 ? "" : `; ${counts2.remaining} ${counts2.remaining === 1 ? "remains" : "remain"} for the next run`;
+  const blocked = counts2.blocked === 0 ? "" : `; ${counts2.blocked} wait under a folder page that is in the trash, archived or missing`;
+  return `- nested ${plural(counts2.moved, "document")} under ${counts2.moved === 1 ? "its folder" : "their folders"}${fromText}; created ${plural(counts2.parentsCreated, "folder page")}${left}${blocked}.`;
+}
+function plural(count4, noun) {
+  return `${count4} ${count4 === 1 ? noun : `${noun}s`}`;
+}
+function atTail(nesting) {
+  return levelUnder(nesting.parent) === MAX_LEVELS;
+}
+function same(a, b) {
+  return a.normalize("NFC") === b.normalize("NFC");
+}
+
+// src/sync/placement.ts
+function planPlacement(input) {
+  const placement = { plans: [], steps: [], reserve: /* @__PURE__ */ new Map(), reserveTexts: /* @__PURE__ */ new Map(), deferred: [] };
+  const finals = /* @__PURE__ */ new Map();
+  let left = input.limit ?? MIGRATION_STEPS_PER_RUN;
+  const zoneOf = /* @__PURE__ */ new Map();
+  for (const zone of input.zones.values()) zoneOf.set(zoneFolder(zone), zone);
+  const above = /* @__PURE__ */ new Set();
+  for (const path2 of input.synchronized ?? []) for (let at = path2.lastIndexOf("/"); at > 0; at = path2.lastIndexOf("/", at - 1)) above.add(path2.slice(0, at));
+  for (const folder of [...input.nesting.keys()].sort()) {
+    const zone = zoneOf.get(folder);
+    if (zone === void 0) continue;
+    const all2 = input.nesting.get(folder);
+    const synchronized = input.synchronized;
+    const holds2 = (parent) => synchronized === void 0 || above.has(inZoneOf(folder, parent));
+    const textSynchronized = (text6) => synchronized === void 0 || synchronized.has(inZoneOf(folder, text6));
+    const restoring = /* @__PURE__ */ new Set();
+    const nesting = {
+      ...all2,
+      folders: all2.folders.filter((parent) => {
+        if (!holds2(parent.folder)) return false;
+        if (parent.parent !== null && restoring.has(parent.parent)) {
+          restoring.add(parent.folder);
+          placement.deferred.push(inZoneOf(folder, parent.folder));
+          return false;
+        }
+        if (parent.text === void 0 || input.restoringTexts?.has(inZoneOf(folder, parent.text)) !== true) return true;
+        restoring.add(parent.folder);
+        return false;
+      }).map(({ text: text6, ...parent }) => text6 === void 0 || !textSynchronized(text6) ? parent : { ...parent, text: text6 }),
+      documents: new Map([...all2.documents].filter(([, file]) => file.parent === null || !restoring.has(file.parent)))
+    };
+    const place = placeOf(zone);
+    const inZone2 = (path2) => inZoneOf(folder, path2);
+    const paths = /* @__PURE__ */ new Set([...nesting.documents.keys(), ...nesting.folders.flatMap((parent) => parent.text === void 0 ? [] : [parent.text])]);
+    const ids = /* @__PURE__ */ new Map();
+    for (const path2 of paths) {
+      const id = input.ids.get(inZone2(path2));
+      if (id !== void 0) ids.set(path2, id);
+    }
+    const reservedTexts = /* @__PURE__ */ new Map();
+    for (const parent of nesting.folders) {
+      const id = parent.text === void 0 ? void 0 : input.reserved?.get(inZone2(parent.text));
+      if (parent.text !== void 0 && id !== void 0) reservedTexts.set(parent.text, id);
+    }
+    const movedFiles = /* @__PURE__ */ new Map();
+    for (const path2 of nesting.documents.keys()) {
+      const id = input.movedFiles?.get(inZone2(path2));
+      if (id !== void 0) movedFiles.set(path2, id);
+    }
+    const folders = /* @__PURE__ */ new Map();
+    for (const parent of nesting.folders) {
+      const entry = input.folders.get(inZone2(parent.folder));
+      if (entry !== void 0) folders.set(parent.folder, entry.id);
+    }
+    const captured = input.captured;
+    const listed = new Map(input.listed(place).map((document4) => [document4.id, {
+      id: document4.id,
+      title: document4.title,
+      parentId: document4.parentId,
+      removed: document4.trashed || document4.archivedAt !== null,
+      asRecorded: input.unaccepted?.has(document4.id) !== true && (captured === void 0 || sameAsCaptured(document4, captured.get(document4.id)))
+    }]));
+    const seenDocuments = new Map(input.listed(place).map((document4) => [document4.id, document4]));
+    const seen = (id) => {
+      const document4 = seenDocuments.get(id);
+      return document4 === void 0 ? void 0 : { seen: { title: document4.title, parentId: document4.parentId, projectId: document4.projectId, teamId: document4.teamId } };
+    };
+    const elsewhere = /* @__PURE__ */ new Map();
+    for (const other of input.zones.values()) {
+      if (placeKey2(placeOf(other)) === placeKey2(place)) continue;
+      for (const document4 of input.listed(placeOf(other))) {
+        const before = input.captured?.get(document4.id);
+        if (!document4.trashed && document4.archivedAt === null && input.unaccepted?.has(document4.id) !== true && (before === void 0 || sameAsCaptured(document4, before))) elsewhere.set(document4.id, document4);
+      }
+    }
+    nesting.folders = nesting.folders.map((parent) => {
+      const id = folders.get(parent.folder) ?? (parent.text === void 0 ? void 0 : ids.get(parent.text));
+      const page = id === void 0 ? void 0 : listed.get(id) ?? elsewhere.get(id);
+      const name = parent.folder.slice(parent.folder.lastIndexOf("/") + 1);
+      return page !== void 0 && page.title !== parent.title && name === suffixedFolder(titleFolder(page.title, folder === "" && parent.parent === null), page.id) ? { ...parent, title: page.title } : parent;
+    });
+    const plan = planZoneMigration({ nesting, zoneFolder: folder, ids, folders, listed, reservedIds: input.reservedIds, reservedTexts, movedFiles, elsewhere: new Set(elsewhere.keys()) }, left, input.newId);
+    for (const [id, final] of plan.finals) finals.set(id, { ...final, path: inZone2(final.path), place });
+    left -= plan.steps.length;
+    placement.plans.push(plan);
+    for (const step of plan.steps) {
+      placement.steps.push(step.kind === "create" ? { ...step, folder: inZone2(step.folder), place, ...step.textPath === void 0 ? {} : { textPath: inZone2(step.textPath) } } : { ...step, path: inZone2(step.path), place, ...seen(step.id) ?? {} });
+    }
+    for (const [parent, id] of plan.reserve) placement.reserve.set(inZone2(parent), id);
+    for (const [path2, id] of plan.reserveTexts) placement.reserveTexts.set(inZone2(path2), id);
+    placement.deferred.push(...plan.deferred.map(inZone2));
+  }
+  fitSteps(placement, input, finals);
+  return placement;
+}
+function suffixedFolder(folder, id) {
+  return `${folder}~${createHash6("sha256").update(id).digest("hex").slice(0, 12)}`;
+}
+function inZoneOf(zone, path2) {
+  return zone === "" ? path2 : `${zone}/${path2}`;
+}
+function fitSteps(placement, input, finals) {
+  const listed = /* @__PURE__ */ new Map();
+  const places = [...input.zones.values()].map(placeOf).filter((place, at, all2) => all2.findIndex((other) => placeKey2(other) === placeKey2(place)) === at);
+  for (const place of places) for (const document4 of input.listed(place)) if (!listed.has(document4.id)) listed.set(document4.id, { document: document4, place });
+  const tree = new PageTree([...listed.values()].map(({ document: document4 }) => ({ id: document4.id, parentId: document4.parentId, title: document4.title, live: !document4.trashed && document4.archivedAt === null })));
+  const topPlaces = new Map([...listed].map(([id, { place }]) => [id, place]));
+  const placeOfPage = (id) => {
+    let at = id;
+    for (let parent = tree.parentOf(at); parent !== null && parent !== void 0; parent = tree.parentOf(at)) at = parent;
+    return topPlaces.get(at);
+  };
+  const obsolete = new Map(places.flatMap((place) => obsoletePages(input, place)).map((page) => [page.id, page]));
+  const settled = (id) => {
+    const document4 = listed.get(id)?.document;
+    const captured = input.captured?.get(id);
+    return document4 !== void 0 && input.unaccepted?.has(id) !== true && (captured === void 0 || sameAsCaptured(document4, captured));
+  };
+  const steps = placement.steps;
+  let room = (input.limit ?? MIGRATION_STEPS_PER_RUN) - steps.length;
+  let fitted = false;
+  for (let at = 0; at < steps.length; at += 1) {
+    const step = steps[at];
+    if (step.kind === "create" && !tree.has(step.id)) {
+      tree.put(step.id, step.parentId, step.title);
+      topPlaces.set(step.id, step.place);
+      continue;
+    }
+    const cut = tree.cut(step.id, tree.levelUnder(step.parentId));
+    const extra = cut.length + cut.filter((id) => finals.has(id)).length;
+    if (cut.some((id) => !settled(id) || !finals.has(id) && !obsolete.has(id)) || extra > 0 && extra > room && fitted) {
+      steps.splice(at, 1);
+      at -= 1;
+      placement.deferred.push(step.kind === "create" ? step.folder : step.path);
+      continue;
+    }
+    if (extra > 0) {
+      room -= extra;
+      fitted = true;
+    }
+    const aside = cut.map((id) => {
+      const document4 = listed.get(id)?.document;
+      return {
+        kind: "move",
+        id,
+        path: finals.get(id)?.path ?? obsolete.get(id).folder,
+        parentId: null,
+        title: tree.titleOf(id),
+        folderText: false,
+        aside: true,
+        after: [...step.after],
+        place: placeOfPage(id),
+        ...document4 === void 0 ? {} : { seen: { title: document4.title, parentId: document4.parentId, projectId: document4.projectId, teamId: document4.teamId } }
+      };
+    });
+    for (const id of cut) {
+      topPlaces.set(id, placeOfPage(id));
+      tree.put(id, null, tree.titleOf(id));
+    }
+    if (cut.length > 0) steps[at] = { ...step, after: [...step.after, ...cut] };
+    steps.splice(at, 0, ...aside);
+    at += aside.length;
+    tree.put(step.id, step.parentId, step.title);
+    if (step.parentId === null) topPlaces.set(step.id, step.place);
+    for (const id of cut) {
+      const final = finals.get(id);
+      if (final === void 0 || steps.slice(at + 1).some((later) => later.id === id)) continue;
+      steps.push({
+        kind: "move",
+        id,
+        path: final.path,
+        parentId: final.parentId,
+        title: final.title,
+        folderText: false,
+        place: final.place,
+        after: [step.id, ...final.waitFor === void 0 || final.waitFor === step.id ? [] : [final.waitFor]],
+        ...final.heading === true ? { heading: true } : {}
+      });
+    }
+  }
+}
+function obsoletePages(input, place) {
+  const kept = /* @__PURE__ */ new Set();
+  for (const [zone, nesting] of input.nesting) for (const parent of nesting.folders) kept.add(inZoneOf(zone, parent.folder));
+  const listed = new Map(input.listed(place).map((document4) => [document4.id, document4]));
+  const pages = [];
+  for (const [folder, entry] of input.folders) {
+    const document4 = listed.get(entry.id);
+    if (kept.has(folder) || document4 === void 0 || document4.trashed || document4.archivedAt !== null || input.unaccepted?.has(entry.id) === true) continue;
+    const captured = input.captured?.get(entry.id);
+    if (captured !== void 0 && !sameAsCaptured(document4, captured)) continue;
+    pages.push({ id: entry.id, folder, title: document4.title, projectId: document4.projectId, teamId: document4.teamId });
+  }
+  return pages;
+}
+var placeKey2 = (place) => place.kind === "project" ? `project:${place.team}/${place.project}` : `team:${place.team}`;
+function sameAsCaptured(document4, captured) {
+  return captured !== void 0 && captured.updatedAt === document4.updatedAt && captured.title === document4.title && captured.parentId === document4.parentId && captured.projectId === document4.projectId && captured.teamId === document4.teamId;
+}
+var DEPTH_EXCEEDED = /Page depth exceeded/;
+var PageRefused = class extends LinearError {
+};
+async function runPlacement(placement, deps, run = emptyPlacementRun()) {
+  const failedIds = /* @__PURE__ */ new Set();
+  const unfinished = (id) => {
+    failedIds.add(id);
+    run.done.delete(id);
+  };
+  for (const step of placement.steps) {
+    const path2 = step.kind === "create" ? step.folder : step.path;
+    if (step.after.some((id) => failedIds.has(id) || !run.done.has(id))) {
+      unfinished(step.id);
+      continue;
+    }
+    try {
+      if (!await (step.kind === "create" ? create(step) : move(step))) {
+        unfinished(step.id);
+        run.held.push(path2);
+        continue;
+      }
+      failedIds.delete(step.id);
+      run.done.add(step.id);
+    } catch (error) {
+      if (error instanceof LinearStoppedError || !(error instanceof LinearError)) throw error;
+      unfinished(step.id);
+      run.failed.push({ path: path2, operation: error.operation, error: error instanceof PageRefused ? error.message : deps.describe(error) });
+    }
+  }
+  run.counts = migrationCounts(placement.plans, run.done);
+  return run;
+  function changedSince(page, step, before) {
+    const where = deps.where(step.place);
+    const inPlace = where.projectId !== void 0 ? page.projectId === where.projectId : page.teamId === where.teamId && page.projectId === null;
+    return page.title !== before.title || page.parentId !== before.parentId || (page.projectId !== before.projectId || page.teamId !== before.teamId) && !inPlace;
+  }
+  function asRead(page, step, listed) {
+    const last = run.moved.get(step.id);
+    if (last !== void 0) return !changedSince(page, step, last);
+    const captured = deps.captured?.(step.id);
+    return (listed === void 0 || !changedSince(page, step, listed)) && (captured === void 0 || !changedSince(page, step, captured));
+  }
+  async function create(step) {
+    if (step.reserved) {
+      const existing = await deps.linear.getDocument(step.id, { withContent: true });
+      if (existing !== null) {
+        if (existing.trashed || existing.archivedAt !== null) {
+          throw new PageRefused("CreateDocument", message("sync.parent-id-taken", { folder: step.folder }));
+        }
+        const listed = deps.listed(step.id);
+        if (listed === void 0) throw new PageRefused("CreateDocument", message("sync.parent-id-elsewhere", { folder: step.folder }));
+        if (!asRead(existing, step, listed)) return false;
+        const where = deps.where(step.place);
+        const there = where.projectId !== void 0 ? existing.projectId === where.projectId : existing.teamId === where.teamId && existing.projectId === null;
+        const patch = {};
+        if (existing.title !== step.title) {
+          patch.title = step.title;
+          if (isGeneratedHeading(existing.title, existing.content ?? "")) patch.content = generatedHeading(step.title);
+        }
+        if (existing.parentId !== step.parentId || !there) patch.parentDocumentId = step.parentId;
+        if (!there && step.parentId === null) Object.assign(patch, where.projectId !== void 0 ? { projectId: where.projectId } : { teamId: where.teamId, projectId: null });
+        if (Object.keys(patch).length > 0) run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
+        if (!there) run.relocated.add(step.id);
+        return true;
+      }
+    }
+    const text6 = step.textPath === void 0 ? void 0 : await deps.textBody(step.textPath);
+    const input = { id: step.id, title: step.title, content: text6 ?? step.text, ...step.parentId === null ? {} : { parentDocumentId: step.parentId } };
+    const document4 = await deps.linear.createDocument(deps.where(step.place), input);
+    if (step.textPath !== void 0 && text6 !== void 0) {
+      run.createdTexts.set(step.textPath, document4);
+      run.sentTexts.set(step.textPath, text6);
+    }
+    return true;
+  }
+  async function move(step) {
+    const patch = { title: step.title, parentDocumentId: step.parentId };
+    const page = await deps.linear.getDocument(step.id, { withContent: step.heading === true });
+    if (page === null || page.trashed || page.archivedAt !== null || !asRead(page, step, step.seen)) return false;
+    if (step.heading === true && page.title !== step.title && isGeneratedHeading(page.title, page.content ?? "")) patch.content = generatedHeading(step.title);
+    try {
+      run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
+    } catch (error) {
+      if (!(error instanceof LinearGraphQLError) || !DEPTH_EXCEEDED.test(error.detail ?? "") || step.parentId === null) throw error;
+      await deps.park(step.id);
+      run.detaching.add(step.id);
+      run.moved.set(step.id, await deps.linear.updateDocument(step.id, { parentDocumentId: null }));
+      run.detaching.delete(step.id);
+      run.moved.set(step.id, await deps.linear.updateDocument(step.id, patch));
+    }
+    return true;
+  }
+}
+function emptyPlacementRun() {
+  return { done: /* @__PURE__ */ new Set(), failed: [], createdTexts: /* @__PURE__ */ new Map(), sentTexts: /* @__PURE__ */ new Map(), moved: /* @__PURE__ */ new Map(), relocated: /* @__PURE__ */ new Set(), detaching: /* @__PURE__ */ new Set(), held: [], counts: migrationCounts([], /* @__PURE__ */ new Set()) };
+}
+
 // src/initial-sync/confirm.ts
-import { createHash as createHash15, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash16, randomUUID as randomUUID5 } from "node:crypto";
 
 // src/test-hooks.ts
 import { existsSync as existsSync3, mkdirSync, renameSync, writeFileSync as writeFileSync3 } from "node:fs";
@@ -32643,6 +33730,7 @@ import { setTimeout as sleep2 } from "node:timers/promises";
 var HOOKS_ENV = "MDBISYNC_TEST_HOOKS";
 var HOOKS_DIR_ENV = "MDBISYNC_TEST_HOOKS_DIR";
 var STOP_AFTER_ENV = "MDBISYNC_TEST_STOP_AFTER_DOCUMENTS";
+var PLACEMENT_LIMIT_ENV = "MDBISYNC_TEST_PLACEMENT_LIMIT";
 var POLL_MS = 50;
 var TestHookError = class extends Error {
   constructor(message2) {
@@ -32667,6 +33755,14 @@ function testStopAfterDocuments(env = process.env) {
   if (!Number.isInteger(count4) || count4 < 0) throw new TestHookError(`${STOP_AFTER_ENV} must be a whole number`);
   return count4;
 }
+function testPlacementLimit(env = process.env) {
+  if (!hooksEnabled(env)) return void 0;
+  const value = env[PLACEMENT_LIMIT_ENV];
+  if (value === void 0 || value === "") return void 0;
+  const count4 = Number(value);
+  if (!Number.isInteger(count4) || count4 < 1) throw new TestHookError(`${PLACEMENT_LIMIT_ENV} must be a whole number above 0`);
+  return count4;
+}
 var counts = /* @__PURE__ */ new Map();
 async function checkpoint(name, env = process.env) {
   const dir = hooksDir(env);
@@ -32687,8 +33783,8 @@ function mark(dir, kind, name, count4) {
 }
 
 // src/initial-sync/uploads.ts
-import { createHash as createHash5 } from "node:crypto";
-import { posix as posix2 } from "node:path";
+import { createHash as createHash7 } from "node:crypto";
+import { posix as posix3 } from "node:path";
 
 // src/initial-sync/transform.ts
 var LeaveOutError = class extends Error {
@@ -32962,7 +34058,7 @@ function uploadsTransform(options) {
   const uploadAll = async (items) => {
     const { linear, uploads } = context;
     const inputs = items.map(({ target, content: content4 }) => ({
-      filename: posix2.basename(target),
+      filename: posix3.basename(target),
       contentType: contentTypeOf(target),
       bytes: content4.buffer instanceof ArrayBuffer ? new Uint8Array(content4.buffer, content4.byteOffset, content4.byteLength) : new Uint8Array(content4)
     }));
@@ -33226,13 +34322,13 @@ var CONTENT_TYPES = {
   mov: "video/quicktime"
 };
 function contentTypeOf(path2) {
-  const base = posix2.basename(path2);
+  const base = posix3.basename(path2);
   const dot = base.lastIndexOf(".");
   const extension2 = dot <= 0 ? "" : base.slice(dot + 1).toLowerCase();
   return CONTENT_TYPES[extension2] ?? "application/octet-stream";
 }
 function sha2562(content4) {
-  return createHash5("sha256").update(content4).digest("hex");
+  return createHash7("sha256").update(content4).digest("hex");
 }
 function compare2(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -33240,10 +34336,10 @@ function compare2(a, b) {
 
 // src/initial-sync/provenance.ts
 import { posix as posix6 } from "node:path";
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 
 // src/sync/pull-repairs.ts
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 
 // src/sync/head-check.ts
 var MERGED_MODES = /* @__PURE__ */ new Set(["100644", "100755", "000000"]);
@@ -33272,12 +34368,62 @@ function oneLine(path2) {
 function codePath(path2) {
   return `\`${oneLine(path2).replaceAll("`", "?")}\``;
 }
+var LISTED_PATHS = 200;
+function pullRequestPathLines(paths, budget = Infinity) {
+  return fittedLines(paths.slice(0, LISTED_PATHS).map((path2) => `- ${codePath(path2)}`), paths.length, budget);
+}
+var BODY_LIMIT = 65536;
+var REPAIRS_HEADING = "\nImages converted to links or removed:\n";
+function fittedDescription(prefix, paths, repairs, tail) {
+  const reserved = repairs.length === 0 ? 0 : REPAIRS_HEADING.length + `- and ${repairs.length} more
+`.length;
+  const listed = `${pullRequestPathLines(paths, BODY_LIMIT - prefix.length - 1 - reserved - tail.length).join("\n")}
+`;
+  if (repairs.length === 0) return withinLimit(`${prefix}${listed}${tail}`);
+  const noted = fittedLines(repairs, repairs.length, BODY_LIMIT - prefix.length - listed.length - REPAIRS_HEADING.length - 1 - tail.length);
+  return withinLimit(`${prefix}${listed}${REPAIRS_HEADING}${noted.join("\n")}
+${tail}`);
+}
+var DescriptionTooLong = class extends Error {
+  /** The description's length with its lists cut to their counts. */
+  length;
+  constructor(length) {
+    super(String(length));
+    this.name = "DescriptionTooLong";
+    this.length = length;
+  }
+};
+function fitting(build) {
+  try {
+    return build();
+  } catch (error) {
+    if (error instanceof DescriptionTooLong) return void 0;
+    throw error;
+  }
+}
+function withinLimit(body2) {
+  if (body2.length > BODY_LIMIT) throw new DescriptionTooLong(body2.length);
+  return body2;
+}
+function fittedLines(items, total, budget = Infinity) {
+  const lines3 = [];
+  for (const line2 of items) {
+    const remaining = total - lines3.length - 1;
+    const countLength = remaining === 0 ? 0 : `
+- and ${remaining} more`.length;
+    if (line2.length + countLength > budget) break;
+    lines3.push(line2);
+    budget -= line2.length + 1;
+  }
+  if (lines3.length < total) lines3.push(`- and ${total - lines3.length} more`);
+  return lines3;
+}
 function unverifiedList(paths) {
   const named = paths.slice(0, LISTED_UNVERIFIED).map(codePath).join(", ");
   return paths.length > LISTED_UNVERIFIED ? `${named} and ${paths.length - LISTED_UNVERIFIED} more` : named;
 }
-function unverifiedNote(paths) {
-  return `The sync does not merge this pull request: it also changes files that are not synchronized documents or their assets (${paths.length}): ${unverifiedList(paths)}. A person reviews and merges it, or removes those changes from this branch.`;
+function unverifiedNote(paths, listed = true) {
+  return `The sync does not merge this pull request: it also changes files that are not synchronized documents or their assets (${paths.length})${listed ? `: ${unverifiedList(paths)}` : ""}. A person reviews and merges it, or removes those changes from this branch.`;
 }
 async function unverifiedPaths(git, before, after, zones) {
   const raw = (await git.run(["diff-tree", "-r", "-z", "--no-renames", "--raw", before, after])).stdout.toString("utf8");
@@ -33301,10 +34447,31 @@ async function unverifiedPaths(git, before, after, zones) {
 }
 function withUnverifiedNote(body2, paths) {
   const kept = body2.split("\n").filter((line2) => !line2.startsWith("The sync does not merge this pull request:")).join("\n").trimEnd();
-  return `${kept}
+  const noted = (listed) => {
+    const note2 = `
 
-${unverifiedNote(paths)}
+${unverifiedNote(paths, listed)}
 `;
+    return `${shortened(kept, BODY_LIMIT - note2.length)}${note2}`;
+  };
+  const full = noted(true);
+  return withinLimit(full.length <= BODY_LIMIT ? full : noted(false));
+}
+function shortened(body2, room) {
+  if (body2.length <= room) return body2;
+  const lines3 = body2.split("\n");
+  let length = body2.length;
+  for (let at = lines3.length - 1; at >= 0 && length > room; at -= 1) {
+    if (!lines3[at].startsWith("- `")) continue;
+    const count4 = /^- and (\d+) more(\r?)$/.exec(lines3[at + 1] ?? "");
+    const before = lines3[at].length + (count4 === null ? 0 : 1 + lines3[at + 1].length);
+    const end2 = count4 === null ? lines3[at].endsWith("\r") ? "\r" : "" : count4[2];
+    const counted = `- and ${count4 === null ? 1 : Number(count4[1]) + 1} more${end2}`;
+    lines3.splice(at, count4 === null ? 1 : 2, counted);
+    length += counted.length - before;
+  }
+  const closed = (line2) => line2.startsWith("<!--") && (line2.endsWith("\r") ? line2.slice(0, -1) : line2).endsWith("-->");
+  return length <= room ? lines3.join("\n") : lines3.filter(closed).join("\n");
 }
 var UnverifiedHead = class extends Error {
   paths;
@@ -33323,7 +34490,7 @@ import { spawn as spawn3 } from "node:child_process";
 import { lstat as lstat2, mkdtemp as mkdtemp3, mkdir as mkdir3, writeFile as writeFile3, readFile as readFile2, realpath as realpath2, rm as rm3, symlink } from "node:fs/promises";
 import { tmpdir as tmpdir5 } from "node:os";
 import { dirname as dirname2, join as join11, sep as sep3 } from "node:path";
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 var unsetPathspecModes = {
   GIT_LITERAL_PATHSPECS: void 0,
   GIT_GLOB_PATHSPECS: void 0,
@@ -33339,7 +34506,7 @@ function runHooks(dir, args, env) {
     });
     let output = "";
     const collect = (chunk) => {
-      if (output.length < 2e6) output += chunk.toString("utf8");
+      if (output.length < HOOK_OUTPUT_LENGTH) output += chunk.toString("utf8");
     };
     child.stdout.on("data", collect);
     child.stderr.on("data", collect);
@@ -33365,6 +34532,27 @@ var SecurityScratchBudgetError = class extends Error {
     this.name = "SecurityScratchBudgetError";
   }
 };
+var SecurityScratchListingError = class extends Error {
+  code = "security-scratch-listing";
+  constructor(bytes) {
+    super(message("sync.security-scratch-listing", { bytes }));
+    this.name = "SecurityScratchListingError";
+  }
+};
+var HOOK_PASSED = /\.Passed$/m;
+var STAGES = ["pre-commit", "pre-push"];
+var HOOK_STATUS = /^(.*?)\.+(?:\(no files to check\))?(Passed|Failed|Skipped)$/gm;
+var NO_FILE2 = ".git/no-file";
+var HOOK_OUTPUT_LENGTH = 2e6;
+function hookStatuses(output) {
+  return [...output.matchAll(HOOK_STATUS)].map((match) => ({ name: match[1], status: match[2] }));
+}
+function selectedBy(run, probe, everyFile) {
+  if (run.code !== 0 || run.output.length >= HOOK_OUTPUT_LENGTH) return false;
+  const statuses = hookStatuses(run.output);
+  if (statuses.length !== probe.length || statuses.some((entry, at) => entry.name !== probe[at].name)) return false;
+  return statuses.some((entry, at) => entry.status === "Passed" && (probe[at].status === "Skipped" || everyFile.has(probe[at].name)));
+}
 var SecurityScratchTreeError = class extends Error {
   code = "security-scratch-tree";
   constructor() {
@@ -33409,7 +34597,7 @@ async function readInBatches(git, entries, use, alone) {
   await flush();
 }
 async function trackedHookConfig(git, tracked) {
-  const config = readHookConfig((await git.readBlob(`${tracked}:${PRE_COMMIT_CONFIG}`))?.toString("utf8") ?? null);
+  const config = await readTrackedHookConfig(git, tracked);
   if (config.invalid !== void 0) throw new Error(message("sync.invalid-security-config"));
   return config;
 }
@@ -33430,7 +34618,7 @@ async function onlyDocumentsChanged(scratch, dir, files, linkedSupport) {
     const content4 = files.get(path2);
     if (pointer === null || content4 === void 0) return false;
     const bytes = contentBytes(content4);
-    if (pointer.size !== bytes.length || pointer.oid !== createHash6("sha256").update(bytes).digest("hex")) return false;
+    if (pointer.size !== bytes.length || pointer.oid !== createHash8("sha256").update(bytes).digest("hex")) return false;
     if (!(await readFile2(join11(dir, path2))).equals(bytes)) return false;
   }
   return true;
@@ -33503,6 +34691,9 @@ async function securityGate(git, tracked, options = {}) {
   const hooks = securityHooks(config);
   if (hooks.length > 0 && (await runHooks(git.dir, ["--version"], env)).code !== 0) throw new Error(message("sync.needs-pre-commit"));
   const budget = options.scratchBytes ?? SCRATCH_TREE_BYTES;
+  const probes = /* @__PURE__ */ new Map();
+  const everyFile = new Set((config.securityEveryFileNames ?? []).map((name) => name.replace(/\.+$/, "")));
+  const listingBytes = options.listingBytes ?? MAPPING_TREE_BYTES;
   let dir;
   let scratch;
   let baseline;
@@ -33511,6 +34702,14 @@ async function securityGate(git, tracked, options = {}) {
     if (dir !== void 0) await rm3(dir, { recursive: true, force: true });
     dir = void 0;
   };
+  const failures = (output, paths) => {
+    const failed2 = hooks.filter((id) => output.includes(`- hook id: ${id}
+`));
+    const escaped2 = [...paths].map((path2) => path2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const located = new RegExp(`(?:${escaped2.join("|")}):(\\d+)(?::|\\b)`, "g");
+    const lines3 = [...output.matchAll(located)].map((match) => Number(match[1])).filter((line2) => Number.isSafeInteger(line2) && line2 > 0);
+    return (failed2.length > 0 ? failed2 : [SECURITY_ALIAS]).map((hook) => ({ hook, line: lines3[0] ?? 1 }));
+  };
   const gate = {
     configured: hooks.length > 0,
     close,
@@ -33518,12 +34717,22 @@ async function securityGate(git, tracked, options = {}) {
       if (hooks.length === 0) return [];
       try {
         if (dir === void 0) {
-          const entries = await listTree(git, tracked);
+          const entries = await listTree(git, tracked, listingBytes).catch((error) => {
+            throw error instanceof GitOutputLimitError ? new SecurityScratchListingError(listingBytes) : error;
+          });
           checkScratchBudget(entries, budget);
           dir = await mkdtemp3(join11(tmpdir5(), "capture-security-"));
           scratch = new Git(dir, unsetPathspecModes);
           await scratch.run(["init", "--quiet", `--object-format=${await git.text(["rev-parse", "--show-object-format"])}`]);
           ({ tree: baseline, linkedSupport } = await reproduceTree(git, tracked, entries, scratch, dir));
+          if (!config.securityCoversFiles) {
+            for (const stage of STAGES) {
+              const probe = await runHooks(dir, ["run", SECURITY_ALIAS, "--hook-stage", stage, "--files", NO_FILE2], env);
+              const statuses = hookStatuses(probe.output);
+              const answered = (probe.code === 0 || probe.code === 1) && probe.output.length < HOOK_OUTPUT_LENGTH && statuses.length > 0;
+              probes.set(stage, answered ? statuses : null);
+            }
+          }
         }
         await scratch.run(["read-tree", "--reset", "-u", baseline]);
         await scratch.run(["clean", "-fdx", "--quiet"]);
@@ -33538,7 +34747,7 @@ async function securityGate(git, tracked, options = {}) {
           await mkdir3(dirname2(join11(dir, path2)), { recursive: true });
           const bytes = contentBytes(content4);
           await writeFile3(join11(dir, path2), bytes);
-          expected.set(path2, createHash6(objectFormat).update(`blob ${bytes.length}\0`).update(bytes).digest("hex"));
+          expected.set(path2, createHash8(objectFormat).update(`blob ${bytes.length}\0`).update(bytes).digest("hex"));
           if (batch) {
             const { dev, ino } = await lstat2(join11(dir, path2), { bigint: true });
             const identity = `${dev}:${ino}`;
@@ -33550,30 +34759,38 @@ async function securityGate(git, tracked, options = {}) {
         if (expected.size > 0) await scratch.run(["--literal-pathspecs", "add", "--force", "--", ...expected.keys()]);
         const findings = [];
         let ran = false;
-        for (const stage of ["pre-commit", "pre-push"]) {
+        const markdown = config.securityCoversFiles ? [] : [...files.keys()].filter(isMarkdownPath);
+        if (batch && markdown.length > 0) return [{ hook: SECURITY_ALIAS, line: 1 }];
+        const covered = /* @__PURE__ */ new Set();
+        for (const stage of STAGES) {
           if (!await indexMatches(scratch, expected)) return [...findings, { hook: SECURITY_ALIAS, line: 1 }];
           const result = await runHooks(dir, ["run", SECURITY_ALIAS, "--hook-stage", stage, "--files", ...files.keys()], env);
           if (result.code !== 0 && result.output.trim() === `No hook with id \`security\` in stage \`${stage}\``) continue;
+          if (result.code === 0 && !HOOK_PASSED.test(result.output)) continue;
           ran = true;
           if (result.code !== 0) {
             if (batch) return [{ hook: SECURITY_ALIAS, line: 1 }];
-            const failed2 = hooks.filter((id) => result.output.includes(`- hook id: ${id}
-`));
-            const escaped2 = [...files.keys()].map((path2) => path2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-            const located = new RegExp(`(?:${escaped2.join("|")}):(\\d+)(?::|\\b)`, "g");
-            const matches = [...result.output.matchAll(located)];
-            const lines3 = matches.map((match) => Number(match[1])).filter((line2) => Number.isSafeInteger(line2) && line2 > 0);
-            for (const hook of failed2.length > 0 ? failed2 : [SECURITY_ALIAS]) findings.push({ hook, line: lines3[0] ?? 1 });
+            findings.push(...failures(result.output, files.keys()));
+            continue;
+          }
+          const probe = probes.get(stage);
+          if (markdown.length === 0 || probe === void 0 || probe === null) continue;
+          for (const path2 of markdown) {
+            if (covered.has(path2)) continue;
+            const alone = files.size === 1 ? result : await runHooks(dir, ["run", SECURITY_ALIAS, "--hook-stage", stage, "--files", path2], env);
+            if (alone.code !== 0) findings.push(...failures(alone.output, [path2]));
+            else if (selectedBy(alone, probe, everyFile)) covered.add(path2);
           }
         }
-        if (!ran) findings.push({ hook: SECURITY_ALIAS, line: 1 });
+        if (files.size > 1 && markdown.length > 0 && !await indexMatches(scratch, expected)) return [...findings, { hook: SECURITY_ALIAS, line: 1 }];
+        if (!ran || findings.length === 0 && markdown.some((path2) => !covered.has(path2))) findings.push({ hook: SECURITY_ALIAS, line: 1 });
         for (const [path2, content4] of files) {
           const after = await readFile2(join11(dir, path2)).catch(() => null);
           if (after === null || !after.equals(contentBytes(content4))) findings.push({ hook: SECURITY_ALIAS, line: 1 });
         }
         return findings;
       } catch (error) {
-        if (error instanceof SecurityScratchBudgetError || error instanceof SecurityScratchTreeError) {
+        if (error instanceof SecurityScratchBudgetError || error instanceof SecurityScratchListingError || error instanceof SecurityScratchTreeError) {
           await close().catch(() => {
           });
           throw error;
@@ -33597,7 +34814,7 @@ async function checkTitle(gate, path2, title) {
 }
 
 // src/sync/merge.ts
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 
 // src/merge/merge.ts
 import { mkdtemp as mkdtemp4, writeFile as writeFile4, rm as rm4 } from "node:fs/promises";
@@ -33950,7 +35167,7 @@ async function resolveStructural(input) {
 // src/sync/fix-hooks.ts
 async function nameFixingHooks(git, tracked, files) {
   if (files.length === 0) return;
-  const config = readHookConfig((await git.showBlob(`${tracked}:${PRE_COMMIT_CONFIG}`)).stdout.toString("utf8").replace(/\n$/, ""));
+  const config = await readTrackedHookConfig(git, tracked);
   const configured = new Set(config.hooks.map((hook) => hook.id));
   await mapLimit(files, 4, async (file) => {
     const trailers = await git.text(["--literal-pathspecs", "log", "-1", "--format=%(trailers:key=Pre-commit-fix,valueonly)", tracked, "--", file.path]);
@@ -34076,7 +35293,7 @@ async function mergeLocally(git, linear, tracked, ids, facts = LINEAR_FACTS, opt
       const input = { base: { path: from, text: "" }, git: version, linear: null };
       const restored = await resolveStructural(input);
       const gone = (await resolveStructural({ ...input, linearGone: true })).summary;
-      changes.push({ kind: "create", path: to, restore: { id: entry.id, gone } });
+      changes.push({ kind: "create", path: to, restore: { id: entry.id, from, gone } });
       if (restored.summary !== null) resolved.decided.push({ path: to, summary: restored.summary });
       continue;
     }
@@ -34086,12 +35303,13 @@ async function mergeLocally(git, linear, tracked, ids, facts = LINEAR_FACTS, opt
       from,
       to,
       content: previous3 === void 0 || body2(previous3.oid) !== body2(next.oid),
-      title: previous3 === void 0 || previous3.title.normalize("NFC") !== next.title.normalize("NFC"),
-      place: previous3 === void 0 || placeKey(previous3.place) !== placeKey(next.place)
+      title: previous3 === void 0 || previous3.nesting.title.normalize("NFC") !== next.nesting.title.normalize("NFC"),
+      parent: previous3 === void 0 || previous3.nesting.parent !== next.nesting.parent,
+      place: previous3 === void 0 || placeKey3(previous3.place) !== placeKey3(next.place)
     };
     const comment = resolved.comments.get(from);
     if (comment !== void 0 && (change.title || change.place)) change.comment = comment;
-    if (change.content || change.title || change.place) changes.push(change);
+    if (change.content || change.title || change.parent || change.place) changes.push(change);
     else unchanged.push(change);
   }
   const renamedTo = new Map([...renames].map(([from, to]) => [to, from]));
@@ -34129,6 +35347,10 @@ async function mergeLocally(git, linear, tracked, ids, facts = LINEAR_FACTS, opt
     decided: resolved.decided,
     linear: linearSide.files,
     result: resultSide.files,
+    resultNesting: resultSide.mapping.nesting,
+    linearNesting: linearSide.mapping.nesting,
+    resultZones: resultSide.mapping.zones,
+    linearZones: linearSide.mapping.zones,
     leftOut: resultSide.leftOut,
     changes,
     unchanged: unchanged.sort((a, b) => compare3(a.to, b.to)),
@@ -34157,7 +35379,11 @@ function knownIdLookup(git, idsCommit, ids) {
     return void 0;
   };
 }
-async function mergeWithMarkers(git, linearSide, gitSide, ids, knownId, explicitBase, echo = false) {
+async function mergeWithMarkers(git, linearSide, gitSide, ids, knownId, explicitBase, echo = false, absentBase = /* @__PURE__ */ new Set()) {
+  if (absentBase.size > 0) {
+    const from = explicitBase ?? await mergeBaseOf(git, linearSide, gitSide);
+    explicitBase = await treeCommit(git, await placeEntries(git, from, new Map([...absentBase].map((path2) => [path2, null]))), from);
+  }
   const base = explicitBase ?? await mergeBaseOf(git, linearSide, gitSide);
   const merged = await mergeAfterHookFixes(git, linearSide, gitSide, explicitBase, explicitBase === void 0 ? base : void 0);
   ({ linearSide, gitSide } = merged);
@@ -34197,7 +35423,7 @@ async function cleanMergeAfterHookFixes(git, linearSide, gitSide) {
 function changePath(change) {
   return change.kind === "keep" ? change.to : change.path;
 }
-function placeKey(place) {
+function placeKey3(place) {
   return place.kind === "project" ? `project\0${place.team}\0${place.project}` : `team\0${place.team}`;
 }
 async function synchronizedFiles(git, treeish, facts, options = {}) {
@@ -34213,9 +35439,9 @@ async function synchronizedFiles(git, treeish, facts, options = {}) {
   const leave = (path2, rules) => leftOut.push({ path: path2, rules: [...new Set(rules)].sort() });
   for (const document4 of mapping.documents) {
     const rules = lint2(document4.path, blobs.get(document4.oid).toString("utf8"), mapping.files).map((finding) => finding.rule);
-    if (lengthRefusal({ title: document4.title }, facts) !== void 0) rules.push("title-too-long");
+    if (lengthRefusal({ title: document4.nesting.title }, facts) !== void 0) rules.push("title-too-long");
     const repair = options.observedRepairs?.get(document4.path)?.pullRewrite;
-    const observed = repair !== void 0 && createHash7("sha256").update(blobs.get(document4.oid)).digest("hex") === repair.hash;
+    const observed = repair !== void 0 && createHash9("sha256").update(blobs.get(document4.oid)).digest("hex") === repair.hash;
     if (rules.length > 0 && !observed) leave(document4.path, rules);
     else files.set(document4.path, toSideFile(document4));
   }
@@ -34275,7 +35501,7 @@ async function linkedFiles(git, commits, path2) {
   return [...linked];
 }
 function toSideFile(document4) {
-  return { path: document4.path, oid: document4.oid, title: document4.title, place: document4.place };
+  return { path: document4.path, oid: document4.oid, title: document4.title, place: document4.place, nesting: document4.nesting };
 }
 async function resolveConflicts(git, input) {
   const out = { tree: input.tree, unresolved: [], moves: /* @__PURE__ */ new Map(), comments: /* @__PURE__ */ new Map(), restores: /* @__PURE__ */ new Map(), marked: [], decided: [] };
@@ -34371,7 +35597,7 @@ async function resolveConflicts(git, input) {
     let summary2 = result.summary;
     if (result.kind === "linear-deleted-git-changed" && result.path !== null) {
       const id = basePath === null ? void 0 : await knownId(basePath);
-      if (id !== void 0) out.restores.set(result.path, { id, gone });
+      if (id !== void 0 && basePath !== null) out.restores.set(result.path, { id, from: basePath, gone });
       else summary2 = gone;
     }
     if (result.path !== null && result.conflicts.length > 0) out.marked.push(result.path);
@@ -34534,7 +35760,7 @@ async function pendingRepairs(git, linear, ids, zones, key2, paths) {
     if (!documents.has(path2) || file === void 0 || !isSyncedChange(path2, file.mode, zones)) continue;
     const source = blobs.get(file.oid);
     const repair = entry.pullRewrite;
-    if (source === void 0 || createHash8("sha256").update(source).digest("hex") !== repair.hash) continue;
+    if (source === void 0 || createHash10("sha256").update(source).digest("hex") !== repair.hash) continue;
     if (source.toString("utf8") === repair.replacement) continue;
     if (signedRepair(key2, path2, entry) === void 0) unsigned.add(path2);
     else repairs.set(path2, repair);
@@ -34590,6 +35816,45 @@ async function readPlainFileProvenance(git, linear, options = {}) {
   }
   return result;
 }
+function provenanceUnknownPathTrailer(path2) {
+  return `Provenance-unknown-path: ${encodeURIComponent(path2)}`;
+}
+function provenanceKnownTrailers(path2, ids = []) {
+  return [`Provenance-known-path: ${encodeURIComponent(path2)}`, ...[...ids].map((id) => `Provenance-known: ${encodeURIComponent(id)}`)];
+}
+async function readProvenanceHolds(git, linear, key2) {
+  const firstParent = await signedObservation(git, linear, key2);
+  const initialRecords = /* @__PURE__ */ new Set([RECORD_MESSAGE, INITIAL_SYNC_FROM_LINEAR_RECORD]);
+  const log = await git.text([
+    "log",
+    ...firstParent ? ["--first-parent"] : [],
+    "-z",
+    "--format=%B",
+    "-E",
+    "--grep=^Provenance-(unknown|known)(-path)?: ",
+    ...[...initialRecords].map((subject2) => `--grep=^${subject2}$`),
+    linear
+  ]);
+  const holds2 = { paths: /* @__PURE__ */ new Set(), ids: /* @__PURE__ */ new Set() };
+  const decided = { paths: /* @__PURE__ */ new Set(), ids: /* @__PURE__ */ new Set() };
+  for (const body2 of log.split("\0")) {
+    for (const match of body2.matchAll(/^Provenance-(unknown|known)(-path)?: (\S+)$/gm)) {
+      let value;
+      try {
+        value = decodeURIComponent(match[3]);
+      } catch {
+        continue;
+      }
+      const kind = match[2] === void 0 ? "ids" : "paths";
+      if (match[1] === "known" && !firstParent) continue;
+      if (decided[kind].has(value)) continue;
+      decided[kind].add(value);
+      if (match[1] === "unknown") holds2[kind].add(value);
+    }
+    if (initialRecords.has(body2.split("\n", 1)[0])) break;
+  }
+  return holds2;
+}
 async function addRecordedPlainFiles(git, ids, linear, key2) {
   const recorded = await readPlainFileProvenance(git, linear, { firstParent: await signedObservation(git, linear, key2) });
   if (recorded.size === 0) return;
@@ -34604,77 +35869,8 @@ async function addRecordedPlainFiles(git, ids, linear, key2) {
 }
 
 // src/sync/write.ts
-import { createHash as createHash12, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash13, randomUUID as randomUUID4 } from "node:crypto";
 import { posix as posix5 } from "node:path";
-
-// src/sync/paths.ts
-import { createHash as createHash9 } from "node:crypto";
-import { posix as posix3 } from "node:path";
-var PATH_RULE = "percent-encode-unsafe-segments";
-var escapeFirst = (text6) => text6 === "" ? "%00" : `%${text6.charCodeAt(0).toString(16).toUpperCase()}${text6.slice(1)}`;
-function shorten(name, source) {
-  if (Buffer.byteLength(name) <= 180) return name;
-  const short = `${[...name].slice(0, 40).join("")}~${createHash9("sha256").update(source).digest("hex").slice(0, 16)}`;
-  return isGitDirectoryName(short) ? escapeFirst(short) : short;
-}
-function titlePath(title) {
-  return title.normalize("NFC").split("/").map((part) => {
-    let safe2 = part.replace(/[%\\\u0000-\u001f\u007f:*?"<>|]/g, (char) => char === "*" ? "%2A" : encodeURIComponent(char));
-    if (safe2 === "" || safe2 === "." || safe2 === ".." || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(safe2)) safe2 = escapeFirst(safe2);
-    let end2 = safe2.length;
-    while (end2 > 0 && (safe2[end2 - 1] === "." || safe2[end2 - 1] === " ")) end2--;
-    safe2 = safe2.slice(0, end2) + [...safe2.slice(end2)].map((char) => char === "." ? "%2E" : "%20").join("");
-    if (isGitDirectoryName(safe2) || safe2.toLowerCase() === ".github") safe2 = escapeFirst(safe2);
-    return shorten(safe2, part);
-  }).join("/");
-}
-function inFolder(folder, name) {
-  return folder === "" && name.startsWith("-") ? `%2D${name.slice(1)}` : posix3.join(folder, name);
-}
-var UNTITLED = "Untitled";
-function isUntitled(title) {
-  return title.normalize("NFC").trim() === "";
-}
-function fileTitle(title) {
-  return isUntitled(title) ? UNTITLED : title;
-}
-function titleFile(folder, title) {
-  return `${inFolder(folder, titlePath(fileTitle(title)))}.md`;
-}
-function pathKey(path2) {
-  return path2.normalize("NFC").toLowerCase();
-}
-function conflictsIn(folder, occupied, invalid2) {
-  const keys = [...occupied].map(pathKey);
-  const inAssets = (path2) => inAssetsFolder(folder === "" ? path2 : path2.slice(folder.length + 1));
-  return (path2) => inAssets(path2) || invalid2(path2) || keys.some((key2) => key2 === pathKey(path2) || key2.startsWith(`${pathKey(path2)}/`) || pathKey(path2).startsWith(`${key2}/`));
-}
-var unsafe2 = (folder, path2) => folder === "" && path2.startsWith("-") || path2.split("/").some(isGitDirectoryName);
-var ENCODED_EMPTY = /^%00(?:~[0-9a-f]{12}(?:-\d+)?)?\.md$/;
-function keptPath(folder, occupied, previous3, invalid2 = () => false) {
-  if (conflictsIn(folder, occupied, invalid2)(previous3) || unsafe2(folder, previous3) || ENCODED_EMPTY.test(posix3.basename(previous3))) return void 0;
-  return previous3;
-}
-function documentPath(folder, documentTitle, id, occupied, previous3, invalid2 = () => false) {
-  const title = fileTitle(documentTitle);
-  const conflicts = conflictsIn(folder, occupied, invalid2);
-  let candidate = titleFile(folder, title);
-  const raw = `${folder === "" ? "" : `${folder}/`}${title}.md`;
-  if (previous3 === raw && !conflicts(previous3) && !unsafe2(folder, previous3)) return previous3;
-  const suffix = createHash9("sha256").update(id).digest("hex").slice(0, 12);
-  const flattened = titlePath(title).replaceAll("/", "%2F");
-  const flat = shorten(flattened, title);
-  if (previous3 !== void 0 && !conflicts(previous3)) {
-    const prefix = inFolder(folder, `${flat}~${suffix}`);
-    if (previous3 === `${prefix}.md` || previous3.startsWith(`${prefix}-`) && /^\d+\.md$/.test(previous3.slice(prefix.length + 1))) return previous3;
-  }
-  if (!conflicts(candidate)) return candidate;
-  for (let index2 = 0; ; index2 += 1) {
-    candidate = inFolder(folder, `${flat}~${suffix}${index2 === 0 ? "" : `-${index2}`}.md`);
-    if (!conflicts(candidate)) return candidate;
-    if (index2 > occupied.size + 1) throw new Error(message("sync.no-safe-path"));
-  }
-}
 
 // src/initial-sync/links.ts
 import { posix as posix4 } from "node:path";
@@ -34700,8 +35896,8 @@ function resolveRelative(fromPath, url) {
   return { path: path2, fragment };
 }
 function relativeLink(fromPath, toPath) {
-  const relative4 = posix4.relative(posix4.dirname(fromPath), toPath);
-  return relative4.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+  const relative5 = posix4.relative(posix4.dirname(fromPath), toPath);
+  return relative5.split("/").map((segment) => encodeURIComponent(segment)).join("/");
 }
 function linkDestinations(body2) {
   const tree = parse3(body2);
@@ -34923,7 +36119,7 @@ async function holdsCommit(git, tip, head) {
 }
 
 // src/sync/marks.ts
-import { createHash as createHash10, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash11, randomUUID as randomUUID2 } from "node:crypto";
 var MARKS = {
   conflict: { icon: "Alert", color: "#F2994A" },
   blocked: { icon: "Alert", color: "#EB5757" },
@@ -34936,6 +36132,15 @@ async function resolveHold(linear, hold3, documentId) {
 }
 function releasedHold(entry) {
   return entry.suspended === void 0 && entry.saved?.hold !== void 0;
+}
+var GIT_CONFLICT_COMMENT = `The README.md of this page's folder in Git contains conflicting versions, which this page cannot show. Resolve the conflict in Git: keep the text you want and delete every "Sync conflict" marker in README.md. The alert clears after the next sync.`;
+function heldGitConflict(gitText) {
+  try {
+    return detectConflicts(gitText).length > 0;
+  } catch (error) {
+    if (error instanceof MarkdownLimitError) return void 0;
+    throw error;
+  }
 }
 function noConflictNotices() {
   return { set: [], resolved: [] };
@@ -34976,20 +36181,20 @@ function holdsConflicts(text6, sentBody) {
     return detectConflicts(sentBody).length > 0;
   }
 }
-function planMark(document4, entry, blocked, sentBody) {
-  const state = blocked.length > 0 ? "blocked" : holdsConflicts(document4.content ?? "", sentBody) ? "conflict" : "clear";
-  const body2 = state === "clear" ? "" : state === "conflict" ? CONFLICT_COMMENT : blockedComment(blocked);
-  const bodyHash = createHash10("sha256").update(body2).digest("hex");
+function planMark(document4, entry, blocked, sentBody, gitConflict = false) {
+  const state = blocked.length > 0 ? "blocked" : gitConflict || holdsConflicts(document4.content ?? "", sentBody) ? "conflict" : "clear";
+  const body2 = state === "clear" ? "" : state === "conflict" ? gitConflict ? GIT_CONFLICT_COMMENT : CONFLICT_COMMENT : blockedComment(blocked);
+  const bodyHash = createHash11("sha256").update(body2).digest("hex");
   const previousNotice = entry.saved?.notice;
   const changesDecoration = state !== "clear" && (document4.icon !== MARKS[state].icon || document4.color !== MARKS[state].color);
   const resolvesNotice = previousNotice?.kind === "conflict" && state !== "conflict";
   const updatesNotice = previousNotice?.kind === state && (!previousNotice.posted || previousNotice.bodyHash !== bodyHash || changesDecoration);
   return { state, body: body2, bodyHash, previousNotice, changesDecoration, resolvesNotice, updatesNotice };
 }
-function markWritesLinear(document4, entry, blocked = []) {
+function markWritesLinear(document4, entry, blocked = [], gitConflict = false) {
   if (document4.trashed || document4.archivedAt !== null) return false;
   if (entry.suspended !== void 0 && blocked.length === 0) return false;
-  const { state, bodyHash, previousNotice, changesDecoration, resolvesNotice, updatesNotice } = planMark(document4, entry, blocked);
+  const { state, bodyHash, previousNotice, changesDecoration, resolvesNotice, updatesNotice } = planMark(document4, entry, blocked, void 0, gitConflict);
   if (releasedHold(entry) && entry.saved !== void 0) return !(state === "clear" && entry.saved.notice === void 0);
   if (resolvesNotice || updatesNotice) return true;
   if (state === "clear") return entry.saved !== void 0 && (document4.icon !== entry.saved.icon || document4.color !== entry.saved.color);
@@ -35001,7 +36206,7 @@ async function reconcileDocumentMark(options) {
   if (document4.content === void 0) throw new Error(message("sync.needs-content"));
   let entry = structuredClone(options.entry);
   const blocked = options.blocked ?? [];
-  const { state, body: body2, bodyHash, previousNotice, resolvesNotice, updatesNotice } = planMark(document4, entry, blocked, options.sentBody);
+  const { state, body: body2, bodyHash, previousNotice, resolvesNotice, updatesNotice } = planMark(document4, entry, blocked, options.sentBody, options.gitConflict);
   const result = { state, entry, updated: false, commented: false };
   if (document4.trashed || document4.archivedAt !== null) return result;
   if (entry.suspended !== void 0 && blocked.length === 0) return result;
@@ -35026,6 +36231,7 @@ async function reconcileDocumentMark(options) {
       cleared = await linear.updateDocument(document4.id, { icon: entry.saved.icon, color: entry.saved.color }, options.includeUpdatedBody);
       result.updated = true;
       result.updatedDocument = cleared;
+      await options.onDecorated?.(cleared);
     }
     const { saved: _saved, ...restored } = entry;
     await persistEntry(restored, cleared);
@@ -35045,6 +36251,7 @@ async function reconcileDocumentMark(options) {
   if (document4.icon !== mark2.icon || document4.color !== mark2.color) {
     result.updatedDocument = await linear.updateDocument(document4.id, mark2, options.includeUpdatedBody);
     result.updated = true;
+    await options.onDecorated?.(result.updatedDocument);
   }
   if (notice.posted) return result;
   const comment = await linear.ensureDocumentComment(document4.documentContentId, body2, notice.id, true);
@@ -35270,6 +36477,11 @@ var SUSPENDED_TITLE = "Suspended changes from Linear";
 var SET_ASIDE_MESSAGE = "Set aside suspended changes";
 var LINEAR_INTAKE_MESSAGE = "Take Linear's changes to suspended documents";
 var SUSPENDED_CHECKS_AGAIN_MESSAGE = "Run the checks again on suspended changes";
+function suspendedPullRequestBody(intro, paths, repairs, tail) {
+  return fittedDescription(`${intro}
+
+`, paths, repairs, tail);
+}
 var treeOf = (git, commit2) => git.revParse(`${commit2}^{tree}`);
 var laneRef = (options) => branchRef(suspendedBranch(options.config));
 var LaneMoved = class extends Error {
@@ -35283,6 +36495,37 @@ var LaneConflict = class extends Error {
 };
 var LaneBasesUnknown = class extends LaneConflict {
 };
+var LaneEpisodesUnverified = class extends LaneConflict {
+};
+var ownEpisodes = /* @__PURE__ */ new WeakSet();
+function verifiedEpisode(key2, ref, entry) {
+  return entry.suspended !== void 0 && key2.verifiesEpisode(ref, entry.id, entry.suspended);
+}
+async function signedEpisodes(context, config, idsCommit, ids) {
+  const ref = branchRef(suspendedBranch(config));
+  const lane = context.pushedKey.verifiedLaneBases(ref, await readLaneBases(context.git, idsCommit));
+  const signed = /* @__PURE__ */ new Set();
+  if (lane === void 0) return signed;
+  for (const entry of ids.values()) {
+    if (entry.suspended?.head === lane.head && verifiedEpisode(context.pushedKey, ref, entry)) signed.add(entry.suspended);
+  }
+  return signed;
+}
+async function trustSignedEpisodes(context, options, ids) {
+  const signed = await signedEpisodes(context, options.config, options.state.ids, ids);
+  const unsigned = [...ids].filter(([, entry]) => entry.suspended !== void 0 && !signed.has(entry.suspended));
+  if (unsigned.length > 0 && (context.fetched.suspended ?? null) !== null) {
+    if (context.pushedKey.verifiedLaneBases(laneRef(options), await readLaneBases(context.git, options.state.ids)) === void 0) {
+      throw new LaneBasesUnknown("The suspended branch has no bases the sync recorded for its head");
+    }
+    throw new LaneEpisodesUnverified("The sync did not sign the suspended state of these documents", unsigned.map(([path2]) => path2).sort());
+  }
+  for (const [, entry] of unsigned) {
+    const { paths, head, pushed, pushedMac } = entry.suspended;
+    entry.suspended = { noticeId: randomUUID3(), ...head === void 0 ? {} : { head }, ...pushed === void 0 ? {} : { pushed }, ...pushedMac === void 0 ? {} : { pushedMac }, paths: [...paths], checks: [] };
+  }
+  for (const entry of ids.values()) if (entry.suspended !== void 0) ownEpisodes.add(entry.suspended);
+}
 function suspendedPaths(ids) {
   return new Set([...ids].flatMap(([path2, entry]) => entry.suspended === void 0 ? [] : [path2, ...entry.suspended.paths]));
 }
@@ -35382,7 +36625,7 @@ async function push2(context, options, ids, head, expected, bases, normal, updat
   if (updateLane) await checkPushScope(context.git, tracked, head, context.mapping.zones);
   if (normal !== void 0) await checkPushScope(context.git, tracked, normal.next, context.mapping.zones);
   const paths = suspendedPaths(ids);
-  const own6 = updateLane && head !== expected ? context.pushedKey.record(branchRef(suspendedBranch(options.config)), head) : recordedPushed(ids);
+  const own6 = updateLane && head !== expected ? context.pushedKey.record(branchRef(suspendedBranch(options.config)), head) : recordedPushed(ids, true);
   let first = true;
   for (const [path2, entry] of ids) if (entry.suspended !== void 0) {
     entry.suspended.paths = first ? [...paths].sort() : [path2];
@@ -35391,6 +36634,8 @@ async function push2(context, options, ids, head, expected, bases, normal, updat
     delete entry.suspended.pushedMac;
     if (own6 !== void 0) entry.suspended.pushed = own6.head;
     if (own6?.mac !== void 0) entry.suspended.pushedMac = own6.mac;
+    delete entry.suspended.mac;
+    if (ownEpisodes.has(entry.suspended)) entry.suspended.mac = context.pushedKey.episodeMac(laneRef(options), entry.id, entry.suspended);
     first = false;
   }
   const idsTip = await persistIds(
@@ -35413,8 +36658,10 @@ async function push2(context, options, ids, head, expected, bases, normal, updat
   if (normal !== void 0) context.fetched.sync = normal.next;
   return pushed.updated.length > 0;
 }
-function recordedPushed(ids) {
-  const episode = [...ids.values()].find((entry) => entry.suspended?.pushed !== void 0)?.suspended;
+function recordedPushed(ids, own6 = false) {
+  const recording = [...ids.values()].filter((entry) => entry.suspended?.pushed !== void 0);
+  const trusted = own6 ? recording.filter((entry) => ownEpisodes.has(entry.suspended)) : [];
+  const episode = (trusted.length > 0 ? trusted : recording)[0]?.suspended;
   if (episode?.pushed === void 0) return void 0;
   const mac = episode.pushedMac;
   return typeof mac === "string" ? { head: episode.pushed, mac } : { head: episode.pushed };
@@ -35446,6 +36693,7 @@ async function addEpisodes(context, options, ids, paths, checks, timedOut = []) 
   }
   for (const [path2, entry] of ids) if (paths.has(path2) && entry.suspended === void 0) {
     entry.suspended = { noticeId: randomUUID3(), paths: [path2], checks: [...checks], ...timedOut.length > 0 ? { timedOut: [...timedOut] } : {} };
+    ownEpisodes.add(entry.suspended);
     entry.capturedWith = VERSION2;
     clearRelease(entry);
   }
@@ -35471,6 +36719,7 @@ async function maintainSuspended(context, options) {
       return { ...pending2, code: "github-failed", ...error.status === void 0 ? {} : { status: error.status }, ...error.rateLimited ? { rateLimited: true } : {} };
     }
   }
+  await trustSignedEpisodes(context, options, ids);
   const tracked = context.fetched.tracked;
   const previous3 = context.fetched.suspended ?? null;
   if (paths.size === 0) {
@@ -35545,7 +36794,8 @@ async function maintainSuspended(context, options) {
   const pushUnverified = await unverifiedPaths(git, tracked, head, context.mapping.zones);
   if (pushUnverified.length > 0) {
     const open4 = await findOpenPullRequest(options.github, suspendedBranch(options.config), options.config.trackedBranch);
-    const pr = previous3 === null ? void 0 : (await ensurePullRequest(options.github, { head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body: withUnverifiedNote(open4?.body ?? "", pushUnverified) })).pullRequest;
+    const body3 = fitting(() => withUnverifiedNote(open4?.body ?? "", pushUnverified));
+    const pr = previous3 === null || body3 === void 0 ? void 0 : (await ensurePullRequest(options.github, { head: suspendedBranch(options.config), base: options.config.trackedBranch, title: SUSPENDED_TITLE, body: body3 })).pullRequest;
     return { paths: [...paths].sort(), checks: [], code: "head-unverified", unverified: pushUnverified, ...pr === void 0 ? {} : { pullRequest: { number: pr.number, url: pr.url } } };
   }
   const changed2 = await push2(context, options, ids, head, previous3, bases);
@@ -35559,18 +36809,14 @@ async function maintainSuspended(context, options) {
   const held = unverified.length === 0 ? "" : `
 ${unverifiedNote(unverified)}
 `;
-  const repairs = view.notes.length === 0 ? "" : `
-Images converted to links or removed:
-${view.notes.join("\n")}
-`;
-  const body2 = `Changes on hold until their checks pass.
-
-${result.paths.map((path2) => `- ${codePath(path2)}`).join("\n")}
-${repairs}${held}${earlier === null ? "" : `
+  const intro = "Changes on hold until their checks pass.";
+  const tail = `${held}${earlier === null ? "" : `
 ${earlier[0]}
 `}
 ${headNote(head, since, expected.observed)}
 `;
+  const body2 = fitting(() => suspendedPullRequestBody(intro, result.paths, view.notes, tail));
+  if (body2 === void 0) return { ...result, code: "description-too-long" };
   const { pullRequest, opened } = await ensurePullRequest(options.github, {
     head: suspendedBranch(options.config),
     base: options.config.trackedBranch,
@@ -35606,12 +36852,10 @@ ${headNote(head, since, expected.observed)}
     if (mergeInProgress(merged)) return { ...result, code: "merge-refused", status: merged.status, reason: merged.reason, waiting: true };
     const repeated = earlier !== null && Number(earlier[3]) === merged.status && earlier[4] === encodeURIComponent(merged.reason);
     const code4 = repeated ? "merge-blocked" : "merge-refused";
-    if (!repeated) await updatePullRequest(options.github, pullRequest.number, {
-      title: SUSPENDED_TITLE,
-      body: `${body2}
+    const refused = repeated ? void 0 : fitting(() => suspendedPullRequestBody(intro, result.paths, view.notes, `${tail}
 <!-- suspended merge refused: head=${head} base=${tracked} status=${merged.status} reason=${encodeURIComponent(merged.reason)} -->
-`
-    });
+`));
+    if (refused !== void 0) await updatePullRequest(options.github, pullRequest.number, { title: SUSPENDED_TITLE, body: refused });
     return { ...result, code: code4, status: merged.status, reason: merged.reason };
   }
   const misplaced = await verifyMerge(git, options.config, options.github, pullRequest.number, tracked, merged.sha);
@@ -35658,6 +36902,7 @@ async function suspendBatch(context, options, failed2, normalNumber, failures, t
   const tracked = context.fetched.tracked;
   const linear = options.state.linear;
   const ids = await readIds(git, options.state.ids);
+  await trustSignedEpisodes(context, options, ids);
   await dropUnverifiedReleases(git, ids, context.pushedKey, tracked);
   const batchTree = await mergeTree(git, failed2, tracked, void 0, ids, options.state.ids);
   const batch = await treeCommit(git, batchTree, failed2);
@@ -35681,33 +36926,32 @@ async function suspendBatch(context, options, failed2, normalNumber, failures, t
   await addEpisodes(context, options, ids, paths, checks, timedOut);
   if (joins) await noteEdits(context, options, ids, previous3, paths);
   const anchor = [...ids.values()].find((entry) => entry.suspended !== void 0);
-  if (anchor?.suspended !== void 0) anchor.suspended.paths = [...paths].sort();
+  const sortedPaths = [...paths].sort();
+  if (anchor?.suspended !== void 0) anchor.suspended.paths = [...sortedPaths];
   const normal = await commit(context, options, await git.revParse(`${tracked}^{tree}`), [failed2, tracked], SET_ASIDE_MESSAGE);
-  await checkpoint("before-suspension-push");
-  await push2(context, options, ids, head, previous3, bases, { expected: failed2, next: normal });
-  const closed = await closePullRequestAtHead(options.github, normalNumber, normal);
   const { observed } = await expectedChecks(options.github, head, [], { pushedFrom: previous3 === null ? [failed2] : [previous3, failed2] });
   const unverified = await isAncestor(git, tracked, head) ? await unverifiedPaths(git, tracked, head, context.mapping.zones) : [];
   const held = unverified.length === 0 ? "" : `${unverifiedNote(unverified)}
 
 `;
+  const body2 = suspendedPullRequestBody(`Changes on hold: ${codeNames([...checks, ...timedOut])}.`, sortedPaths, [], `
+${held}${headNote(head, /* @__PURE__ */ new Date(), observed)}
+`);
+  await checkpoint("before-suspension-push");
+  await push2(context, options, ids, head, previous3, bases, { expected: failed2, next: normal });
+  const closed = await closePullRequestAtHead(options.github, normalNumber, normal);
   const { pullRequest } = await ensurePullRequest(options.github, {
     head: suspendedBranch(options.config),
     base: options.config.trackedBranch,
     title: SUSPENDED_TITLE,
-    body: `Changes on hold: ${codeNames([...checks, ...timedOut])}.
-
-${[...paths].sort().map((path2) => `- ${codePath(path2)}`).join("\n")}
-
-${held}${headNote(head, /* @__PURE__ */ new Date(), observed)}
-`
+    body: body2
   });
   const late = timedOut.length > 0 ? { timedOut } : {};
-  return { paths: [...paths].sort(), checks, ...late, batchFailure: { head: failed2, paths: batchPaths, checks: failures, ...late }, ...!closed ? { normalClosePending: true } : {}, ...unverified.length > 0 ? { code: "head-unverified", unverified } : {}, changed: true, pullRequest: { number: pullRequest.number, url: pullRequest.url } };
+  return { paths: sortedPaths, checks, ...late, batchFailure: { head: failed2, paths: batchPaths, checks: failures, ...late }, ...!closed ? { normalClosePending: true } : {}, ...unverified.length > 0 ? { code: "head-unverified", unverified } : {}, changed: true, pullRequest: { number: pullRequest.number, url: pullRequest.url } };
 }
 
 // src/sync/recorded.ts
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 var RECORDED = /(?:^|\n)Document-recorded: (\S+) (\S+)(?=\n|$)/g;
 var CURSOR = /(?:^|\n)Capture-through: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)(?=\n|$)/;
 var CURSOR_BATCH_SIZE = 32;
@@ -35716,7 +36960,7 @@ function captureCursorTrailer(through) {
 }
 function observedDigest(document4) {
   if (document4.content === void 0) return void 0;
-  return createHash11("sha256").update(JSON.stringify([document4.content, document4.updatedAt])).digest("hex");
+  return createHash12("sha256").update(JSON.stringify([document4.content, document4.updatedAt])).digest("hex");
 }
 async function observedBlobs(git, observation, paths) {
   const blobs = /* @__PURE__ */ new Map();
@@ -35831,6 +37075,7 @@ async function writeTrackedToLinear(context, options) {
   const stopAfter = "stopAfterDocuments" in options ? options.stopAfterDocuments : testStopAfterDocuments();
   const checkpoint2 = options.checkpoint ?? ((name) => checkpoint(name));
   const newId = options.newId ?? randomUUID4;
+  const placementLimit = testPlacementLimit() ?? MIGRATION_STEPS_PER_RUN;
   const expected = { ...options.state };
   const tracked = fetched.tracked;
   const linearTip = expected.linear;
@@ -35880,6 +37125,7 @@ async function writeTrackedToLinear(context, options) {
   const signedIds = signedRepairs(ids, context.pushedKey);
   const frozen = suspendedPaths(ids);
   const plainFiles = new Map([...ids].map(([path2, entry]) => [path2, new Set(entry.plainFiles ?? [])]));
+  const holds2 = await readProvenanceHolds(git, linearTip, context.pushedKey);
   const releasing = [...ids.values()].some((entry) => entry.releaseBase !== void 0);
   for (const [path2, entry] of ids) if (entry.suspended !== void 0) result.skipped.push({ path: path2, reason: "suspended" });
   const nothingNew = await alreadyMerged(git, linearTip, tracked) || await mergedInitialRecord(git, linearTip, tracked);
@@ -35924,9 +37170,119 @@ async function writeTrackedToLinear(context, options) {
   if (containerListing === void 0) return result;
   const containers = containerListing;
   const inPlaces = new Map([...containers.values()].flat().map((document4) => [document4.id, document4]));
+  const folderTexts = /* @__PURE__ */ new Map();
+  for (const [zone, nesting] of merge.resultNesting) {
+    for (const parent of nesting.folders) if (parent.text !== void 0) folderTexts.set(inZoneOf2(zone, parent.folder), inZoneOf2(zone, parent.text));
+  }
+  const textFolders = new Map([...folderTexts].map(([folder, text6]) => [text6, folder]));
+  const folders = await readFolders(git, expected.ids);
+  const nextFolders = new Map(folders);
+  const resultFolders = parentFolders(merge.resultNesting);
+  const annotationReadme = (path2) => {
+    const folder = path2 === "README.md" ? "" : path2.endsWith("/README.md") ? path2.slice(0, -"/README.md".length) : void 0;
+    return folder !== void 0 && (merge.resultZones.has(folder) || merge.linearZones.has(folder));
+  };
+  const tipTexts = new Map([...parentFolders(merge.linearNesting)].flatMap(([folder, text6]) => text6 === void 0 ? [] : [[text6, folder]]));
+  const followed = /* @__PURE__ */ new Map();
+  followMovedFolders();
+  const restoringTexts = new Set(merge.changes.flatMap((change) => {
+    if (change.kind !== "create" || change.restore === void 0) return [];
+    const folder = textFolders.get(change.path);
+    if (folder === void 0) return [];
+    const id = nextFolders.get(folder)?.id;
+    const page = id === change.restore.id ? inPlaces.get(id) : void 0;
+    return page !== void 0 && !page.trashed && page.archivedAt === null ? [] : [change.path];
+  }));
+  const keptPages = /* @__PURE__ */ new Map();
+  const keptFolders = /* @__PURE__ */ new Map();
+  for (const change of merge.changes) {
+    const folder = change.kind === "trash" ? tipTexts.get(change.path) : void 0;
+    if (change.kind !== "trash" || folder === void 0 || !resultFolders.has(folder) || resultFolders.get(folder) !== void 0 || nextFolders.has(folder)) continue;
+    keptPages.set(change.path, folder);
+    keptFolders.set(folder, { id: change.id });
+  }
+  const leftOutTextPages = /* @__PURE__ */ new Map();
+  const heldFrom = new Map(merge.held.map((entry) => [entry.to, entry.from]));
+  for (const [folder, text6] of resultFolders) {
+    const entry = text6 === void 0 || merge.result.has(text6) ? void 0 : ids.get(text6) ?? ids.get(heldFrom.get(text6) ?? "");
+    if (entry !== void 0 && !nextFolders.has(folder) && !keptFolders.has(folder)) leftOutTextPages.set(folder, { id: entry.id });
+  }
+  const heldReservations = /* @__PURE__ */ new Map();
+  {
+    const filed = /* @__PURE__ */ new Map();
+    for (const [path2, entry] of ids) filed.set(entry.id, path2);
+    const pages = /* @__PURE__ */ new Map();
+    for (const [folder, entry] of [...nextFolders, ...keptFolders]) pages.set(entry.id, folder);
+    const reservedFor = /* @__PURE__ */ new Map();
+    for (const id of reserved.values()) reservedFor.set(id, (reservedFor.get(id) ?? 0) + 1);
+    for (const [path2, id] of [...reserved]) {
+      const file = filed.get(id);
+      const page = pages.get(id);
+      if (file !== void 0 && file !== path2 || page !== void 0 && page !== textFolders.get(path2) || (reservedFor.get(id) ?? 0) > 1) {
+        reserved.delete(path2);
+        if ((file === void 0 || file === path2) && (page === void 0 || page === textFolders.get(path2))) heldReservations.set(path2, id);
+      }
+    }
+  }
+  const madeTextPages = /* @__PURE__ */ new Map();
+  for (const change of merge.changes) {
+    if (change.kind !== "create") continue;
+    const folder = textFolders.get(change.path);
+    const id = folder === void 0 ? void 0 : reserved.get(change.path);
+    const page = id === void 0 ? void 0 : inPlaces.get(id);
+    if (folder !== void 0 && page !== void 0 && !page.trashed && page.archivedAt === null && !nextFolders.has(folder) && !keptFolders.has(folder)) madeTextPages.set(folder, { id: page.id });
+  }
+  const leftBehind = /* @__PURE__ */ new Map();
+  {
+    const wanted = /* @__PURE__ */ new Map();
+    for (const [folder, { id }] of [...nextFolders, ...keptFolders]) {
+      const seen = options.captured?.get(id);
+      if (inPlaces.has(id) || seen === void 0) continue;
+      const before = nearestZone(merge.linearZones, folder);
+      const now = nearestZone(merge.resultZones, folder);
+      if (before === void 0 || now === void 0 || JSON.stringify(placeOf(before)) === JSON.stringify(placeOf(now))) continue;
+      wanted.set(id, seen);
+    }
+    if (wanted.size > 0) {
+      for (const document4 of await linear.getDocuments([...wanted.keys()])) {
+        if (!document4.trashed && document4.archivedAt === null && sameAsCaptured(document4, wanted.get(document4.id))) leftBehind.set(document4.id, document4);
+      }
+    }
+  }
+  const placement = planPlacement({
+    zones: merge.resultZones,
+    nesting: merge.resultNesting,
+    ids: placedIds(),
+    movedFiles: movedPlainFiles(),
+    folders: new Map([...nextFolders, ...keptFolders, ...leftOutTextPages, ...madeTextPages]),
+    synchronized: new Set(merge.result.keys()),
+    listed: (place) => containers.get(containerKey(context, place)) ?? [],
+    ...options.captured === void 0 ? {} : { captured: options.captured },
+    ...options.unacceptedIds === void 0 ? {} : { unaccepted: options.unacceptedIds },
+    reservedIds: new Set(reserved.values()),
+    reserved,
+    restoringTexts,
+    newId,
+    limit: placementLimit
+  });
+  for (const [folder, id] of placement.reserve) nextFolders.set(folder, { id });
+  const intoParent = new Map(placement.reserveTexts);
+  for (const [path2, id] of intoParent) reserved.set(path2, id);
+  let placed;
+  const parentsGiven = /* @__PURE__ */ new Map();
+  const pagesArrivedUnder = /* @__PURE__ */ new Set();
+  const trashedIds = /* @__PURE__ */ new Set();
+  const madeIds = /* @__PURE__ */ new Set();
+  const movedPlaces = /* @__PURE__ */ new Set();
+  const unplacedFolders = /* @__PURE__ */ new Set();
+  let cleanupLeft = false;
+  let marksLeft = false;
+  const remarked = /* @__PURE__ */ new Set();
+  const waitingForPages = /* @__PURE__ */ new Set();
   await findGoneRestores();
   for (const path2 of merge.conflicts) if (merge.result.has(path2) || merge.linear.has(path2) || ids.has(path2)) result.skipped.push({ path: path2, reason: "conflict" });
-  for (const entry of merge.held) result.skipped.push({ path: entry.from, reason: "renamed-to-unwritable" });
+  const heldOver = merge.held.filter((entry) => ids.get(entry.from)?.overLeftOut === true);
+  for (const entry of merge.held) if (!heldOver.includes(entry)) result.skipped.push({ path: entry.from, reason: "renamed-to-unwritable" });
   await checkpoint2("after-local-merge-before-record");
   const uploads = await readUploads(git, expected.uploads, context.pushedKey);
   const resultFiles = await filesOf(git, merge.tree);
@@ -35937,15 +37293,25 @@ async function writeTrackedToLinear(context, options) {
     env: { GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email, GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email }
   });
   const creates = merge.changes.filter((change) => change.kind === "create");
-  const adoptable = await adoptableDocuments(creates.filter((change) => change.restore === void 0));
+  const adoptable = await adoptableDocuments(creates.filter((change) => change.restore === void 0 && !intoParent.has(change.path)));
+  const { held, heldIds, movedFrom } = await heldDocuments(creates);
+  const unknownProvenance = held;
   const restoresInPlace = (change) => {
     if (change.restore === void 0 || change.restore.recreate !== void 0) return false;
     const destination2 = merge.result.get(change.path);
     return containers.get(containerKey(context, destination2.place))?.some((document4) => document4.id === change.restore?.id) === true;
   };
-  const additions = creates.filter((change) => !adoptable.has(change.path) && !restoresInPlace(change)).map((change) => merge.result.get(change.path));
+  const madeWithText = new Set(placement.steps.flatMap((step) => step.kind === "create" && step.textPath !== void 0 ? [step.textPath] : []));
+  const fillsKept = (change) => intoParent.has(change.path) && !madeWithText.has(change.path);
+  const additions = creates.filter((change) => !adoptable.has(change.path) && !restoresInPlace(change) && !fillsKept(change)).map((change) => merge.result.get(change.path));
+  const passAdds = /* @__PURE__ */ new Set();
+  for (const step of placement.steps) {
+    if (step.kind !== "create" || step.textPath !== void 0) continue;
+    additions.push({ place: step.place });
+    passAdds.add(step.id);
+  }
   for (const change of merge.changes) {
-    if (change.kind !== "keep" || !change.place) continue;
+    if (change.kind !== "keep" || !change.place || passAdds.has(change.id)) continue;
     const destination2 = merge.result.get(change.to);
     const present2 = containers.get(containerKey(context, destination2.place))?.some((document4) => document4.id === change.id);
     if (!present2) additions.push(destination2);
@@ -35961,7 +37327,8 @@ async function writeTrackedToLinear(context, options) {
   const usingReserved = new Set(creates.filter((change) => !adoptable.has(change.path) && reserved.has(change.path)).map((change) => change.path));
   let unchecked;
   try {
-    const saved = [...new Set([...usingReserved].map((path2) => reserved.get(path2)))];
+    const parentIds = new Set(intoParent.values());
+    const saved = [...new Set([...usingReserved].map((path2) => reserved.get(path2)))].filter((id) => !parentIds.has(id));
     for (const id of saved) if (inPlaces.has(id)) taken.add(id);
     const unlisted = saved.filter((id) => !inPlaces.has(id));
     if (unlisted.length > 0) for (const document4 of await linear.getDocuments(unlisted, { withContent: false })) taken.add(document4.id);
@@ -35984,6 +37351,7 @@ async function writeTrackedToLinear(context, options) {
     documentIds.set(change.path, restoreId ?? adoptable.get(change.path)?.id ?? (saved !== void 0 && !taken.has(saved) ? saved : newId()));
   }
   const stored = /* @__PURE__ */ new Map();
+  const restoredBeforeMove = /* @__PURE__ */ new Map();
   for (const change of [...merge.changes, ...merge.unchanged]) if (change.kind === "keep" && change.from !== change.to) {
     const plain = plainFiles.get(change.from);
     if (plain !== void 0) {
@@ -36012,17 +37380,31 @@ async function writeTrackedToLinear(context, options) {
     documentIds.set(change.to, change.id);
   }
   const nextReserved = new Map([...reserved].filter(([path2]) => resultFiles.has(path2)));
+  const nextParked = await readParked(git, expected.ids);
   for (const change of creates) if (!adoptable.has(change.path)) nextReserved.set(change.path, documentIds.get(change.path));
   const notDone = [];
   const leftOutNew = [];
+  const leftOutOver = /* @__PURE__ */ new Set();
+  const renamedOver = [];
+  const moveOver = (from, to) => {
+    if (from !== to) {
+      nextIds.set(to, nextIds.get(from));
+      nextIds.delete(from);
+      renamedOver.push({ from, to });
+    }
+    leftOutOver.add(to);
+  };
+  for (const { from, to } of heldOver) moveOver(from, to);
+  const keepOver = (change) => moveOver(change.from, change.to);
+  const overLeftOutKept = (change) => change.kind === "keep" && change.content && nextIds.get(change.from)?.overLeftOut === true;
   const leftOutForGood = (change, error) => (error.rule === UPLOAD_TOO_LARGE || error.rule === UPLOAD_UNREADABLE && error.missingLfsObject) && newDocument(change);
-  const newDocument = (change) => change.kind === "create" && change.restore === void 0 && !adoptable.has(change.path) && change.path !== "README.md" && !change.path.endsWith("/README.md");
+  const newDocument = (change) => change.kind === "create" && change.restore === void 0 && !adoptable.has(change.path) && !annotationReadme(change.path);
   const tipUploads = cacheLost ? /* @__PURE__ */ new Map() : new Map(uploads);
   const movedTo = new Map([...merge.unchanged, ...merge.changes].flatMap((change) => change.kind === "keep" && change.from !== change.to ? [[change.from, change.to]] : []));
   const superseded = new Map(
     [...supersededBefore].map(([id, path2]) => [id, movedTo.get(path2) ?? path2]).filter(([id, path2]) => resultFiles.has(path2) && documentIds.has(path2) && documentIds.get(path2) !== id)
   );
-  for (const [path2, id] of reserved) if (documentIds.has(path2) && documentIds.get(path2) !== id) superseded.set(id, path2);
+  for (const [path2, id] of [...reserved, ...heldReservations]) if (documentIds.has(path2) && documentIds.get(path2) !== id) superseded.set(id, path2);
   const relinks = /* @__PURE__ */ new Map();
   if (superseded.size > 0 && transforms.length > 0) {
     const targets2 = new Set(superseded.values());
@@ -36067,6 +37449,7 @@ async function writeTrackedToLinear(context, options) {
   const keptSuperseded = /* @__PURE__ */ new Set();
   const nextSuperseded = () => new Map([...superseded].filter(([id, path2]) => keptSuperseded.has(id) || [...relinks].some(([document4, paths]) => paths.has(path2) && !stored.has(document4) && !result.trashed.includes(document4))));
   let written = 0;
+  let trashBodies;
   const timed = async (write, rereadAt) => {
     const done = await write();
     const window = Math.round((performance.now() - rereadAt) * 10) / 10;
@@ -36075,9 +37458,47 @@ async function writeTrackedToLinear(context, options) {
   };
   try {
     const plan = transformPlan();
-    for (const transform of transforms) await transform.prepare?.({ git, tracked: candidate, linear, plan, uploads, documentIds, plainFiles });
+    for (const transform of transforms) await transform.prepare?.({ git, tracked: candidate, linear, plan, uploads, documentIds, plainFiles, unknownProvenance });
     for (const transform of tipTransforms) await transform.prepare?.({ git, tracked: linearTip, linear: withoutUploads(linear), plan: { create: [], overwrite: [], trash: [], leftOut: [] }, uploads: tipUploads, documentIds, plainFiles });
     await findLinkedFileChanges();
+    if (placement.steps.length > 0) {
+      for (const step of placement.steps) if (step.kind === "move" && step.aside === true) park(step.id);
+      await pushIds();
+      const run = emptyPlacementRun();
+      placed = run;
+      try {
+        await runPlacement(placement, {
+          linear,
+          where: (place) => placeId(targets, place),
+          textBody: async (path2) => {
+            try {
+              return await transformBody(transforms, path2, splitFile(textOf(merge.result.get(path2))).body);
+            } catch (error) {
+              if (error instanceof LeaveOutError || error instanceof MarkdownLimitError) return void 0;
+              throw error;
+            }
+          },
+          describe: describeLinearError,
+          listed: (id) => inPlaces.get(id) ?? leftBehind.get(id),
+          captured: (id) => options.captured?.get(id),
+          park: async (id) => {
+            if (park(id)) await pushIds();
+          }
+        }, run);
+      } finally {
+        run.counts = migrationCounts(placement.plans, run.done);
+        result.failed.push(...run.failed);
+        for (const path2 of run.held) skip(path2, "edited-in-linear");
+        for (const id of run.relocated) movedPlaces.add(id);
+        if (run.done.size > 0) result.changed = true;
+      }
+    }
+    holdUnplaced();
+    const textTrash = (change) => change.kind === "trash" && tipTexts.has(change.path) && !keptPages.has(change.path);
+    const textMove = (change) => change.kind === "keep" && change.place && textFolders.has(change.to);
+    const order = (change) => textMove(change) ? 0 : textTrash(change) ? 2 : 1;
+    const depth2 = (change) => changePath(change).split("/").length;
+    merge.changes.sort((a, b) => order(a) - order(b) || (textTrash(a) ? depth2(b) - depth2(a) : textMove(a) ? depth2(a) - depth2(b) : 0));
     const changes = merge.changes;
     const stopAt = (from, reason) => {
       result.stopped = reason;
@@ -36089,6 +37510,7 @@ async function writeTrackedToLinear(context, options) {
     if (changes.length > 0) await checkpoint2("before-write");
     for (let index2 = 0; index2 < changes.length; index2 += 1) {
       const change = changes[index2];
+      for (const left of notDone) if (textMove(left)) unplacedFolders.add(textFolders.get(left.to));
       const stop = linear.stopped ?? (stopAfter !== void 0 && written >= stopAfter ? { kind: "test-threshold", documents: stopAfter } : void 0);
       if (stop !== void 0) stopAt(index2, stop);
       const path2 = changePath(change);
@@ -36110,12 +37532,14 @@ async function writeTrackedToLinear(context, options) {
         if (error instanceof DocumentTooLongError && error.field === "content") {
           result.leftOutAtWrite.push({ path: path2, rule: "content-too-long" });
           if (newDocument(change)) leftOutNew.push(change);
+          else if (overLeftOutKept(change)) keepOver(change);
           else notDone.push(change);
           continue;
         }
         if (error instanceof LeaveOutError) {
           result.leftOutAtWrite.push(error.files.length > 0 ? { path: path2, rule: error.rule, files: [...error.files] } : { path: path2, rule: error.rule });
           if (leftOutForGood(change, error)) leftOutNew.push(change);
+          else if ((error.rule === UPLOAD_TOO_LARGE || error.rule === UPLOAD_UNREADABLE && error.missingLfsObject) && overLeftOutKept(change)) keepOver(change);
           else notDone.push(change);
           continue;
         }
@@ -36126,6 +37550,43 @@ async function writeTrackedToLinear(context, options) {
           continue;
         }
         throw error;
+      }
+    }
+    await markHeldOver();
+    cleanup: for (; ; ) {
+      try {
+        await removeGoneFolders();
+      } catch (error) {
+        cleanupLeft = true;
+        if (error instanceof LinearStoppedError) result.stopped = error.reason;
+        else if (error instanceof LinearError) result.failed.push({ path: "", operation: error.operation, error: describeLinearError(error) });
+        else throw error;
+        break;
+      }
+      if (!notDone.every((change) => change.kind === "trash" && waitingForPages.has(change))) break;
+      const ready = [...waitingForPages].filter((change) => !pagesRemain(change.id));
+      if (ready.length === 0) break;
+      for (const change of ready) {
+        if (linear.stopped !== void 0) {
+          result.stopped = linear.stopped;
+          break cleanup;
+        }
+        waitingForPages.delete(change);
+        notDone.splice(notDone.indexOf(change), 1);
+        const at = result.skipped.findIndex((entry) => entry.path === change.path && entry.reason === "pages-remain");
+        if (at >= 0) result.skipped.splice(at, 1);
+        try {
+          if (await trash(change)) written += 1;
+          else notDone.push(change);
+        } catch (error) {
+          notDone.push(change);
+          if (error instanceof LinearStoppedError) {
+            result.stopped = error.reason;
+            break cleanup;
+          }
+          if (!(error instanceof LinearError)) throw error;
+          result.failed.push({ path: change.path, operation: error.operation, error: describeLinearError(error) });
+        }
       }
     }
   } catch (error) {
@@ -36140,6 +37601,7 @@ async function writeTrackedToLinear(context, options) {
     } else if (!(error instanceof StopWriting)) throw error;
   }
   if (written > 0) result.changed = true;
+  result.placement = placed?.counts ?? migrationCounts(placement.plans, /* @__PURE__ */ new Set());
   const undone = /* @__PURE__ */ new Set([
     ...notDone.flatMap(pathsOf),
     ...result.notAttempted,
@@ -36148,9 +37610,21 @@ async function writeTrackedToLinear(context, options) {
     ...result.leftOutAtWrite.map((entry) => entry.path)
   ]);
   result.conflicts = merge.marked.filter((path2) => !undone.has(path2));
-  result.decided = merge.decided.filter((entry) => !undone.has(entry.path));
+  result.decided = merge.decided.filter((entry) => !undone.has(entry.path) || entry.summary.code === "edit-wins-delete" && result.restored.includes(entry.path));
+  holdUnplaced();
+  for (const [path2, document4] of placed?.createdTexts ?? []) {
+    if (stored.has(path2)) continue;
+    stored.set(path2, { content: document4.content ?? "", sent: placed?.sentTexts.get(path2) ?? document4.content ?? "", document: document4 });
+    nextIds.set(path2, { id: document4.id });
+    result.created.push(path2);
+    const left = notDone.findIndex((change) => change.kind === "create" && change.path === path2);
+    if (left >= 0) notDone.splice(left, 1);
+    const folder = textFolders.get(path2);
+    if (folder !== void 0 && nextFolders.get(folder)?.id === document4.id) nextFolders.delete(folder);
+  }
   await checkpoint2("after-write-before-record");
-  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === 0 && pendingRepairs2.size === 0;
+  const placementLeft = placement.steps.length >= placementLimit || placement.steps.some((step) => placed?.done.has(step.id) !== true) || unplacedFolders.size > 0;
+  const allDone = notDone.length === 0 && merge.conflicts.length === 0 && merge.held.length === heldOver.length && pendingRepairs2.size === 0 && !placementLeft && !cleanupLeft && !marksLeft;
   const recorded = await record(allDone);
   if (recorded === null) {
     result.code = "state-moved";
@@ -36198,13 +37672,13 @@ async function writeTrackedToLinear(context, options) {
       if (differs) markContent(change);
     }
     if (relinked.length > 0) {
-      let held;
+      let held2;
       try {
-        held = new Map((await linear.getDocuments(relinked.map(({ change }) => change.id), { withContent: true })).map((document4) => [document4.id, document4.content]));
+        held2 = new Map((await linear.getDocuments(relinked.map(({ change }) => change.id), { withContent: true })).map((document4) => [document4.id, document4.content]));
       } catch (error) {
         if (!(error instanceof LinearError) || error instanceof LinearStoppedError) throw error;
       }
-      for (const { change, written: written2 } of relinked) if (held?.get(change.id) !== written2) markContent(change);
+      for (const { change, written: written2 } of relinked) if (held2?.get(change.id) !== written2) markContent(change);
     }
     sortChanges();
     function markContent(change) {
@@ -36215,10 +37689,55 @@ async function writeTrackedToLinear(context, options) {
       merge.changes.sort((a, b) => compare4(changePath(a), changePath(b)));
     }
   }
+  async function heldDocuments(changes) {
+    const held2 = /* @__PURE__ */ new Set();
+    const heldIds2 = /* @__PURE__ */ new Map();
+    const movedFrom2 = /* @__PURE__ */ new Map();
+    if (holds2.paths.size === 0 && holds2.ids.size === 0) return { held: held2, heldIds: heldIds2, movedFrom: movedFrom2 };
+    const hold3 = (path2, id) => {
+      held2.add(path2);
+      if (id !== void 0) heldIds2.set(path2, (heldIds2.get(path2) ?? /* @__PURE__ */ new Set()).add(id));
+    };
+    const moved = [...holds2.paths].filter((path2) => !merge.result.has(path2));
+    const heldAtRecord = moved.length === 0 ? [] : await listPaths(git, linearTip, moved);
+    const renames = /* @__PURE__ */ new Map();
+    const movedTo2 = async (path2) => {
+      let base = linearTip;
+      if (!heldAtRecord.some((entry) => entry.path === path2)) {
+        const removed = (await git.text(["rev-list", "-1", candidate, "--", `:(top,literal)${path2}`])).trim();
+        if (removed === "") return void 0;
+        base = (await git.text(["rev-parse", `${removed}^`])).trim();
+      }
+      if (!renames.has(base)) renames.set(base, await renamesBetween(git, base, candidate));
+      return renames.get(base).get(path2);
+    };
+    for (const path2 of holds2.paths) {
+      if (merge.result.has(path2)) {
+        hold3(path2);
+        continue;
+      }
+      const to = await movedTo2(path2);
+      if (to !== void 0 && merge.result.has(to)) {
+        hold3(to);
+        movedFrom2.set(to, (movedFrom2.get(to) ?? /* @__PURE__ */ new Set()).add(path2));
+      }
+    }
+    for (const [path2, entry] of ids) if (holds2.ids.has(entry.id)) hold3(path2, entry.id);
+    for (const change of merge.changes) if (change.kind === "keep" && change.from !== change.to && held2.has(change.from)) hold3(change.to, change.id);
+    for (const change of changes) {
+      const file = merge.result.get(change.path);
+      const title = file.nesting.title.normalize("NFC");
+      for (const document4 of containers.get(containerKey(context, file.place)) ?? []) {
+        if (holds2.ids.has(document4.id) && document4.title.normalize("NFC") === title) hold3(change.path, document4.id);
+      }
+    }
+    return { held: held2, heldIds: heldIds2, movedFrom: movedFrom2 };
+  }
   async function adoptableDocuments(changes) {
     const found = /* @__PURE__ */ new Map();
     if (changes.length === 0) return found;
-    const mapped = new Set([...ids.values()].map((entry) => entry.id));
+    const mapped = new Set([...ids.values(), ...folders.values()].map((entry) => entry.id));
+    const knownIds = new Map([...[...ids].map(([path2, entry]) => [path2, entry.id]), ...intoParent]);
     const byPlace = /* @__PURE__ */ new Map();
     for (const change of changes) {
       const file = merge.result.get(change.path);
@@ -36231,8 +37750,10 @@ async function writeTrackedToLinear(context, options) {
       const listed = (containers.get(containerKey(context, place)) ?? []).filter((document4) => !document4.trashed && document4.archivedAt === null);
       const oldestFirst = [...listed].sort((a, b) => compare4(a.createdAt, b.createdAt) || compare4(a.id, b.id));
       for (const path2 of paths) {
-        const title = merge.result.get(path2).title.normalize("NFC");
-        const fits = (candidate2) => !mapped.has(candidate2.id) && candidate2.title.normalize("NFC") === title;
+        const file = merge.result.get(path2);
+        const title = file.nesting.title.normalize("NFC");
+        const parentId = parentIdOf(file.nesting.parent, knownIds);
+        const fits = (candidate2) => !mapped.has(candidate2.id) && candidate2.title.normalize("NFC") === title && parentId !== void 0 && candidate2.parentId === parentId;
         const document4 = oldestFirst.find((candidate2) => candidate2.id === reserved.get(path2) && fits(candidate2)) ?? oldestFirst.find(fits);
         if (document4 !== void 0) {
           mapped.add(document4.id);
@@ -36242,11 +37763,11 @@ async function writeTrackedToLinear(context, options) {
     }
     return found;
   }
-  async function unchangedSinceCapture(held, path2) {
-    if (held.trashed || held.archivedAt !== null) return false;
+  async function unchangedSinceCapture(held2, path2) {
+    if (held2.trashed || held2.archivedAt !== null) return false;
     const synchronized = merge.linear.get(path2);
     if (synchronized !== void 0) {
-      return holdsVersion(held, synchronized, textOf(synchronized), tipTransforms, ids.get(path2));
+      return holdsVersion(held2, synchronized, textOf(synchronized), tipTransforms, ids.get(path2));
     }
     const baseline = await lastSynchronized(git, linearTip, path2, linear.facts);
     if (baseline === null) return false;
@@ -36255,19 +37776,19 @@ async function writeTrackedToLinear(context, options) {
     for (const transform of baselineTransforms) {
       await transform.prepare?.({ git, tracked: baseline.commit, linear: withoutUploads(linear), plan, uploads: tipUploads, documentIds, plainFiles });
     }
-    return holdsVersion(held, baseline.file, baseline.text, baselineTransforms);
+    return holdsVersion(held2, baseline.file, baseline.text, baselineTransforms);
   }
   function withCurrentIds(document4) {
     if (superseded.size === 0 || document4.content == null) return document4;
-    const held = document4.content;
+    const held2 = document4.content;
     let content4 = "";
     let at = 0;
-    for (const { from, to, id, path: path2 } of supersededLinks(held)) {
-      content4 += held.slice(at, from) + held.slice(from, to).replace(id, documentIds.get(path2));
+    for (const { from, to, id, path: path2 } of supersededLinks(held2)) {
+      content4 += held2.slice(at, from) + held2.slice(from, to).replace(id, documentIds.get(path2));
       at = to;
     }
-    content4 += held.slice(at);
-    return content4 === held ? document4 : { ...document4, content: content4 };
+    content4 += held2.slice(at);
+    return content4 === held2 ? document4 : { ...document4, content: content4 };
   }
   function supersededLinks(text6) {
     return linkDestinations(text6).flatMap(({ from, to, url }) => {
@@ -36276,33 +37797,54 @@ async function writeTrackedToLinear(context, options) {
       return id === void 0 || path2 === void 0 ? [] : [{ from, to, id, path: path2 }];
     });
   }
-  async function holdsVersion(held, file, text6, through, entry) {
-    const document4 = withCurrentIds(held);
-    const folder = file.path.slice(0, -(file.title.length + ".md".length)).replace(/\/$/, "");
+  function fileTitleLocation(file) {
+    const zone = file.path.slice(0, -(file.title.length + ".md".length)).replace(/\/$/, "");
+    const parent = file.nesting.parent;
+    return { folder: parent ?? zone, tail: levelUnder(parent === null ? null : parent.slice(zone === "" ? 0 : zone.length + 1)) === MAX_LEVELS };
+  }
+  function titleNamesFolder(folder, document4) {
+    const name = posix5.basename(folder);
+    const encoded = titleFolder(document4.title, !folder.includes("/"));
+    return name === encoded || name === suffixedFolder(encoded, document4.id);
+  }
+  function titleNamesDestination(document4, file) {
+    const ownFolder = textFolders.get(file.path);
+    if (ownFolder !== void 0) return titleNamesFolder(ownFolder, document4);
+    const { folder, tail } = fileTitleLocation(file);
+    return titleNamesFile(folder, document4.title, document4.id, file.path, tail);
+  }
+  async function holdsVersion(held2, file, text6, through, entry) {
+    const document4 = withCurrentIds(held2);
+    const { folder, tail } = fileTitleLocation(file);
     const occupied = new Set([...linearFiles.keys()].filter((path2) => path2 !== file.path));
-    if (document4.title.normalize("NFC") !== file.title.normalize("NFC")) {
+    const named = (at) => documentPath(at, document4.title, document4.id, occupied, file.path, void 0, tail) === file.path;
+    const ownFolder = textFolders.get(file.path) ?? tipTexts.get(file.path);
+    const movedByPass = placed?.done.has(document4.id) === true;
+    if (!movedByPass && document4.title.normalize("NFC") !== file.nesting.title.normalize("NFC")) {
       if (isUntitled(document4.title)) {
         const capturedTitle = options.captured?.get(document4.id)?.title;
         if (capturedTitle === void 0 || !isUntitled(capturedTitle)) return false;
-        if (documentPath(folder, document4.title, document4.id, occupied, file.path) !== file.path && keptPath(folder, occupied, file.path) !== file.path) return false;
-      } else if (documentPath(folder, document4.title, document4.id, occupied, file.path) !== file.path) return false;
+        if (!named(folder) && keptPath(folder, occupied, file.path) !== file.path) return false;
+      } else if (ownFolder !== void 0) {
+        if (!titleNamesFolder(ownFolder, document4)) return false;
+      } else if (!named(folder)) return false;
     }
-    if (resolves(file.place) && !inPlace(document4, file.place)) return false;
+    if (resolves(file.place) && !inPlace(document4, file.place) && !carriedBy(document4.id)) return false;
     const repair = signedIds.get(file.path)?.pullRewrite;
-    if (repair !== void 0 && createHash12("sha256").update(text6).digest("hex") === repair.hash) {
-      return createHash12("sha256").update(document4.content ?? "").digest("hex") === repair.observedHash;
+    if (repair !== void 0 && createHash13("sha256").update(text6).digest("hex") === repair.hash) {
+      return createHash13("sha256").update(document4.content ?? "").digest("hex") === repair.observedHash;
     }
     let expected2;
     try {
       expected2 = await transformBody(through, file.path, splitFile(text6).body);
     } catch (error) {
       if (!(error instanceof LeaveOutError) && !(error instanceof UploadRefusedError)) throw error;
-      return matchesVerifiedObservedBody(context.pushedKey, file.path, file.oid, entry, held);
+      return matchesVerifiedObservedBody(context.pushedKey, file.path, file.oid, entry, held2);
     }
     try {
       return sameAsLinear(document4.content ?? "", expected2);
     } catch (error) {
-      if (error instanceof MarkdownLimitError && matchesVerifiedObservedBody(context.pushedKey, file.path, file.oid, entry, held)) return true;
+      if (error instanceof MarkdownLimitError && matchesVerifiedObservedBody(context.pushedKey, file.path, file.oid, entry, held2)) return true;
       throw error;
     }
   }
@@ -36317,28 +37859,111 @@ async function writeTrackedToLinear(context, options) {
   function resolves(place) {
     return place.kind === "project" ? targets.projects.has(projectKey(place.team, place.project)) : targets.teams.has(place.team);
   }
+  function givenParent(id, otherwise) {
+    if (parentsGiven.has(id)) return parentsGiven.get(id);
+    const moved = placed?.moved.get(id);
+    return moved === void 0 ? otherwise : moved.parentId;
+  }
   function movedSinceCapture(document4) {
     const captured = options.captured?.get(document4.id);
-    return captured !== void 0 && (captured.projectId !== document4.projectId || captured.teamId !== document4.teamId);
+    if (captured === void 0) return false;
+    const parentId = givenParent(document4.id, captured.parentId);
+    if (parentId !== void 0 && document4.parentId !== parentId) return true;
+    const carried = carriedBy(document4.id);
+    return !carried && (captured.projectId !== document4.projectId || captured.teamId !== document4.teamId);
+  }
+  function carriedBy(id) {
+    const seen = /* @__PURE__ */ new Set();
+    for (let at = id; at !== null && at !== void 0 && !seen.has(at); at = inPlaces.get(at)?.parentId) {
+      if (movedPlaces.has(at)) return true;
+      seen.add(at);
+    }
+    return false;
+  }
+  function pagesRemain(id) {
+    if (pagesArrivedUnder.has(id)) return true;
+    if ([...nextParked.values()].includes(id) && [...parkedNow().values()].includes(id)) return true;
+    const parentOf3 = (document4) => givenParent(document4.id, document4.parentId);
+    return [...inPlaces.values()].some((document4) => !document4.trashed && document4.archivedAt === null && !trashedIds.has(document4.id) && parentOf3(document4) === id) || [...parentsGiven].some(([child, parent]) => parent === id && !trashedIds.has(child));
   }
   function inPlace(document4, place) {
     const where = placeId(targets, place);
     return "projectId" in where ? document4.projectId === where.projectId : document4.projectId === null && document4.teamId === where.teamId;
   }
+  function holdUnplaced() {
+    headingPages();
+    const unplaced = [
+      ...placement.steps.filter((step) => placed?.done.has(step.id) !== true).map((step) => ({ folder: step.kind === "create" ? step.folder : step.path, id: step.id })),
+      ...placement.deferred.map((folder) => ({ folder, id: void 0 }))
+    ];
+    for (const { folder, id } of unplaced) {
+      if (!resultFolders.has(folder)) continue;
+      unplacedFolders.add(folder);
+      const old = followed.get(folder);
+      const entry = nextFolders.get(folder);
+      if (old !== void 0 && entry !== void 0 && (id === void 0 || entry.id === id)) {
+        nextFolders.delete(folder);
+        nextFolders.set(old, entry);
+      }
+    }
+  }
+  function headingPages() {
+    for (const step of placement.steps) {
+      if (step.kind !== "create" || step.textPath === void 0 || placed?.done.has(step.id) !== true || placed.createdTexts.has(step.textPath)) continue;
+      if (![...nextIds.values()].some((entry) => entry.id === step.id)) nextFolders.set(step.folder, { id: step.id });
+    }
+  }
   async function apply(change) {
     if (change.kind === "trash") return trash(change);
+    const to = changePath(change);
+    if ((change.kind === "create" || change.from !== change.to) && [...unplacedFolders].some((folder) => to.startsWith(`${folder}/`) || textFolders.get(to) === folder)) return skip(to, "parent-waiting");
     if (change.kind === "keep") return keep(change);
     return create(change);
   }
+  async function trashBody(id) {
+    if (trashBodies === void 0) {
+      const ids2 = merge.changes.flatMap((change) => change.kind === "trash" && !options.blockedIds?.has(change.id) ? [change.id] : []);
+      try {
+        trashBodies = new Map((await linear.getDocuments(ids2, { withContent: true })).map((document4) => [document4.id, document4]));
+      } catch (error) {
+        if (!(error instanceof LinearError) || error instanceof LinearStoppedError) throw error;
+        trashBodies = /* @__PURE__ */ new Map();
+      }
+    }
+    const body2 = trashBodies.get(id);
+    trashBodies.delete(id);
+    return body2 ?? await linear.getDocument(id, { withContent: true });
+  }
   async function trash(change) {
     if (options.blockedIds?.has(change.id)) return skip(change.path, "capture-blocked");
-    const document4 = await linear.getDocument(change.id, { withContent: true });
-    const rereadAt = performance.now();
+    const kept = keptPages.get(change.path);
+    if (kept !== void 0) {
+      if (!await keepPage(change)) return false;
+      nextIds.delete(change.path);
+      nextFolders.set(kept, { id: change.id });
+      return true;
+    }
+    if (pagesRemain(change.id)) {
+      waitingForPages.add(change);
+      return skip(change.path, "pages-remain");
+    }
+    const document4 = await trashBody(change.id);
     if (document4 !== null && !document4.trashed && document4.archivedAt === null) {
       if (movedSinceCapture(document4) || !await unchangedSinceCapture(document4, change.path)) return skip(change.path, "edited-in-linear");
-      await checkpoint2("after-reread-before-write");
-      await timed(() => linear.trashDocument(change.id), rereadAt);
+      const checked = await linear.getDocument(change.id, { withLiveChildren: true });
+      const rereadAt = performance.now();
+      if (checked !== null && !checked.trashed && checked.archivedAt === null) {
+        if (!sameAsCaptured(checked, document4)) return skip(change.path, "edited-in-linear");
+        if (checked.hasLiveChildren) {
+          pagesArrivedUnder.add(change.id);
+          waitingForPages.add(change);
+          return skip(change.path, "pages-remain");
+        }
+        await checkpoint2("after-reread-before-write");
+        await timed(() => linear.trashDocument(change.id), rereadAt);
+      }
     }
+    trashedIds.add(change.id);
     forgetEntry(change.path);
     result.trashed.push(change.path);
     return true;
@@ -36349,14 +37974,23 @@ async function writeTrackedToLinear(context, options) {
     let readBack;
     let refreshed;
     if (change.content) patch.content = await transformBody(transforms, change.to, splitFile(textOf(file)).body);
-    if (change.title) patch.title = file.title.normalize("NFC");
-    if (change.place) Object.assign(patch, placePatch(file.place));
+    const folderPage = textFolders.has(change.to);
+    const changesPosition = change.place || !folderPage && (change.title || change.parent);
+    if (changesPosition) {
+      const parentId = parentIdOf(file.nesting.parent, documentIds);
+      if (parentId === void 0) return skip(change.to, "parent-waiting");
+      if (change.place) Object.assign(patch, parentId === null ? { ...placePatch(file.place), parentDocumentId: null } : { parentDocumentId: parentId });
+      else patch.parentDocumentId = parentId;
+    }
     const document4 = await linear.getDocument(change.id, { withContent: true });
     const rereadAt = performance.now();
     if (document4 === null || document4.trashed || document4.archivedAt !== null) return skip(change.to, "missing-in-linear");
     if (movedSinceCapture(document4)) return skip(change.to, "edited-in-linear");
-    const holds2 = (patch.content === void 0 || document4.content != null && storedAs(document4.content, patch.content)) && (patch.title === void 0 || document4.title.normalize("NFC") === patch.title) && (!resolves(file.place) || inPlace(document4, file.place));
-    if (holds2) {
+    const renamed2 = change.title && posix5.basename(change.from) !== posix5.basename(change.to);
+    if (changesPosition && (renamed2 || !titleNamesDestination(document4, file))) patch.title = file.nesting.title.normalize("NFC");
+    if (folderPage && !change.place && (change.title || change.parent) && !placedAsFile(document4, file)) return skip(change.to, "parent-waiting");
+    const holds3 = (patch.content === void 0 || document4.content != null && storedAs(document4.content, patch.content)) && (patch.title === void 0 || document4.title.normalize("NFC") === patch.title) && (patch.parentDocumentId === void 0 || document4.parentId === patch.parentDocumentId) && (!resolves(file.place) || inPlace(document4, file.place));
+    if (holds3) {
       if (patch.content !== void 0) {
         stored.set(change.to, { content: document4.content ?? "", sent: patch.content, document: document4 });
         readBack = document4;
@@ -36367,7 +38001,16 @@ async function writeTrackedToLinear(context, options) {
       const recorded2 = ids.get(change.from);
       const blob = linearFiles.get(change.from);
       const observed = blob !== void 0 && matchesVerifiedObservedBody(context.pushedKey, change.from, blob, recorded2, document4);
-      const updated = await timed(() => linear.updateDocument(change.id, patch, observed), rereadAt);
+      let written2;
+      const write = async () => {
+        written2 = await timed(() => linear.updateDocument(change.id, patch, observed), rereadAt);
+      };
+      if (folderPage && change.place && typeof patch.parentDocumentId === "string") {
+        if (!await moveFitting(change.id, patch.parentDocumentId, write)) return skip(change.to, "parent-waiting");
+      } else await write();
+      const updated = written2;
+      if (patch.parentDocumentId !== void 0) parentsGiven.set(change.id, patch.parentDocumentId);
+      if (change.place) movedPlaces.add(change.id);
       if (patch.content !== void 0) {
         stored.set(change.to, { content: updated.content ?? "", sent: patch.content, document: updated });
         readBack = updated;
@@ -36382,6 +38025,8 @@ async function writeTrackedToLinear(context, options) {
     nextIds.delete(change.from);
     let next = entry !== void 0 && entry.id === change.id ? { ...entry } : { id: change.id };
     if (change.content) {
+      delete next.overLeftOut;
+      delete next.gitConflict;
       delete next.pullRewrite;
       delete next.observedDigest;
       delete next.observedMac;
@@ -36396,7 +38041,11 @@ async function writeTrackedToLinear(context, options) {
     return true;
   }
   async function create(change) {
+    const pageId = intoParent.get(change.path);
+    if (pageId !== void 0 && (change.restore === void 0 || pageId === change.restore.id)) return fillPage(change, pageId);
     const file = merge.result.get(change.path);
+    const parentId = parentIdOf(file.nesting.parent, documentIds);
+    if (parentId === void 0) return skip(change.path, "parent-waiting");
     const body2 = await transformBody(transforms, change.path, splitFile(textOf(file)).body);
     const id = documentIds.get(change.path);
     const listed = adoptable.get(change.path);
@@ -36412,14 +38061,14 @@ async function writeTrackedToLinear(context, options) {
     let changedBeforeRead = false;
     if (existing !== null) {
       const adopted = existing;
-      if (!inPlace(adopted, file.place) || adopted.title.normalize("NFC") !== file.title.normalize("NFC")) return skip(change.path, "edited-in-linear");
-      const held = withCurrentIds(adopted);
-      if (!sameAsLinear(held.content ?? "", body2)) {
+      if (!inPlace(adopted, file.place) || adopted.parentId !== parentId || adopted.title.normalize("NFC") !== file.nesting.title.normalize("NFC")) return skip(change.path, "edited-in-linear");
+      const held2 = withCurrentIds(adopted);
+      if (!sameAsLinear(held2.content ?? "", body2)) {
         for (const { id: id2 } of supersededLinks(adopted.content ?? "")) keptSuperseded.add(id2);
         return skip(change.path, "edited-in-linear");
       }
       document4 = adopted;
-      if (held !== adopted) {
+      if (held2 !== adopted) {
         await checkpoint2("after-reread-before-write");
         document4 = await timed(() => linear.updateDocument(adopted.id, { content: body2 }), rereadAt);
       }
@@ -36427,7 +38076,8 @@ async function writeTrackedToLinear(context, options) {
     } else {
       try {
         const sameContent = (stored2, sent) => sameAsLinear(stored2, sent) || stored2 === fixText(sent);
-        document4 = await linear.createDocument(placeId(targets, file.place), { id, title: file.title.normalize("NFC"), content: body2 }, { sameContent });
+        const input = { id, title: file.nesting.title.normalize("NFC"), content: body2, ...parentId === null ? {} : { parentDocumentId: parentId } };
+        document4 = await linear.createDocument(placeId(targets, file.place), input, { sameContent });
       } catch (error) {
         if (!(error instanceof LinearCreateEditedError)) throw error;
         if (!error.contentAsSent) {
@@ -36441,6 +38091,7 @@ async function writeTrackedToLinear(context, options) {
     }
     stored.set(change.path, { content: document4.content ?? "", sent: body2, document: document4 });
     nextIds.set(change.path, { id: document4.id });
+    madeIds.add(document4.id);
     result.created.push(change.path);
     if (!changedBeforeRead) await reconcileMark(change.path, document4);
     return true;
@@ -36451,18 +38102,44 @@ async function writeTrackedToLinear(context, options) {
     const before = seen ?? inPlaces.get(removed.id);
     if (before === void 0) return skip(change.path, "missing-in-linear");
     if (seen === void 0 && !removed.trashed && removed.archivedAt === null || !unchangedSince(removed, before)) return skip(change.path, "edited-in-linear");
+    const parentId = parentIdOf(file.nesting.parent, documentIds);
+    if (parentId === void 0) return skip(change.path, "parent-waiting");
     if (removed.trashed || removed.archivedAt !== null) {
       const refusal = lengthRefusal({ content: body2 }, linear.facts);
       if (refusal !== void 0) throw new DocumentTooLongError("UpdateDocument", refusal);
       await linear.restoreDocument(removed.id);
+      result.changed = true;
       const restored = await linear.getDocument(removed.id, { withContent: true });
       rereadAt = performance.now();
       if (restored === null || restored.trashed || restored.archivedAt !== null) return skip(change.path, "missing-in-linear");
-      if (restored.title !== removed.title || restored.projectId !== removed.projectId || restored.teamId !== removed.teamId || restored.content !== removed.content) return skip(change.path, "edited-in-linear");
+      if (restored.title !== removed.title || restored.projectId !== removed.projectId || restored.teamId !== removed.teamId || restored.parentId !== removed.parentId || restored.content !== removed.content) return skip(change.path, "edited-in-linear");
+      const source = change.restore?.from;
+      const inTargetPlace = inPlace(restored, file.place);
+      const contentMatches = storedAs(restored.content ?? "", body2);
+      if (source !== void 0 && inPlaces.has(removed.id) && textFolders.has(change.path) && (inTargetPlace || contentMatches) && (restored.parentId !== parentId || restored.title.normalize("NFC") !== file.nesting.title.normalize("NFC") || !inTargetPlace)) {
+        let document5 = restored;
+        if (!contentMatches) {
+          await checkpoint2("after-reread-before-write");
+          document5 = await timed(() => linear.updateDocument(restored.id, { content: body2 }), rereadAt);
+        }
+        restoredBeforeMove.set(source, { path: change.path, sent: body2, document: document5 });
+        result.restored.push(change.path);
+        return skip(change.path, "parent-waiting");
+      }
     }
+    const where = parentId === null ? { ...placePatch(file.place), parentDocumentId: null } : { parentDocumentId: parentId };
     await checkpoint2("after-reread-before-write");
-    const document4 = await timed(() => linear.updateDocument(removed.id, { content: body2, title: file.title.normalize("NFC"), ...placePatch(file.place) }), rereadAt);
+    let written2;
+    const write = async () => {
+      written2 = await timed(() => linear.updateDocument(removed.id, { content: body2, title: file.nesting.title.normalize("NFC"), ...where }), rereadAt);
+    };
+    if (textFolders.has(change.path) && where.parentDocumentId !== null) {
+      if (!await moveFitting(removed.id, where.parentDocumentId, write)) return skip(change.path, "parent-waiting");
+    } else await write();
+    const document4 = written2;
+    parentsGiven.set(removed.id, where.parentDocumentId);
     result.restored.push(change.path);
+    madeIds.add(document4.id);
     stored.set(change.path, { content: document4.content ?? "", sent: body2, document: document4 });
     const previous3 = nextIds.get(change.path);
     const entry = previous3?.id === document4.id ? { ...previous3 } : { id: document4.id };
@@ -36515,17 +38192,367 @@ async function writeTrackedToLinear(context, options) {
     const written2 = stored.get(path2);
     if (written2 !== void 0 && updated !== void 0 && matchesObservedBody(updated, document4)) written2.document = updated;
   }
+  async function markHeldOver() {
+    const over = [...nextIds].filter(([path2, entry]) => entry.overLeftOut === true && !stored.has(path2));
+    if (over.length === 0) return;
+    const gitFiles = new Map((await listTree(git, tracked)).filter((file) => file.type === "blob").map((file) => [file.path, file.oid]));
+    const held2 = over.filter(([path2]) => gitFiles.has(path2));
+    const texts2 = await readBlobs(git, held2.map(([path2]) => gitFiles.get(path2)));
+    const tipPaths = new Map([...ids].map(([path2, entry]) => [entry.id, path2]));
+    for (const [path2, found] of held2) {
+      const gitConflict = heldGitConflict(texts2.get(gitFiles.get(path2)).toString("utf8")) ?? found.gitConflict === true;
+      const entry = { ...found };
+      if (gitConflict) entry.gitConflict = true;
+      else delete entry.gitConflict;
+      nextIds.set(path2, entry);
+      const notice = entry.saved?.notice;
+      const marked = notice?.kind === "conflict" && notice.posted;
+      if (entry.suspended !== void 0 || notice?.kind === "blocked" || (gitConflict ? marked : notice?.kind !== "conflict")) continue;
+      const listed = inPlaces.get(entry.id);
+      if (listed === void 0 || listed.trashed || listed.archivedAt !== null || options.unacceptedIds?.has(entry.id) === true) continue;
+      let document4 = null;
+      try {
+        document4 = await linear.getDocument(entry.id, { withContent: true });
+        if (document4 === null || document4.content === void 0 || movedSinceCapture(document4) || document4.projectId !== listed.projectId || document4.teamId !== listed.teamId) continue;
+        await reconcileDocumentMark({
+          document: document4,
+          entry,
+          linear,
+          gitConflict,
+          ...decorationFollower(path2, document4, tipPaths.get(entry.id)),
+          onConflictNotice: (change) => result.conflictNotices[change].push(path2),
+          persistEntry: persistMark(path2)
+        });
+      } catch (error) {
+        if (error instanceof MarkdownLimitError) continue;
+        if (!(error instanceof LinearError)) throw error;
+        marksLeft = true;
+        if (error instanceof LinearStoppedError) {
+          result.stopped = error.reason;
+          return;
+        }
+        result.failed.push({ path: path2, operation: error.operation, error: describeLinearError(error) });
+      }
+      if (document4 !== null && document4.content !== void 0) await followObservation(path2, document4, tipPaths.get(entry.id));
+    }
+  }
+  async function clearKeptMark(change, document4, heading2) {
+    const entry = nextIds.get(change.path);
+    if (entry?.saved === void 0) return;
+    let outcome2;
+    try {
+      outcome2 = await reconcileDocumentMark({
+        // The mark is planned for the text the page is about to hold.
+        document: { ...document4, content: heading2 },
+        entry,
+        linear,
+        ...decorationFollower(change.path, document4, change.path),
+        onConflictNotice: (notice) => result.conflictNotices[notice].push(change.path),
+        persistEntry: persistMark(change.path)
+      });
+    } catch (error) {
+      if (error instanceof LinearError && !(error instanceof LinearStoppedError)) await followObservation(change.path, document4, change.path);
+      throw error;
+    }
+    if (outcome2.updated || outcome2.commented) await followObservation(change.path, document4, change.path);
+  }
+  async function followObservation(path2, before, tipPath) {
+    if (!followsObservation(before, tipPath)) return;
+    let after;
+    try {
+      after = await linear.getDocument(before.id, { withContent: true });
+    } catch (error) {
+      if (!(error instanceof LinearError)) throw error;
+      marksLeft = true;
+      if (error instanceof LinearStoppedError) result.stopped = error.reason;
+      return;
+    }
+    if (after !== null) observe(path2, before, after);
+  }
+  function persistMark(path2) {
+    return async (next) => {
+      const current = nextIds.get(path2);
+      nextIds.set(path2, remarked.has(next.id) && current !== void 0 ? { ...next, observedDigest: current.observedDigest, observedMac: void 0 } : next);
+      await pushIds();
+    };
+  }
+  function followsObservation(before, tipPath) {
+    const tipBlob = tipPath === void 0 ? void 0 : linearFiles.get(tipPath);
+    return tipPath !== void 0 && tipBlob !== void 0 && matchesVerifiedObservedBody(context.pushedKey, tipPath, tipBlob, ids.get(tipPath), before);
+  }
+  function observe(path2, before, after) {
+    if (after.content === void 0 || after.updatedAt === before.updatedAt || !matchesObservedBody(after, before)) return;
+    nextIds.set(path2, { ...nextIds.get(path2), observedDigest: observedDigest(after), observedMac: void 0 });
+    remarked.add(before.id);
+  }
+  function decorationFollower(path2, before, tipPath) {
+    if (!followsObservation(before, tipPath)) return {};
+    return { includeUpdatedBody: true, onDecorated: async (updated) => observe(path2, before, updated) };
+  }
   function forgetEntry(path2) {
     const entry = nextIds.get(path2);
     if (entry !== void 0 && releasedHold(entry)) return;
     nextIds.delete(path2);
   }
+  function park(id) {
+    const parentId = givenParent(id, inPlaces.get(id)?.parentId);
+    if (parentId === null || parentId === void 0 || nextParked.get(id) === parentId) return false;
+    nextParked.set(id, parentId);
+    return true;
+  }
+  function parkedNow() {
+    const top = topInGit();
+    const gone = (id) => {
+      const page = inPlaces.get(id);
+      return page !== void 0 && (page.trashed || page.archivedAt !== null);
+    };
+    return new Map([...nextParked].filter(([id]) => !trashedIds.has(id) && (placed?.detaching.has(id) === true || !gone(id) && givenParent(id, inPlaces.get(id)?.parentId) === null && !top.has(id))));
+  }
+  function topInGit() {
+    const top = /* @__PURE__ */ new Set();
+    const there = (id, place, named) => {
+      const page = placed?.moved.get(id) ?? inPlaces.get(id);
+      if (page !== void 0 && resolves(place) && inPlace(page, place) && named(page)) top.add(id);
+    };
+    for (const [path2, file] of merge.result) {
+      const id = documentIds.get(path2);
+      if (id !== void 0 && file.nesting.parent === null) there(id, file.place, (page) => titledAsFile(page, file));
+    }
+    for (const [zone, nesting] of merge.resultNesting) {
+      for (const folder of nesting.folders) {
+        if (folder.parent !== null) continue;
+        const path2 = inZoneOf2(zone, folder.folder);
+        const text6 = folderTexts.get(path2);
+        const id = text6 !== void 0 && merge.result.has(text6) ? documentIds.get(text6) : (nextFolders.get(path2) ?? keptFolders.get(path2) ?? leftOutTextPages.get(path2) ?? madeTextPages.get(path2))?.id;
+        const owner = nearestZone(merge.resultZones, path2);
+        if (id !== void 0 && owner !== void 0) there(id, placeOf(owner), (page) => page.title.normalize("NFC") === folder.title.normalize("NFC") || titleNamesFolder(path2, page));
+      }
+    }
+    return top;
+  }
   async function pushIds() {
     for (const path2 of nextIds.keys()) nextReserved.delete(path2);
-    const next = await commitIds(git, expected.ids, nextIds, identity, { message: IDS_MESSAGE, reserved: nextReserved, superseded: nextSuperseded() });
+    const next = await commitIds(git, expected.ids, nextIds, identity, { message: IDS_MESSAGE, reserved: nextReserved, superseded: nextSuperseded(), folders: nextFolders, parked: nextParked });
     const pushed = await pushAtomic(git, options.config, [{ ref: stateRef(options.config, "ids"), expected: expected.ids, next }]);
     if (!pushed.ok) throw new StateMovedError();
     expected.ids = next;
+  }
+  async function keepPage(change) {
+    const document4 = await linear.getDocument(change.id, { withContent: true });
+    const rereadAt = performance.now();
+    if (document4 === null || document4.trashed || document4.archivedAt !== null) return skip(change.path, "missing-in-linear");
+    if (movedSinceCapture(document4) || !await unchangedSinceCapture(document4, change.path)) return skip(change.path, "edited-in-linear");
+    const heading2 = generatedHeading(document4.title);
+    await clearKeptMark(change, document4, heading2);
+    if (!isGeneratedHeading(document4.title, document4.content ?? "")) {
+      await checkpoint2("after-reread-before-write");
+      await timed(() => linear.updateDocument(change.id, { content: heading2 }), rereadAt);
+    }
+    result.updated.push(change.path);
+    return true;
+  }
+  function parentFolders(nesting) {
+    const found = /* @__PURE__ */ new Map();
+    for (const [zone, { folders: parents }] of nesting) {
+      for (const parent of parents) found.set(inZoneOf2(zone, parent.folder), parent.text === void 0 ? void 0 : inZoneOf2(zone, parent.text));
+    }
+    return found;
+  }
+  function followMovedFolders() {
+    const moves2 = [...merge.changes, ...merge.unchanged].filter((change) => change.kind === "keep" && change.from !== change.to);
+    for (const [folder, entry] of [...nextFolders]) {
+      if (resultFolders.has(folder)) continue;
+      const targets2 = /* @__PURE__ */ new Set();
+      for (const move of moves2) {
+        if (!move.from.startsWith(`${folder}/`)) continue;
+        const rest = move.from.slice(folder.length + 1);
+        targets2.add(move.to.endsWith(`/${rest}`) ? move.to.slice(0, -(rest.length + 1)) : "\0");
+      }
+      const [target] = targets2;
+      const text6 = target === void 0 ? void 0 : resultFolders.get(target);
+      if (targets2.size !== 1 || target === void 0 || !resultFolders.has(target) || text6 !== void 0 && ids.has(text6) || nextFolders.has(target)) continue;
+      nextFolders.delete(folder);
+      nextFolders.set(target, entry);
+      followed.set(target, folder);
+    }
+  }
+  function textPageOf(folder) {
+    const text6 = resultFolders.get(folder);
+    if (text6 === void 0 || !merge.result.has(text6) || creates.some((change) => change.path === text6)) return void 0;
+    const id = documentIds.get(text6);
+    return id !== void 0 && id !== nextFolders.get(folder)?.id && pageExists(id) ? id : void 0;
+  }
+  async function removeGoneFolders() {
+    const held2 = new Set([...followed].filter(([to]) => unplacedFolders.has(to)).map(([, from]) => from));
+    const gone = [...nextFolders.keys()].filter((folder) => !held2.has(folder) && (!resultFolders.has(folder) || textPageOf(folder) !== void 0)).sort((a, b) => b.split("/").length - a.split("/").length || compare4(a, b));
+    if (gone.length === 0) return;
+    const listing = await readContainerDocuments(context);
+    const all2 = [...listing.values()].flat();
+    const kept = (folder, reason) => {
+      if (!result.skipped.some((entry) => entry.path === `${folder}/` && entry.reason === reason)) skip(`${folder}/`, reason);
+    };
+    const parkedPages = [...parkedNow()];
+    for (const folder of gone) {
+      const id = nextFolders.get(folder).id;
+      const replaced = resultFolders.has(folder);
+      const page = all2.find((document4) => document4.id === id);
+      const parkedUnder = parkedPages.some(([page2, parent]) => parent === id && !trashedIds.has(page2));
+      if (page !== void 0 && (parkedUnder || all2.some((document4) => document4.parentId === id && !document4.trashed && document4.archivedAt === null && !trashedIds.has(document4.id)))) {
+        kept(folder, "pages-remain");
+        continue;
+      }
+      const path2 = `${folder}/`;
+      const at = result.skipped.findIndex((entry) => entry.path === path2 && entry.reason === "pages-remain");
+      if (at >= 0) result.skipped.splice(at, 1);
+      if (page !== void 0 && !page.trashed && page.archivedAt === null) {
+        const read = await linear.getDocument(id, { withContent: true, withLiveChildren: true });
+        if (read !== null && !read.trashed && read.archivedAt === null) {
+          if (!isGeneratedHeading(read.title, read.content ?? "")) {
+            if (replaced) kept(folder, "edited-in-linear");
+            continue;
+          }
+          const seen = placed?.moved.get(id) ?? options.captured?.get(id);
+          if (options.unacceptedIds?.has(id) === true || movedSinceCapture(read) || seen !== void 0 && read.title !== seen.title || read.title !== page.title || read.parentId !== page.parentId || read.projectId !== page.projectId || read.teamId !== page.teamId) {
+            kept(folder, "edited-in-linear");
+            continue;
+          }
+          if (read.hasLiveChildren) {
+            kept(folder, "pages-remain");
+            continue;
+          }
+          await linear.trashDocument(id);
+          trashedIds.add(id);
+          result.trashed.push(path2);
+        }
+      }
+      nextFolders.delete(folder);
+    }
+  }
+  function parentIdOf(folder, textIds) {
+    if (folder === null) return null;
+    const text6 = folderTexts.get(folder);
+    const id = text6 !== void 0 && merge.result.has(text6) ? textIds.get(text6) : nextFolders.get(folder)?.id ?? keptFolders.get(folder)?.id ?? leftOutTextPages.get(folder)?.id;
+    return id !== void 0 && pageExists(id) ? id : void 0;
+  }
+  function pageExists(id) {
+    if (trashedIds.has(id)) return false;
+    if (madeIds.has(id) || placed?.done.has(id) === true) return true;
+    const listed = inPlaces.get(id);
+    return listed !== void 0 && !listed.trashed && listed.archivedAt === null;
+  }
+  function placedAsFile(document4, file) {
+    return document4.parentId === parentIdOf(file.nesting.parent, documentIds) && titledAsFile(document4, file);
+  }
+  function titledAsFile(document4, file) {
+    if (document4.title.normalize("NFC") === file.nesting.title.normalize("NFC")) return true;
+    if (!isUntitled(document4.title)) return titleNamesDestination(document4, file);
+    const ownFolder = textFolders.get(file.path);
+    if (ownFolder !== void 0) return titleNamesFolder(ownFolder, document4);
+    const { folder, tail } = fileTitleLocation(file);
+    return documentPath(folder, document4.title, document4.id, /* @__PURE__ */ new Set(), file.path, void 0, tail) === file.path;
+  }
+  function placedIds() {
+    const kept = /* @__PURE__ */ new Map();
+    for (const [path2, entry] of ids) if (merge.result.has(path2)) kept.set(path2, entry.id);
+    for (const change of [...merge.changes, ...merge.unchanged]) {
+      if (change.kind !== "keep") continue;
+      if (change.place && !textFolders.has(change.to) || (change.title || change.parent) && !textFolders.has(change.to)) kept.delete(change.to);
+      else kept.set(change.to, change.id);
+    }
+    for (const change of merge.changes) if (change.kind === "create") kept.delete(change.path);
+    return kept;
+  }
+  async function moveFitting(id, parentId, move) {
+    const listing = [...(await readContainerDocuments(context)).values()].flat();
+    const tree = new PageTree(listing.map((document4) => ({ id: document4.id, parentId: document4.parentId, title: document4.title, live: !document4.trashed && document4.archivedAt === null })));
+    const ends = pageEnds(new Map(listing.map((document4) => [document4.id, document4])));
+    const fit = async (page, parent, apply2) => {
+      const cut = tree.cut(page, tree.levelUnder(parent));
+      if (cut.some((below) => !ends.has(below))) return false;
+      if (cut.map(park).some(Boolean)) await pushIds();
+      for (const below of cut) {
+        await linear.updateDocument(below, { parentDocumentId: null });
+        parentsGiven.set(below, null);
+        tree.put(below, null, tree.titleOf(below));
+      }
+      await apply2();
+      tree.put(page, parent, tree.titleOf(page) ?? "");
+      for (const below of cut) {
+        const end2 = ends.get(below);
+        if (end2 === void 0 || end2 === "gone") continue;
+        const placed2 = await fit(below, end2.parentId, async () => {
+          await linear.updateDocument(below, { title: end2.title, parentDocumentId: end2.parentId });
+          parentsGiven.set(below, end2.parentId);
+        });
+        if (!placed2) skip(end2.path, "parent-waiting");
+      }
+      return true;
+    };
+    return fit(id, parentId, move);
+  }
+  function pageEnds(now) {
+    const ends = /* @__PURE__ */ new Map();
+    const settled = (id, title) => {
+      const page = now.get(id);
+      if (page === void 0 || page.trashed || page.archivedAt !== null || movedSinceCapture(page) || options.unacceptedIds?.has(id) === true) return false;
+      const seen = placed?.moved.get(id) ?? options.captured?.get(id) ?? inPlaces.get(id);
+      const named = page.title.normalize("NFC");
+      return named === title || seen === void 0 || named === seen.title.normalize("NFC");
+    };
+    for (const [path2, file] of merge.result) {
+      const id = documentIds.get(path2);
+      const page = id === void 0 ? void 0 : now.get(id);
+      const title = page !== void 0 && titleNamesDestination(page, file) ? page.title : file.nesting.title.normalize("NFC");
+      const parentId = id === void 0 || !settled(id, title) ? void 0 : parentIdOf(file.nesting.parent, documentIds);
+      if (id !== void 0 && parentId !== void 0) ends.set(id, { parentId, title, path: path2 });
+    }
+    for (const [zone, nesting] of merge.resultNesting) {
+      const inZone2 = (folder) => zone === "" ? folder : `${zone}/${folder}`;
+      for (const folder of nesting.folders) {
+        const id = nextFolders.get(inZone2(folder.folder))?.id ?? keptFolders.get(inZone2(folder.folder))?.id;
+        const parentId = id === void 0 || ends.has(id) || !settled(id, folder.title) ? void 0 : parentIdOf(folder.parent === null ? null : inZone2(folder.parent), documentIds);
+        if (id !== void 0 && parentId !== void 0) ends.set(id, { parentId, title: folder.title, path: `${inZone2(folder.folder)}/` });
+      }
+    }
+    for (const [folder, { id }] of nextFolders) if (!resultFolders.has(folder) && !ends.has(id) && settled(id)) ends.set(id, "gone");
+    return ends;
+  }
+  function movedPlainFiles() {
+    const moved = /* @__PURE__ */ new Map();
+    for (const change of [...merge.changes, ...merge.unchanged]) {
+      if (change.kind === "keep" && (change.place || change.title || change.parent) && !textFolders.has(change.to)) moved.set(change.to, change.id);
+    }
+    return moved;
+  }
+  async function fillPage(change, id) {
+    const file = merge.result.get(change.path);
+    const body2 = await transformBody(transforms, change.path, splitFile(textOf(file)).body);
+    let document4 = placed?.createdTexts.get(change.path);
+    if (document4 !== void 0) result.created.push(change.path);
+    else {
+      if (!inPlaces.has(id) && placed?.moved.has(id) !== true && placed?.done.has(id) !== true && !madeIds.has(id)) return skip(change.path, "parent-waiting");
+      const page = await linear.getDocument(id, { withContent: true });
+      const rereadAt = performance.now();
+      if (page === null || page.trashed || page.archivedAt !== null) return skip(change.path, "missing-in-linear");
+      const listed = placed?.moved.get(id) ?? inPlaces.get(id);
+      const carried = carriedBy(page.id);
+      if (movedSinceCapture(page) || listed !== void 0 && (page.parentId !== listed.parentId || !carried && (page.projectId !== listed.projectId || page.teamId !== listed.teamId))) {
+        return skip(change.path, "edited-in-linear");
+      }
+      if (!resolves(file.place) || !inPlace(page, file.place)) return skip(change.path, "edited-in-linear");
+      if (!storedAs(page.content ?? "", body2)) {
+        if (!isGeneratedHeading(page.title, page.content ?? "")) return skip(change.path, "edited-in-linear");
+        await checkpoint2("after-reread-before-write");
+        document4 = await timed(() => linear.updateDocument(id, { content: body2 }, true), rereadAt);
+      } else document4 = page;
+      result.adopted.push(change.path);
+    }
+    stored.set(change.path, { content: document4.content ?? "", sent: body2, document: document4 });
+    nextIds.set(change.path, { id: document4.id });
+    const folder = textFolders.get(change.path);
+    if (folder !== void 0 && nextFolders.get(folder)?.id === document4.id) nextFolders.delete(folder);
+    await reconcileMark(change.path, document4);
+    return true;
   }
   function placePatch(place) {
     const where = placeId(targets, place);
@@ -36562,25 +38589,75 @@ async function writeTrackedToLinear(context, options) {
     for (const path2 of merge.conflicts) keepTip(path2);
     if (!merged) {
       for (const path2 of /* @__PURE__ */ new Set([...linearFiles.keys(), ...resultFiles.keys()])) {
-        const derived = !path2.endsWith(".md") || path2 === "README.md" || path2.endsWith("/README.md");
+        const derived = !path2.endsWith(".md") || annotationReadme(path2);
         if (derived && linearFiles.get(path2) !== resultFiles.get(path2)) keepTip(path2);
       }
     }
-    for (const entry of merge.held) keepTip(entry.from);
+    for (const entry of merge.held) if (!heldOver.includes(entry)) keepTip(entry.from);
     for (const path2 of pendingRepairs2) keepTip(path2);
-    if (!merged) for (const path2 of [...merge.leftOut.map((entry) => entry.path), ...leftOutNew.map((change) => change.path)]) keepTip(path2);
+    if (!merged) for (const path2 of [...merge.leftOut.map((entry) => entry.path), ...leftOutNew.map((change) => change.path), ...leftOutOver]) keepTip(path2);
+    if (!merged) for (const { from, to } of renamedOver) {
+      keepTip(from);
+      const entry = nextIds.get(to);
+      if (entry === void 0 || nextIds.has(from)) continue;
+      nextIds.set(from, entry);
+      nextIds.delete(to);
+    }
     const tipBlobs = await readBlobs(git, [...fromTip].flatMap((path2) => linearFiles.has(path2) ? [linearFiles.get(path2)] : []));
     for (const path2 of fromTip) {
       const oid = linearFiles.get(path2);
       changes.set(path2, oid === void 0 ? null : tipBlobs.get(oid));
     }
+    const canRecordAtSource = (path2, id) => (nextIds.get(path2)?.id ?? id) === id;
+    const restoresAtSource = [...restoredBeforeMove].filter(([source, { document: document4 }]) => canRecordAtSource(source, document4.id));
+    const restoredChildren = /* @__PURE__ */ new Map();
+    for (const [source, { path: path2, sent, document: document4 }] of restoresAtSource) {
+      const file = merge.result.get(path2);
+      const body2 = restoreWrittenBody(transforms, path2, document4.content ?? "", sent, context.mapping.files);
+      changes.set(source, body2 === void 0 ? textOf(file) : joinFile(splitFile(textOf(file)).head, body2));
+      nextIds.set(source, { id: document4.id });
+      nextReserved.delete(path2);
+      const sourceFolder = source.endsWith("/README.md") ? posix5.dirname(source) : source.slice(0, -".md".length);
+      for (const change of notDone) {
+        if (change.kind !== "create" || change.restore === void 0 || !change.restore.from.startsWith(`${sourceFolder}/`)) continue;
+        if (!canRecordAtSource(change.restore.from, change.restore.id)) continue;
+        const page = inPlaces.get(change.restore.id);
+        if (page === void 0 || page.trashed || page.archivedAt === null) continue;
+        let parent = page.parentId;
+        for (let level = 1; parent !== null && parent !== document4.id && level < MAX_LEVELS; level += 1) {
+          parent = inPlaces.get(parent)?.parentId ?? null;
+        }
+        if (parent !== document4.id) continue;
+        restoredChildren.set(change.restore.from, change.restore.id);
+        nextReserved.delete(change.path);
+      }
+    }
+    if (restoredChildren.size > 0) {
+      const base = await filesOf(git, merge.base);
+      const bodies = await readBlobs(git, [...restoredChildren.keys()].flatMap((path2) => base.has(path2) ? [base.get(path2)] : []));
+      for (const [path2, id] of restoredChildren) {
+        const oid = base.get(path2);
+        if (oid === void 0) continue;
+        changes.set(path2, bodies.get(oid));
+        nextIds.set(path2, { id });
+      }
+    }
+    for (const path2 of held) {
+      const entry = nextIds.get(path2);
+      const file = merge.result.get(path2);
+      if (!stored.has(path2) || entry === void 0 || file === void 0) continue;
+      const unresolved = pathLinks(path2, splitFile(textOf(file)).body);
+      if (unresolved.length > 0) nextIds.set(path2, { ...entry, plainFiles: [.../* @__PURE__ */ new Set([...entry.plainFiles ?? [], ...unresolved])] });
+    }
     const parents = merged ? [linearTip, tracked] : [linearTip];
     const previousPlain = new Map([...ids.values()].map((entry) => [entry.id, new Set(entry.plainFiles ?? [])]));
     const plainTrailers = [...nextIds.values()].flatMap((entry) => (entry.plainFiles ?? []).filter((target) => !previousPlain.get(entry.id)?.has(target)).map((target) => `Plain-link: ${encodeURIComponent(entry.id)} ${encodeURIComponent(target)}`));
-    const message2 = (merged ? MERGE_RECORD_MESSAGE : PARTIAL_RECORD_MESSAGE) + (plainTrailers.length === 0 ? "" : `
+    const holdTrailers = [...held].sort(compare4).flatMap((path2) => stored.has(path2) ? [...provenanceKnownTrailers(path2, heldIds.get(path2)), ...[...movedFrom.get(path2) ?? []].sort(compare4).flatMap((from) => provenanceKnownTrailers(from))] : holds2.paths.has(path2) ? [] : [provenanceUnknownPathTrailer(path2)]);
+    const recordTrailers = [...plainTrailers, ...holdTrailers];
+    const message2 = (merged ? MERGE_RECORD_MESSAGE : PARTIAL_RECORD_MESSAGE) + (recordTrailers.length === 0 ? "" : `
 
-${plainTrailers.join("\n")}`);
-    const commit2 = await commitTree(git, { parents, base: merge.tree, changes, message: message2, identity, skipIfUnchanged: plainTrailers.length === 0, sign: signObservation(context.pushedKey) });
+${recordTrailers.join("\n")}`);
+    const commit2 = await commitTree(git, { parents, base: merge.tree, changes, message: message2, identity, skipIfUnchanged: recordTrailers.length === 0, sign: signObservation(context.pushedKey) });
     if (merged) {
       for (const [path2, entry] of nextIds) if (entry.releaseBase !== void 0) {
         clearRelease(entry);
@@ -36589,10 +38666,26 @@ ${plainTrailers.join("\n")}`);
     }
     for (const path2 of nextIds.keys()) nextReserved.delete(path2);
     const asWritten = /* @__PURE__ */ new Map();
-    const blobs = await observedBlobs(git, commit2, [...stored.keys()]);
+    const remarkedPaths = [...nextIds].filter(([, entry]) => remarked.has(entry.id)).map(([path2]) => path2);
+    const blobs = await observedBlobs(git, commit2, [...stored.keys(), ...restoresAtSource.map(([source]) => source), ...merged ? leftOutOver : [], ...remarkedPaths]);
+    for (const [source, { document: document4 }] of restoresAtSource) {
+      nextIds.set(source, { id: document4.id, ...observedFields(context.pushedKey, source, blobs.get(source), document4) });
+      asWritten.set(document4.id, document4.updatedAt);
+    }
+    if (merged) for (const path2 of leftOutOver) {
+      const entry = nextIds.get(path2);
+      const blob = blobs.get(path2);
+      if (entry?.observedDigest !== void 0 && blob !== void 0) nextIds.set(path2, { ...entry, observedMac: context.pushedKey.observedMac(path2, entry.id, blob, entry.observedDigest) });
+    }
+    for (const path2 of remarkedPaths) {
+      const entry = nextIds.get(path2);
+      const blob = blobs.get(path2);
+      nextIds.set(path2, { ...entry, observedMac: entry.observedDigest === void 0 || blob === void 0 ? void 0 : context.pushedKey.observedMac(path2, entry.id, blob, entry.observedDigest) });
+    }
     for (const [path2, { document: document4 }] of stored) {
       const file = merge.result.get(path2);
-      if (fromTip.has(path2) || file === void 0 || document4.title.normalize("NFC") !== file.title.normalize("NFC") || !inPlace(document4, file.place)) continue;
+      const titled = file === void 0 ? false : placedAsFile(document4, file);
+      if (fromTip.has(path2) || file === void 0 || !titled || !inPlace(document4, file.place)) continue;
       const entry = nextIds.get(path2);
       nextIds.set(path2, { ...entry, ...observedFields(context.pushedKey, path2, blobs.get(path2), document4) });
       if (merged) asWritten.set(document4.id, document4.updatedAt);
@@ -36608,11 +38701,13 @@ ${trailers.join("\n")}`;
       message: idsMessage,
       reserved: nextReserved,
       superseded: nextSuperseded(),
+      folders: nextFolders,
+      parked: parkedNow(),
       always: asWritten.size > 0 || keptMoved,
       ...asWritten.size === 0 ? {} : { sign: signIdsTrailers(context.pushedKey, commit2) },
       ...syncPushed === void 0 ? {} : { syncPushed }
     });
-    let recordedIds = await idsOf(createBranch ? context.pushedKey.record(branchRef(options.config.syncBranch), commit2) : void 0);
+    let recordedIds2 = await idsOf(createBranch ? context.pushedKey.record(branchRef(options.config.syncBranch), commit2) : void 0);
     const rebuilt = cacheLost && merged && result.stopped === void 0 ? { message: UPLOADS_REBUILT, always: true } : {};
     const uploadsCommit = expected.uploads === null && uploads.size === 0 && !cacheLost ? null : await commitUploads(git, expected.uploads, uploads, identity, context.pushedKey, rebuilt);
     const updates = (ids2) => [
@@ -36620,14 +38715,14 @@ ${trailers.join("\n")}`;
       { ref: stateRef(options.config, "ids"), expected: expected.ids, next: ids2 },
       ...uploadsCommit === null ? [] : [{ ref: stateRef(options.config, "uploads"), expected: expected.uploads, next: uploadsCommit }]
     ];
-    let pushed = await pushAtomic(git, options.config, createBranch ? [...updates(recordedIds), { ref: branchRef(options.config.syncBranch), expected: null, next: commit2 }] : updates(recordedIds));
+    let pushed = await pushAtomic(git, options.config, createBranch ? [...updates(recordedIds2), { ref: branchRef(options.config.syncBranch), expected: null, next: commit2 }] : updates(recordedIds2));
     if (!pushed.ok && pushed.reason === "rejected" && createBranch) {
-      recordedIds = await idsOf();
-      pushed = await pushAtomic(git, options.config, updates(recordedIds));
+      recordedIds2 = await idsOf();
+      pushed = await pushAtomic(git, options.config, updates(recordedIds2));
     }
     if (!pushed.ok) return null;
     if (pushed.updated.length > 0) result.changed = true;
-    result.state = { linear: commit2, ids: recordedIds, uploads: uploadsCommit };
+    result.state = { linear: commit2, ids: recordedIds2, uploads: uploadsCommit };
     const recorded2 = { commit: commit2, kind: merged ? "merge" : "ordinary", parents: commit2 === linearTip ? [] : parents };
     result.record = commit2 === linearTip ? null : recorded2;
     return recorded2;
@@ -36657,6 +38752,9 @@ async function wentOnFromPartial(git, tips) {
   }
   return false;
 }
+function inZoneOf2(zone, path2) {
+  return zone === "" ? path2 : `${zone}/${path2}`;
+}
 function pathsOf(change) {
   if (change.kind === "keep") return change.from === change.to ? [change.to] : [change.from, change.to];
   return [change.path];
@@ -36674,7 +38772,7 @@ async function repairMerged(git, source, tracked, path2, replacement) {
 }
 
 // src/sync/hold.ts
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 var HOLD_MARK_LIMIT = 50;
 var ANNOTATIONS_PER_CHECK = 10;
 var ANNOTATION_LENGTH = 200;
@@ -36685,7 +38783,7 @@ var HOLD_UNNAMED = "The checks of this change have not passed yet; this comment 
 var HOLD_FOOTER = "The failure may come from another document of the same change. If a line above names this document, edit it here to try again; the hold also clears when the check is fixed in Git.";
 var MESSAGE_WITHHELD = "withheld: it repeats the comment the request sent";
 var LINEAR_MESSAGE_LENGTH = 300;
-var sha2563 = (text6) => createHash13("sha256").update(text6).digest("hex");
+var sha2563 = (text6) => createHash14("sha256").update(text6).digest("hex");
 var failureKey = (failure) => sha2563(JSON.stringify({ checks: failure.checks, timedOut: failure.timedOut ?? [] }));
 function linkTarget(url) {
   return url.replace(/[()[\]<>!\s"'`\\]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
@@ -36748,6 +38846,7 @@ async function reconcileHoldMarks(context, options) {
   const result = { set: [], updated: [], cleared: [], deferred: 0, removed: [] };
   const ids = await readIds(git, options.state.ids);
   await dropUnverifiedReleases(git, ids, context.pushedKey, context.fetched.tracked);
+  const signed = await signedEpisodes(context, options.config, options.state.ids, ids);
   const limit = options.limit ?? HOLD_MARK_LIMIT;
   const failure = options.failure;
   const batchFailure = options.batchFailure;
@@ -36800,6 +38899,7 @@ async function reconcileHoldMarks(context, options) {
       work.push({ kind: "clear", path: path2, entry, document: document4 });
       continue;
     }
+    if (!signed.has(episode)) continue;
     if (hold3?.id !== episode.noticeId || !hold3.posted) {
       const previous3 = hold3 !== void 0 && hold3.id !== episode.noticeId && hold3.posted ? { previous: hold3 } : {};
       work.push({ kind: "set", path: path2, entry, document: document4, ...previous3 });
@@ -36980,13 +39080,13 @@ function holdChanges(result) {
 
 // src/sync/tracked-places.ts
 function syncedPlaces(git, tracked, current, listed, facts) {
-  const anywhere = new Set([...current.values()].map((zone) => placeKey2(placeOf(zone))));
+  const anywhere = new Set([...current.values()].map((zone) => placeKey4(placeOf(zone))));
   const answers = /* @__PURE__ */ new Map();
   const history = new TrackedHistory(git, tracked, facts);
   return async (path2, place) => {
-    const key2 = placeKey2(place);
+    const key2 = placeKey4(place);
     const zone = nearestZone(listed, folderOf(path2));
-    if (anywhere.has(key2) || zone !== void 0 && placeKey2(placeOf(zone)) === key2) return true;
+    if (anywhere.has(key2) || zone !== void 0 && placeKey4(placeOf(zone)) === key2) return true;
     let places = answers.get(path2);
     if (places === void 0) answers.set(path2, places = history.placesWhileSynchronized(path2));
     return (await places).has(key2);
@@ -37042,7 +39142,7 @@ var TrackedHistory = class {
   }
   /** The place of the version at `commits[index]`, and the folder's places from its moves before `commits[index - 1]`. */
   async addPlaces(path2, commits, index2, file, places) {
-    places.add(placeKey2(file.place));
+    places.add(placeKey4(file.place));
     const line2 = await this.linePositions();
     const start3 = line2.get(commits[index2]);
     const end2 = index2 === 0 ? -1 : line2.get(commits[index2 - 1]);
@@ -37050,7 +39150,7 @@ var TrackedHistory = class {
     const folder = folderOf(path2);
     for (const { commit: commit2, zone } of await this.folderMoves(folder)) {
       const position2 = line2.get(commit2);
-      if (zone !== void 0 && position2 !== void 0 && position2 < start3 && position2 > end2) places.add(placeKey2(placeOf(zone)));
+      if (zone !== void 0 && position2 !== void 0 && position2 < start3 && position2 > end2) places.add(placeKey4(placeOf(zone)));
     }
   }
   folderMoves(folder) {
@@ -37072,21 +39172,21 @@ var TrackedHistory = class {
 };
 async function pendingMove(git, tracked, folder, from, to) {
   const readmes = annotationChain(folder);
-  const target = placeKey2(to);
+  const target = placeKey4(to);
   let change;
   let before;
   for await (const { commit: commit2, zone } of zonesAlong(git, tracked, readmes, folder)) {
-    if (zone === void 0 || placeKey2(placeOf(zone)) !== target) {
+    if (zone === void 0 || placeKey4(placeOf(zone)) !== target) {
       before = zone;
       break;
     }
     change = commit2;
   }
-  if (change === void 0 || before === void 0 || placeKey2(placeOf(before)) !== placeKey2(from)) return false;
+  if (change === void 0 || before === void 0 || placeKey4(placeOf(before)) !== placeKey4(from)) return false;
   return !await moveRecorded(git, tracked, change, readmes, folder, target);
 }
 async function recordsUnmergedMove(git, tracked, linear, current) {
-  const folders = [...current].map(([folder, zone]) => ({ folder, readmes: annotationChain(folder), target: placeKey2(placeOf(zone)), change: void 0, done: false }));
+  const folders = [...current].map(([folder, zone]) => ({ folder, readmes: annotationChain(folder), target: placeKey4(placeOf(zone)), change: void 0, done: false }));
   if (folders.length === 0) return false;
   const moves2 = [];
   for await (const { commit: commit2, texts, unreadable } of readmeHistory(git, tracked, [...new Set(folders.flatMap((entry) => entry.readmes))])) {
@@ -37094,7 +39194,7 @@ async function recordsUnmergedMove(git, tracked, linear, current) {
       if (entry.done) continue;
       const chain = new Map(entry.readmes.flatMap((path2) => texts.has(path2) ? [[path2, texts.get(path2)]] : []));
       const zone = entry.readmes.some((path2) => unreadable.has(path2)) ? void 0 : nearestZone(resolveZones(collectAnnotations(chain).annotations).zones, entry.folder);
-      if (zone !== void 0 && placeKey2(placeOf(zone)) === entry.target) {
+      if (zone !== void 0 && placeKey4(placeOf(zone)) === entry.target) {
         entry.change = commit2;
         continue;
       }
@@ -37117,7 +39217,7 @@ async function moveRecorded(git, tracked, change, readmes, folder, target) {
     const zones = await zonesAt(git, line2.slice(0, space), readmes);
     if (zones === void 0) return true;
     const zone = nearestZone(zones, folder);
-    if (zone !== void 0 && placeKey2(placeOf(zone)) === target) return true;
+    if (zone !== void 0 && placeKey4(placeOf(zone)) === target) return true;
   }
   return false;
 }
@@ -37212,6 +39312,10 @@ async function zonesAt(git, commit2, readmes) {
 async function blobEntries(git, commit2, readmes) {
   return (await listPaths(git, commit2, readmes, MAPPING_TREE_BYTES)).filter((entry) => entry.type === "blob");
 }
+async function zoneAt(git, commit2, folder) {
+  const zones = await zonesAt(git, commit2, annotationChain(folder));
+  return zones === void 0 ? null : nearestZone(zones, folder);
+}
 
 // src/sync/pull-request.ts
 var DEFAULT_MERGE_GRACE_SECONDS = 60;
@@ -37220,7 +39324,8 @@ var SYNC_BRANCH_MERGE_MESSAGE = "Merge Linear's latest changes";
 var TRACKED_MERGE_MESSAGE = "Merge the tracked branch into the sync branch";
 var CHECKS_AGAIN_MESSAGE = "Run the checks again on the sync branch";
 var CONFLICT_REFUSAL = /merge conflict/i;
-var LISTED_PATHS = 200;
+var EPISODE_UNVERIFIED_ADVICE = "The sync did not sign the suspended state of these documents: it was written by a version before the sync signed it, by someone else, or under another `linear-client-secret`. They stay suspended, with every path that state lists, and nothing else of it is used. Delete the suspended branch; the next run builds it again from the tracked branch and Linear, and signs it.";
+var DESCRIPTION_TOO_LONG_ADVICE = "GitHub takes 65,536 characters, and the sync keeps the name and publisher of each check in a hidden note there, as the merge depends on them. Use fewer or shorter check names (a matrix job's name holds each of its values). The names that ran on earlier heads stay expected until the sync pushes on a head where only the new names ran; each push of the sync takes a Linear change or the tracked branch merged in.";
 var BASES_UNKNOWN_ADVICE = "The suspended branch's head is not one the sync recorded its merge bases for: someone reset or replaced the branch, the state was written by a version before the sync signed its pushes, or `linear-client-secret` changed. Its documents stay suspended. Delete the suspended branch; the next run builds it again from the tracked branch and Linear.";
 function pullRequestFailure(result) {
   const misplaced = result?.misplaced ?? result?.suspended?.misplaced;
@@ -37232,7 +39337,9 @@ function pullRequestFailure(result) {
   if (result?.code === "initial-pull-request-pending") return { kind: "no-state", code: result.code, message: message("pull-request.initial-pending", { code: result.code }) };
   const unverified = result?.unverified ?? result?.suspended?.unverified;
   if (unverified !== void 0) return { kind: "setup", code: "head-unverified", message: message("pull-request.head-unverified", { code: "head-unverified", files: unverifiedList(unverified) }) };
+  if (result?.code === "suspended-episode-unverified" || result?.suspended?.code === "suspended-episode-unverified") return { kind: "setup", code: "suspended-episode-unverified", message: message("pull-request.suspended-episode-unverified", { code: "suspended-episode-unverified", documents: unverifiedList(result.suspended?.episodes ?? []) }) };
   if (result?.code === "suspended-bases-unknown" || result?.suspended?.code === "suspended-bases-unknown") return { kind: "setup", code: "suspended-bases-unknown", message: message("pull-request.suspended-bases-unknown", { code: "suspended-bases-unknown" }) };
+  if (result?.code === "description-too-long" || result?.suspended?.code === "description-too-long") return { kind: "setup", code: "description-too-long", message: message("pull-request.description-too-long", { code: "description-too-long" }) };
   if (result?.code === "push-rejected") return { kind: "setup", code: result.code, message: message("pull-request.push-rejected", { code: result.code, reason: result.reason ?? "" }) };
   if (result?.code === "github-failed" && !transientGitHubFailure(result)) {
     return { kind: "setup", code: result.code, message: message("pull-request.github-refused", { code: result.code, status: String(result.status) }) };
@@ -37268,8 +39375,10 @@ async function pullRequestStep(context, options) {
     if (error instanceof UnverifiedHead) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: "head-unverified", unverified: error.paths };
     const code4 = error instanceof LaneMoved ? "state-moved" : error instanceof LaneConflict ? "conflict" : error instanceof PullRequestError ? "github-failed" : void 0;
     if (error instanceof PullRequestError) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: "github-failed", ...error.status === void 0 ? {} : { status: error.status }, ...error.rateLimited ? { rateLimited: true } : {} };
+    else if (error instanceof LaneEpisodesUnverified) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: "suspended-episode-unverified", episodes: error.paths };
     else if (error instanceof LaneBasesUnknown) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: "suspended-bases-unknown" };
     else if (error instanceof LaneConflict) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], conflicts: error.paths };
+    else if (error instanceof DescriptionTooLong) suspended = { paths: [...suspendedPaths(await readIds(git, options.state.ids))].sort(), checks: [], code: "description-too-long" };
     else if (code4 === void 0 && !(error instanceof UnverifiedHead)) throw error;
     else if (code4 !== void 0) return { needed: false, pullRequest: null, branchMoved: false, checks: null, merged: null, paths: [], marked: [], decided: [], code: code4 };
   }
@@ -37342,8 +39451,9 @@ async function pullRequestStep(context, options) {
     if (head === null) return { ...result, code: "conflict" };
     let hold3 = held !== null && held.head === sync ? held : null;
     let headTree = await mergedTree(git, tracked, head);
-    if (headTree === null || hold3 === null && await needsTrackedMerge(git, tracked, head, noted)) {
-      const merged = await merger(head, tracked, [head, tracked], TRACKED_MERGE_MESSAGE);
+    const overLeftOut = options.state.ids === null ? /* @__PURE__ */ new Map() : await overLeftOutProposed(git, await readIds(git, options.state.ids), head, linear, tracked);
+    if (headTree === null || hold3 === null && (overLeftOut.size > 0 || await needsTrackedMerge(git, tracked, head, noted))) {
+      const merged = await merger(head, tracked, [head, tracked], TRACKED_MERGE_MESSAGE, overLeftOut);
       if (merged === null) return { ...result, code: "conflict" };
       head = merged.head;
       addResolution(resolved, merged);
@@ -37352,7 +39462,7 @@ async function pullRequestStep(context, options) {
     if (hold3 !== null && !await isAncestor(git, tracked, head)) {
       const verdict = await readMainVerdict(github, tracked, hold3.checks);
       if (verdict.state === "clear" && verdict.passed) {
-        const merged = await merger(head, tracked, [head, tracked], TRACKED_MERGE_MESSAGE);
+        const merged = await merger(head, tracked, [head, tracked], TRACKED_MERGE_MESSAGE, overLeftOut);
         if (merged === null) return { ...result, code: "conflict" };
         head = merged.head;
         addResolution(resolved, merged);
@@ -37385,8 +39495,11 @@ ${checksAgainTrailer(again.from)}`;
     }
     if (head !== sync && pushUnverified.length > 0) {
       if (sync !== null) {
-        const { pullRequest: pullRequest2, opened: opened2 } = await ensurePullRequest(github, { head: config.syncBranch, base: config.trackedBranch, title: SYNC_PULL_REQUEST_TITLE, body: withUnverifiedNote(open3?.body ?? "", pushUnverified) });
-        result.pullRequest = { number: pullRequest2.number, url: pullRequest2.url, opened: opened2 };
+        const body2 = fitting(() => withUnverifiedNote(open3?.body ?? "", pushUnverified));
+        if (body2 !== void 0) {
+          const { pullRequest: pullRequest2, opened: opened2 } = await ensurePullRequest(github, { head: config.syncBranch, base: config.trackedBranch, title: SYNC_PULL_REQUEST_TITLE, body: body2 });
+          result.pullRequest = { number: pullRequest2.number, url: pullRequest2.url, opened: opened2 };
+        }
       }
       return { ...result, code: "head-unverified", unverified: pushUnverified };
     }
@@ -37424,9 +39537,9 @@ ${checksAgainTrailer(again.from)}`;
       if (verdict.state === "red") {
         result.redMain = verdict.checks;
         const hold4 = { head, main: tracked, checks: verdict.checks.map(({ name }) => name) };
-        const body2 = pullRequestBody(result.paths, earlier, { head, since, held: hold4, checks: expected.observed, rewriteNotes, recordMove });
+        const body2 = fitting(() => pullRequestBody(result.paths, earlier, { head, since, held: hold4, checks: expected.observed, rewriteNotes, recordMove }));
         try {
-          if (body2 !== pullRequest.body) await updatePullRequest(github, pullRequest.number, { title: SYNC_PULL_REQUEST_TITLE, body: body2 });
+          if (body2 !== void 0 && body2 !== pullRequest.body) await updatePullRequest(github, pullRequest.number, { title: SYNC_PULL_REQUEST_TITLE, body: body2 });
         } catch (error) {
           if (!(error instanceof PullRequestError)) throw error;
         }
@@ -37471,8 +39584,9 @@ ${checksAgainTrailer(again.from)}`;
       const refused = { ...result, status: merge.status, reason: merge.reason };
       if (mergeInProgress(merge)) return { ...refused, code: "merge-refused" };
       if (earlier !== null && earlier.status === refusal.status && earlier.reason === refusal.reason) return { ...refused, code: "merge-blocked" };
+      const body2 = fitting(() => pullRequestBody(result.paths, refusal, { head, since, held: stillHeld, checks: expected.observed, rewriteNotes, recordMove }));
       try {
-        await updatePullRequest(github, pullRequest.number, { title: SYNC_PULL_REQUEST_TITLE, body: pullRequestBody(result.paths, refusal, { head, since, held: stillHeld, checks: expected.observed, rewriteNotes, recordMove }) });
+        if (body2 !== void 0) await updatePullRequest(github, pullRequest.number, { title: SYNC_PULL_REQUEST_TITLE, body: body2 });
       } catch (error) {
         if (!(error instanceof PullRequestError)) throw error;
       }
@@ -37488,7 +39602,9 @@ ${checksAgainTrailer(again.from)}`;
     if (error instanceof UnverifiedHead) return { ...result, code: "head-unverified", unverified: error.paths, ...result.suspended === void 0 ? {} : { suspended: { ...result.suspended, code: "head-unverified", unverified: error.paths } } };
     if (error instanceof LaneMoved) return { ...result, code: "state-moved" };
     if (error instanceof LaneBasesUnknown) return { ...result, code: "suspended-bases-unknown" };
+    if (error instanceof LaneEpisodesUnverified) return { ...result, code: "suspended-episode-unverified", suspended: { ...result.suspended ?? { paths: [], checks: [] }, code: "suspended-episode-unverified", episodes: error.paths } };
     if (error instanceof LaneConflict) return { ...result, code: "conflict" };
+    if (error instanceof DescriptionTooLong) return { ...result, code: "description-too-long" };
     if (error instanceof PullRequestError) return { ...result, code: "github-failed", ...error.status === void 0 ? {} : { status: error.status }, ...error.rateLimited ? { rateLimited: true } : {} };
     throw error;
   }
@@ -37525,6 +39641,51 @@ async function mergedTree(git, into, from) {
   const merged = await git.run(["merge-tree", "--write-tree", "--no-messages", into, from], { okCodes: [0, 1] });
   if (merged.code !== 0) return null;
   return merged.stdout.toString("utf8").split("\n")[0];
+}
+async function overLeftOutProposed(git, ids, head, linear, tracked) {
+  const proposed = /* @__PURE__ */ new Map();
+  let renames;
+  const renamed2 = () => renames ??= mergeBaseOf(git, head, tracked).then(async (base) => {
+    const [ofGit, ofLinear] = await Promise.all([renamesSince(git, base, tracked), renamesSince(git, base, head)]);
+    return { git: ofGit, linear: new Map([...ofLinear].map(([from, to]) => [to, from])) };
+  });
+  const inTracked = async (path2) => (await git.objectInfo(`${tracked}:${path2}`))?.oid;
+  for (const [path2, entry] of ids) {
+    if (entry.overLeftOut !== true || entry.suspended !== void 0) continue;
+    const [atHead, captured] = await Promise.all([head, linear].map(async (commit2) => (await git.objectInfo(`${commit2}:${path2}`))?.oid));
+    if (atHead === void 0 || captured === void 0 || atHead !== captured && !await onlyHookFixes(git, linear, head, path2)) continue;
+    let guarded = await inTracked(path2) === void 0 ? void 0 : { tracked: path2, move: null };
+    if (guarded === void 0) {
+      const { git: ofGit, linear: ofLinear } = await renamed2();
+      const from = ofLinear.get(path2);
+      const to = ofGit.get(path2) ?? (from === void 0 ? void 0 : ofGit.get(from));
+      if (ofGit.has(path2)) guarded = { tracked: to, move: "linear" };
+      else if (from !== void 0 && await inTracked(from) !== void 0) guarded = { tracked: from, move: "git" };
+      else if (to !== void 0) guarded = { tracked: to, move: null };
+    }
+    const inGit = guarded === void 0 ? void 0 : await inTracked(guarded.tracked);
+    if (guarded !== void 0 && inGit !== void 0 && atHead !== inGit) proposed.set(path2, guarded);
+  }
+  return proposed;
+}
+async function renamesSince(git, base, side) {
+  const fields = (await git.text(["log", "--reverse", "--no-merges", "-M", "--diff-filter=R", "--name-status", "-z", "--format=", `${base}..${side}`])).split("\0");
+  const origin = /* @__PURE__ */ new Map();
+  for (let index2 = 0; index2 + 2 < fields.length; index2 += 1) {
+    if (!/^R\d*$/.test(fields[index2]?.trim() ?? "")) continue;
+    const [from, to] = [fields[index2 + 1], fields[index2 + 2]];
+    const start3 = origin.get(from) ?? from;
+    origin.delete(from);
+    origin.set(to, start3);
+    index2 += 2;
+  }
+  const renames = new Map([...origin].filter(([to, from]) => to !== from).map(([to, from]) => [from, to]));
+  const whole = (await git.text(["diff", "--name-status", "-z", "-M", "--diff-filter=R", base, side])).split("\0");
+  for (let index2 = 0; index2 + 2 < whole.length; index2 += 3) {
+    const [from, to] = [whole[index2 + 1], whole[index2 + 2]];
+    if (!renames.has(from) && !origin.has(to)) renames.set(from, to);
+  }
+  return renames;
 }
 async function needsTrackedMerge(git, tracked, head, noted) {
   if (await isAncestor(git, tracked, head)) return false;
@@ -37563,12 +39724,23 @@ function addResolution(into, from) {
 function markedMerger(git, idsCommit, identity, frozen) {
   let lookup;
   const idsOnce = () => lookup ??= readIds(git, idsCommit).then((ids) => ({ ids, knownId: knownIdLookup(git, idsCommit, ids) }));
-  return async (linearSide, gitSide, parents, message2) => {
+  return async (linearSide, gitSide, parents, message2, absentBase = /* @__PURE__ */ new Map()) => {
     if (frozen.size > 0) linearSide = await treeCommit(git, await takePaths(git, linearSide, gitSide, frozen), linearSide);
-    const clean = await mergedTree(git, linearSide, gitSide);
+    const relocated = async (side, moves2) => {
+      if (moves2.length === 0) return side;
+      const entries = new Map((await listTree(git, side)).map((entry) => [entry.path, entry]));
+      const occupied = (to) => entries.has(to) || [...entries.keys()].some((path2) => path2.startsWith(`${to}/`)) || to.split("/").slice(0, -1).some((_, index2, parts) => entries.has(parts.slice(0, index2 + 1).join("/")));
+      const placed = new Map(moves2.filter(([, to]) => !occupied(to)).flatMap(([from, to]) => [[from, null], [to, entries.get(from) ?? null]]));
+      return placed.size === 0 ? side : treeCommit(git, await placeEntries(git, side, placed), side);
+    };
+    const guarded = [...absentBase];
+    linearSide = await relocated(linearSide, guarded.flatMap(([path2, { tracked, move }]) => move === "linear" ? [[path2, tracked]] : []));
+    gitSide = await relocated(gitSide, guarded.flatMap(([path2, { tracked, move }]) => move === "git" ? [[tracked, path2]] : []));
+    const absent = new Set(guarded.flatMap(([path2, { tracked }]) => [path2, tracked]));
+    const clean = absent.size > 0 ? null : await mergedTree(git, linearSide, gitSide);
     if (clean !== null) return { head: await commitMerge(git, clean, parents, message2, identity), marked: [], decided: [] };
     const { ids, knownId } = await idsOnce();
-    const { resolved } = await mergeWithMarkers(git, linearSide, gitSide, ids, knownId);
+    const { resolved } = await mergeWithMarkers(git, linearSide, gitSide, ids, knownId, void 0, false, absent);
     if (resolved.unresolved.length > 0) return null;
     return { head: await commitMerge(git, resolved.tree, parents, message2, identity), marked: resolved.marked, decided: resolved.decided.map((entry) => entry.path) };
   };
@@ -37585,31 +39757,29 @@ function commitMerge(git, tree, parents, message2, identity) {
   });
 }
 function pullRequestBody(paths, refusal, notes) {
-  const lines3 = [
+  const intro = [
     "Changes made in Linear, on their way to this branch.",
     "",
     "The sync merges this pull request with a merge commit once every check on its head has finished and passed, and adds later Linear changes while checks run. A head with passing checks gets a merge attempt before fresh captures join the next batch.",
     "",
     `Files changed: ${paths.length}.`
   ];
-  if (paths.length > 0) lines3.push("", ...paths.slice(0, LISTED_PATHS).map((path2) => `- ${codePath(path2)}`));
-  else if (notes.recordMove === true) lines3.push("", "It records that the sync took in a folder moved to another Linear place, so later syncs read only the new place.");
-  if (paths.length > LISTED_PATHS) lines3.push(`- and ${paths.length - LISTED_PATHS} more`);
-  if (notes.rewriteNotes?.length) lines3.push("", "Images converted to links or removed:", ...notes.rewriteNotes);
+  if (paths.length === 0 && notes.recordMove === true) intro.push("", "It records that the sync took in a folder moved to another Linear place, so later syncs read only the new place.");
+  const tail = [];
   if (refusal !== null) {
-    lines3.push(
+    tail.push(
       "",
       `GitHub refused to merge head \`${refusal.head.slice(0, 12)}\` (${refusalText(refusal)}). If it refuses this head again for the same reason, the sync reports a setup error.`,
       `<!-- merge refused: head=${refusal.head} base=${refusal.base} status=${refusal.status} reason=${encodeURIComponent(refusal.reason)} -->`
     );
   }
-  if (notes.unverified !== void 0 && notes.unverified.length > 0) lines3.push("", unverifiedNote(notes.unverified));
+  if (notes.unverified !== void 0 && notes.unverified.length > 0) tail.push("", unverifiedNote(notes.unverified));
   if (notes.held !== null) {
-    lines3.push("", `Waiting: ${codeNames(notes.held.checks)} also failed on the tracked branch's tip, so this change is not to blame. The sync merges the tracked branch in once it passes there.`, redMainNote(notes.held));
+    tail.push("", `Waiting: ${codeNames(notes.held.checks)} also failed on the tracked branch's tip, so this change is not to blame. The sync merges the tracked branch in once it passes there.`, redMainNote(notes.held));
   }
-  lines3.push("", headNote(notes.head, notes.since, notes.checks));
-  return `${lines3.join("\n")}
-`;
+  tail.push("", headNote(notes.head, notes.since, notes.checks));
+  return fittedDescription(`${intro.join("\n")}${paths.length > 0 ? "\n\n" : ""}`, paths, notes.rewriteNotes ?? [], `${tail.join("\n")}
+`);
 }
 var REFUSAL_NOTE = /^<!-- merge refused: head=([0-9a-f]+) base=([0-9a-f]+) status=(\d+) reason=([^\s]*) -->\r?$/m;
 function readRefusal(body2) {
@@ -37655,6 +39825,8 @@ function renderPullRequest(result) {
     if (hold3.code === "checks-missing") lines3.push(`Setup error: the suspended pull request has waited past the check deadline for checks that never started on its head (${missingText(hold3.missing ?? [])}).`, CHECKS_MISSING_ADVICE, "");
     if (hold3.code === "suspended-asset-discovery") lines3.push(`The batch stays suspended (${hold3.code}). ${hold3.reason ?? ""}`, "");
     if (hold3.code === "suspended-bases-unknown") lines3.push(`Setup error: ${BASES_UNKNOWN_ADVICE}`, "");
+    if (hold3.code === "description-too-long") lines3.push(`Setup error: the suspended pull request's description cannot name every check its head must pass. ${DESCRIPTION_TOO_LONG_ADVICE}`, "");
+    if (hold3.code === "suspended-episode-unverified") lines3.push(`Setup error: ${unverifiedList(hold3.episodes ?? [])}. ${EPISODE_UNVERIFIED_ADVICE}`, "");
     if (hold3.normalClosePending === true) lines3.push("The normal pull request is waiting for GitHub to show its empty head before closing; a later run retries. New normal batches and suspended release wait for that close.", "");
     if (hold3.code === "github-failed" && hold3.normalClosePending !== true) lines3.push("A GitHub request for the suspended lane failed; the normal lane still runs.", "");
     if (hold3.conflicts !== void 0) lines3.push(`Suspended files waiting for a manual merge: ${hold3.conflicts.map(codePath).join(", ")}.`, "");
@@ -37693,6 +39865,9 @@ function renderPullRequest(result) {
     case "suspended-bases-unknown":
       if (result.suspended?.code !== "suspended-bases-unknown") lines3.push(`Setup error: ${BASES_UNKNOWN_ADVICE}`);
       break;
+    case "suspended-episode-unverified":
+      if (result.suspended?.code !== "suspended-episode-unverified") lines3.push(`Setup error: ${EPISODE_UNVERIFIED_ADVICE}`);
+      break;
     case "conflict":
       lines3.push("Linear's latest changes and the tracked branch, or the sync pull request's branch, change the same lines. The sync branch is left as it is this run. When the conflicting files are documents, the sync merges them with conflict markers: this run into Linear's state, a later run into the sync branch. A conflicting file that is not a document waits: merge the tracked branch and Linear's state ref into the sync branch and resolve it there; the sync keeps those commits.");
       break;
@@ -37713,6 +39888,9 @@ function renderPullRequest(result) {
         `Setup error: the sync pull request ${link2} has waited past the check deadline for checks that never started on its head (${missingText(result.checks?.missing ?? [])}).`,
         CHECKS_MISSING_ADVICE
       );
+      break;
+    case "description-too-long":
+      if (result.suspended?.code !== "description-too-long") lines3.push(`Setup error: the description of the sync pull request, or of the suspended one a failed batch would join, cannot name every check its head must pass. ${DESCRIPTION_TOO_LONG_ADVICE}`);
       break;
     case "initial-pull-request-pending":
       lines3.push("The sync branch holds an initial sync from Linear that a person has not merged yet. The sync adds nothing to it and writes nothing to Linear until it is merged.");
@@ -37862,7 +40040,7 @@ async function linksTakenInFromLinear(git, tracked, path2, current) {
   for (const entry of listed) {
     const blob = blobs.get(entry.oid);
     if (blob === void 0) continue;
-    const hash = parseLfsPointer(blob)?.oid ?? createHash14("sha256").update(blob).digest("hex");
+    const hash = parseLfsPointer(blob)?.oid ?? createHash15("sha256").update(blob).digest("hex");
     if (posix6.basename(entry.path).startsWith(hash)) captures.add(entry.path);
   }
   const wanted = new Set(current.filter((target) => !captures.has(target)));
@@ -37954,11 +40132,71 @@ function unchangedSince(now, before) {
 }
 async function planFromRepository(context, options) {
   const sources = await readPlanSources(context);
-  const plan = planInitialSync(sources.input);
-  plan.capacity = assessCapacity(context, sources.containers, plan.create, options.cap);
+  const plan = planInitialSync({ ...sources.input, ...await resumedIds(context) });
+  plan.capacity = assessCapacity(context, sources.containers, plannedAdditions(plan), options.cap);
   const uploads = await readUploads(context.git, context.fetched.state.uploads, context.pushedKey);
-  const { plainFiles, unknown: unknown2 } = await readPlainLinkProvenance(context.git, context.fetched.state, context.fetched.tracked, plan, "git-to-linear");
-  return leaveOutAtWrite(plan, await predictUploadLeaveOuts(context.git, context.fetched.tracked, plan, sources.input.texts, uploads, { remote: options.remote, plainFiles, unknownProvenance: unknown2 }));
+  const { plainFiles, unknown: unknown2 } = await readPlainLinkProvenance(context.git, context.fetched.state, context.fetched.tracked, provenancePlan(plan), "git-to-linear");
+  const predicted = leaveOutAtWrite(plan, await predictUploadLeaveOuts(context.git, context.fetched.tracked, plan, sources.input.texts, uploads, { remote: options.remote, plainFiles, unknownProvenance: unknown2 }));
+  return { ...predicted, newPages: newFolderPages(context.mapping, predicted) };
+}
+async function resumedIds(context) {
+  const { git, fetched } = context;
+  const progress = await readInitialSyncProgress(git, fetched.state.ids);
+  if (progress === null) return {};
+  const ids = new Map([...await readIds(git, fetched.state.ids)].map(([path2, entry]) => [path2, entry.id]));
+  const pages = new Map([...await readFolders(git, fetched.state.ids)].map(([folder, entry]) => [entry.id, folder]));
+  const tracked = /* @__PURE__ */ new Set();
+  const firstRecorded = /* @__PURE__ */ new Map();
+  const BATCH = 64;
+  walk: for (let skip = 0; ; skip += BATCH) {
+    const log = (await git.text(["log", `--max-count=${BATCH}`, `--skip=${skip}`, "--format=%H%x00%B%x00", fetched.state.ids])).split("\0");
+    if (log.length < 2) break;
+    for (let index2 = 0; index2 + 1 < log.length; index2 += 2) {
+      const commit2 = log[index2].trim();
+      const recorded = parseInitialSyncProgress(log[index2 + 1]);
+      if (recorded === null) break walk;
+      if (recorded.tracked === null) continue;
+      if (recorded.tracked !== fetched.tracked) tracked.add(recorded.tracked);
+      for (const [path2, entry] of await readIds(git, commit2)) firstRecorded.set(entry.id, { path: path2, tracked: recorded.tracked });
+    }
+  }
+  const renames = /* @__PURE__ */ new Map();
+  const commits = /* @__PURE__ */ new Map();
+  const isCommit = async (oid) => commits.get(oid) ?? commits.set(oid, (await git.objectInfo(oid))?.type === "commit").get(oid);
+  for (const from of tracked) {
+    if (!await isCommit(from)) continue;
+    for (const [old, renamed2] of await renamesBetween(git, from, fetched.tracked)) if (!renames.has(old)) renames.set(old, renamed2);
+  }
+  const blobsAt = async (commit2) => new Map((await listPaths(git, commit2, [...ids.keys()], MAPPING_TREE_BYTES)).map((entry) => [entry.path, entry.oid]));
+  const now = await blobsAt(fetched.tracked);
+  const unchanged = /* @__PURE__ */ new Set([...now.keys()]);
+  for (const from of tracked) {
+    if (!await isCommit(from)) {
+      unchanged.clear();
+      break;
+    }
+    const then = await blobsAt(from);
+    for (const path2 of [...unchanged]) if (then.get(path2) !== now.get(path2)) unchanged.delete(path2);
+  }
+  const created = /* @__PURE__ */ new Map();
+  const zones = /* @__PURE__ */ new Map();
+  for (const id of new Set(ids.values())) {
+    const first = firstRecorded.get(id);
+    if (first === void 0 || !isMarkdownPath(first.path) || !await isCommit(first.tracked)) continue;
+    const folder = folderOf(first.path);
+    const key2 = `${first.tracked}\0${folder}`;
+    if (!zones.has(key2)) zones.set(key2, await zoneAt(git, first.tracked, folder));
+    const zone = zones.get(key2);
+    if (zone === void 0 || zone === null) continue;
+    created.set(id, { title: pathTitleChain(zoneFolder(zone), first.path).join(SEGMENT), place: placeOf(zone) });
+  }
+  return {
+    resumedIds: ids,
+    ...pages.size === 0 ? {} : { resumedPages: pages },
+    ...renames.size === 0 ? {} : { resumedRenames: renames },
+    ...created.size === 0 ? {} : { resumedCreated: created },
+    ...unchanged.size === 0 ? {} : { resumedUnchanged: unchanged }
+  };
 }
 
 // src/initial-sync/confirm.ts
@@ -37995,14 +40233,59 @@ async function confirmInitialSync(context, options) {
   const stopAfter = "stopAfterDocuments" in options ? options.stopAfterDocuments : testStopAfterDocuments();
   const checkpoint2 = options.checkpoint ?? ((name) => checkpoint(name));
   const newId = options.newId ?? randomUUID5;
-  const sources = await readPlanSources(context, { withContent: true });
-  const plan = planInitialSync(sources.input);
-  plan.capacity = assessCapacity(context, sources.containers, plan.create, options.documentCap);
-  const texts = sources.input.texts;
   const expected = { ...fetched.state };
   const resumed = await readInitialSyncProgress(git, expected.ids) !== null;
   const previous3 = await readIds(git, expected.ids);
-  const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, plan, "git-to-linear");
+  const sources = await readPlanSources(context, { withContent: true });
+  const plan = planInitialSync({ ...sources.input, ...await resumedIds(context) });
+  const texts = sources.input.texts;
+  const folders = await readFolders(git, expected.ids);
+  const madePages = /* @__PURE__ */ new Map();
+  const textFolders = /* @__PURE__ */ new Map();
+  const folderPlaces = /* @__PURE__ */ new Map();
+  const placeOfZone = new Map(annotatedPlaces(sources.input.mapping.zones).map(({ place, folder }) => [folder, place]));
+  for (const [zone, nesting] of sources.input.mapping.nesting) {
+    const inZone2 = (relative5) => zone === "" ? relative5 : `${zone}/${relative5}`;
+    const place = placeOfZone.get(zone);
+    for (const parent of nesting.folders) {
+      if (place !== void 0) folderPlaces.set(inZone2(parent.folder), place);
+      if (parent.text !== void 0) textFolders.set(inZone2(parent.text), inZone2(parent.folder));
+    }
+  }
+  const livePage = (folder, id) => {
+    const place = folderPlaces.get(folder);
+    const listed = place === void 0 ? sources.documents.get(id) : sources.containers.get(containerKey(context, place))?.find((document4) => document4.id === id);
+    const now = sources.input.changed?.has(id) === true ? sources.input.changed.get(id) : listed;
+    return listed !== void 0 && now != null && !now.trashed && now.archivedAt === null && now.projectId === listed.projectId && now.teamId === listed.teamId;
+  };
+  const usablePage = (folder, id) => livePage(folder, id) && sources.input.changed?.has(id) !== true;
+  const leftOutTexts = new Set(plan.leftOut.map((entry) => entry.path));
+  const leftOutPages = plan.leftOut.flatMap((entry) => {
+    const folder = textFolders.get(entry.path);
+    return folder === void 0 || entry.documentId === void 0 ? [] : [{ folder, documentId: entry.documentId }];
+  });
+  for (const [folder, entry] of folders) if (!livePage(folder, entry.id)) folders.delete(folder);
+  for (const page of [...plan.pages ?? [], ...leftOutPages]) {
+    if (usablePage(page.folder, page.documentId) && !folders.has(page.folder) && ![...folders.values()].some((entry) => entry.id === page.documentId)) folders.set(page.folder, { id: page.documentId });
+  }
+  const keepMatchedPage = (path2, documentId) => {
+    const folder = textFolders.get(path2);
+    if (folder === void 0 || folders.has(folder) || [...folders.values()].some((entry) => entry.id === documentId) || !usablePage(folder, documentId)) return;
+    leftOutTexts.add(path2);
+    folders.set(folder, { id: documentId });
+    for (const [recorded, entry] of ids) if (entry.id === documentId) ids.delete(recorded);
+  };
+  const keepCreatedPage = (path2, document4) => {
+    const own6 = parentFolders.get(textFolders.get(path2) ?? "");
+    const above = own6?.parent ?? null;
+    const abovePage = above === null ? void 0 : folders.get(above)?.id ?? ids.get(folderTexts.get(above) ?? "")?.id;
+    if (own6 !== void 0 && document4.title.normalize("NFC") === own6.title.normalize("NFC") && (document4.parentId === null ? above === null || adoptedIds.get(path2) === document4.id : document4.parentId === abovePage)) keepMatchedPage(path2, document4.id);
+  };
+  const filed = new Set(plan.overwrite.map((entry) => entry.documentId));
+  for (const [folder, entry] of folders) if (filed.has(entry.id)) folders.delete(folder);
+  plan.newPages = (plan.newPages ?? []).filter((page) => !folders.has(page.folder));
+  plan.capacity = assessCapacity(context, sources.containers, plannedAdditions(plan), options.documentCap);
+  const provenance = await readPlainLinkProvenance(git, expected, fetched.tracked, provenancePlan(plan), "git-to-linear");
   const withPlainFiles = (path2, entry) => {
     const plain = provenance.plainFiles.get(path2);
     return plain === void 0 ? entry : { ...entry, plainFiles: [...plain].sort(compare5) };
@@ -38025,10 +40308,12 @@ async function confirmInitialSync(context, options) {
     complete: false,
     resumed,
     created: [],
+    createdPages: [],
     overwritten: [],
     unchanged: [],
     skippedCompleted: [],
     trashed: [],
+    trashedForLeftOut: [],
     leftOutAtWrite: [],
     failed: [],
     notAttempted: [],
@@ -38044,7 +40329,12 @@ async function confirmInitialSync(context, options) {
   }
   await createPendingProjects(linear, targets);
   const rememberedDocuments = /* @__PURE__ */ new Map();
+  const keptForFile = /* @__PURE__ */ new Set();
+  const leaveRecordedPath = (path2) => {
+    if (recordedFor(path2) !== path2) ids.delete(recordedFor(path2));
+  };
   const remember = (path2, document4) => {
+    leaveRecordedPath(path2);
     const before = previous3.get(path2);
     const saved2 = before?.id === document4.id ? before.saved : void 0;
     ids.set(path2, withPlainFiles(path2, { id: document4.id, observedDigest: observedDigest(document4), ...saved2 === void 0 ? {} : { saved: saved2 } }));
@@ -38052,6 +40342,7 @@ async function confirmInitialSync(context, options) {
     rememberedDocuments.set(path2, document4);
   };
   let unpushed = 0;
+  let pushedIds = recordedIds(resumed ? previous3 : /* @__PURE__ */ new Map());
   let uploadsPushed = uploads.size;
   const pushProgress = async () => {
     const updates = [];
@@ -38059,10 +40350,12 @@ async function confirmInitialSync(context, options) {
     for (const [path2, hash] of sentHashes) {
       const entry = ids.get(path2);
       if (vouched.has(path2) && entry?.observedDigest !== void 0) macs.set(path2, context.pushedKey.writtenMac(path2, entry.id, hash, entry.observedDigest));
+      else if (!vouched.has(path2) && entry !== void 0 && entry.id === previous3.get(path2)?.id && entry.observedDigest === previous3.get(path2)?.observedDigest && hash === writtenBefore.get(path2) && writtenMacs.has(path2)) macs.set(path2, writtenMacs.get(path2));
     }
     const idsCommit = await commitIds(git, expected.ids, ids, identity, {
       message: initialSyncProgressMessage(fetched.tracked, "git-to-linear"),
       always: true,
+      folders,
       written: sentHashes,
       writtenMacs: macs
     });
@@ -38074,6 +40367,7 @@ async function confirmInitialSync(context, options) {
     const pushed = await pushAtomic(git, options.config, updates);
     if (!pushed.ok) throw new StateMovedError2();
     expected.ids = idsCommit;
+    pushedIds = recordedIds(ids);
     if (updates.length > 1) expected.uploads = updates[1].next;
     result.progressPushes += 1;
     unpushed = 0;
@@ -38103,7 +40397,28 @@ async function confirmInitialSync(context, options) {
   };
   const skippedTitles = /* @__PURE__ */ new Set();
   const createdBefore = /* @__PURE__ */ new Set();
-  const titleKey2 = (place, title) => `${placeKey2(place)}\0${title.normalize("NFC")}`;
+  const titleKey2 = (place, title) => `${placeKey4(place)}\0${title.normalize("NFC")}`;
+  const placeFolders = new Map(annotatedPlaces(sources.input.mapping.zones).map(({ place, folder }) => [placeKey4(place), folder]));
+  const fileKey = (place, path2) => titleKey2(place, pathTitleChain(placeFolders.get(placeKey4(place)) ?? "", path2).join(SEGMENT));
+  const documentKeys = /* @__PURE__ */ new Map();
+  for (const { place, documents } of sources.input.places) {
+    const titles = listedTitlePaths(documents, SEGMENT);
+    for (const document4 of documents) documentKeys.set(document4.id, titleKey2(place, titles(document4)));
+  }
+  const nestingOf2 = new Map(sources.input.mapping.documents.map((document4) => [document4.path, document4.nesting]));
+  const folderTexts = /* @__PURE__ */ new Map();
+  const createdPages = /* @__PURE__ */ new Set();
+  const parentFolders = /* @__PURE__ */ new Map();
+  const zonePlaces = new Map(annotatedPlaces(sources.input.mapping.zones).map(({ place, folder }) => [folder, place]));
+  for (const [zone, nesting] of sources.input.mapping.nesting) {
+    const place = zonePlaces.get(zone);
+    if (place === void 0) continue;
+    const inZone2 = (relative5) => zone === "" ? relative5 : `${zone}/${relative5}`;
+    for (const parent of nesting.folders) {
+      parentFolders.set(inZone2(parent.folder), { parent: parent.parent === null ? null : inZone2(parent.parent), title: parent.title, place });
+      if (parent.text !== void 0) folderTexts.set(inZone2(parent.folder), inZone2(parent.text));
+    }
+  }
   const work = [
     ...plan.overwrite.map((entry) => ({ kind: "overwrite", entry })),
     ...plan.create.map((entry) => ({ kind: "create", entry }))
@@ -38113,14 +40428,18 @@ async function confirmInitialSync(context, options) {
   const reserved = await readReservedIds(git, expected.ids);
   const saved = /* @__PURE__ */ new Map();
   const filePaths = new Set([...plan.create, ...plan.overwrite, ...plan.leftOut].map((entry) => entry.path));
+  const adoptedIds = new Map((plan.adopted ?? []).map((entry) => [entry.path, entry.documentId]));
+  const recordedFor = (path2) => plan.adopted?.find((entry) => entry.path === path2)?.from ?? path2;
+  const recordedId = (path2) => adoptedIds.get(path2) ?? previous3.get(path2)?.id;
   const claimed = /* @__PURE__ */ new Set([
     ...plan.overwrite.map((entry) => entry.documentId),
+    ...(plan.pages ?? []).map((entry) => entry.documentId),
     ...plan.leftOut.flatMap((entry) => entry.documentId === void 0 ? [] : [entry.documentId]),
     ...plan.trash.filter((entry) => filePaths.has(entry.path)).map((entry) => entry.documentId)
   ]);
   const stoppedRunIds = /* @__PURE__ */ new Map();
   for (const entry of plan.create) {
-    const before = resumed ? previous3.get(entry.path)?.id : void 0;
+    const before = resumed ? recordedId(entry.path) : void 0;
     const chosen = before ?? reserved.get(entry.path);
     if (chosen === void 0) continue;
     if (!sources.documents.has(chosen)) saved.set(entry.path, chosen);
@@ -38158,7 +40477,18 @@ async function confirmInitialSync(context, options) {
     const chosen = saved.get(entry.path);
     const kept = createdElsewhere.get(entry.path)?.id;
     documentIds.set(entry.path, kept ?? (chosen !== void 0 && !taken.has(chosen) ? chosen : newId()));
-    ids.set(entry.path, withPlainFiles(entry.path, { id: documentIds.get(entry.path) }));
+    if (recordedFor(entry.path) !== entry.path) continue;
+    if (ids.get(entry.path)?.id !== documentIds.get(entry.path)) ids.set(entry.path, withPlainFiles(entry.path, { id: documentIds.get(entry.path) }));
+  }
+  const planned = new Map([
+    ...(plan.pages ?? []).map((entry) => [entry.documentId, ""]),
+    // A left-out text's document its folder keeps as its page (above) is no file's.
+    ...[...folders.values()].map((entry) => [entry.id, ""]),
+    ...[...plan.overwrite, ...(plan.adopted ?? []).filter((entry) => entry.from === void 0)].map((entry) => [entry.documentId, entry.path])
+  ]);
+  for (const [path2, entry] of ids) {
+    const owner = planned.get(entry.id);
+    if (owner !== void 0 && owner !== path2) ids.delete(path2);
   }
   try {
     for (const transform of transforms) {
@@ -38188,8 +40518,8 @@ async function confirmInitialSync(context, options) {
         const holdsText = (content4) => holdsBody(content4, body2) || sameLinkDestinations(content4, body2) && holdsBody(fixText(restoreBody(transforms, path2, content4, body2, sources.input.mapping.files), { linearExport: true }), source);
         let held;
         const holds2 = () => held ??= document4 !== void 0 && holdsText(document4.content ?? "");
-        const before = previous3.get(path2);
-        if (document4 !== void 0 && resumed && before?.id === document4.id && writtenBefore.get(path2) === hash && (signedBefore(path2) && observedDigest(document4) === before.observedDigest || holds2())) {
+        const before = previous3.get(recordedFor(path2));
+        if (document4 !== void 0 && resumed && before?.id === document4.id && writtenBefore.get(recordedFor(path2)) === hash && (signedBefore(recordedFor(path2)) && observedDigest(document4) === before.observedDigest || holds2())) {
           result.skippedCompleted.push(path2);
           sentHashes.set(path2, hash);
           vouched.add(path2);
@@ -38205,21 +40535,27 @@ async function confirmInitialSync(context, options) {
           if (!unmarked) await reconcileMark(path2, document4, hash);
           continue;
         }
-        if (document4 !== void 0 && resumed && before?.id === document4.id && (elsewhere || before.observedDigest === void 0 && !writtenBefore.has(path2))) {
+        const left = previous3.get(recordedFor(path2));
+        const waitingAsLeft = adoptedIds.has(path2) && document4 !== void 0 && left?.id === document4.id && signedBefore(recordedFor(path2)) && observedDigest(document4) === left.observedDigest;
+        if (document4 !== void 0 && resumed && recordedId(path2) === document4.id && !waitingAsLeft && (elsewhere || before?.observedDigest === void 0 && !writtenBefore.has(path2))) {
           result.leftOutAtWrite.push({ path: path2, rule: "changed-during-run" });
-          skippedTitles.add(titleKey2(item.entry.place, item.entry.title));
+          skippedTitles.add(fileKey(item.entry.place, path2));
           createdBefore.add(path2);
+          keepCreatedPage(path2, document4);
           continue;
         }
         if (!beforeWriteReached) {
           beforeWriteReached = true;
           await checkpoint2("before-write");
         }
-        if (item.kind === "create") {
-          const title = item.entry.title.normalize("NFC");
+        if (item.kind === "create" && !waitingAsLeft) {
+          const parentId = await parentIdOf(path2);
+          const title = (nestingOf2.get(path2)?.title ?? item.entry.title).normalize("NFC");
           const id = documentIds.get(path2);
+          if (parentId === void 0 && pushedIds.get(path2) !== id) await pushProgress();
           let changedBeforeRead = false;
-          const created = await linear.createDocument(placeId(targets, item.entry.place), { id, title, content: body2 }, { sameContent: holdsText }).catch((error) => {
+          const input = { id, title, content: body2, ...parentId === void 0 || parentId === null ? {} : { parentDocumentId: parentId } };
+          const created = await linear.createDocument(placeId(targets, item.entry.place), input, { sameContent: holdsText }).catch((error) => {
             if (!(error instanceof LinearCreateEditedError) || !error.contentAsSent) throw error;
             changedBeforeRead = true;
             return error.document;
@@ -38233,13 +40569,16 @@ async function confirmInitialSync(context, options) {
           unpushed += 1;
           if (!changedBeforeRead) await reconcileMark(path2, created, hash);
         } else {
-          const current = await linear.getDocument(item.entry.documentId);
+          const target = item.kind === "overwrite" ? item.entry.documentId : document4.id;
+          const current = await linear.getDocument(target);
           if (current === null || !unchangedSince(current, document4)) {
             result.leftOutAtWrite.push({ path: path2, rule: "changed-during-run" });
-            skippedTitles.add(titleKey2(item.entry.place, item.entry.title));
+            const listedAs = document4;
+            if (current !== null && !current.trashed && current.archivedAt === null && current.projectId === listedAs.projectId && current.teamId === listedAs.teamId && current.parentId === listedAs.parentId && current.title.normalize("NFC") === listedAs.title.normalize("NFC")) keepMatchedPage(path2, target);
+            skippedTitles.add(fileKey(item.entry.place, path2));
             continue;
           }
-          const updated = await linear.updateDocument(item.entry.documentId, { content: body2 });
+          const updated = await linear.updateDocument(target, { content: body2 });
           remember(path2, updated);
           sentHashes.set(path2, hash);
           vouched.add(path2);
@@ -38249,16 +40588,35 @@ async function confirmInitialSync(context, options) {
           await reconcileMark(path2, updated, hash, document4);
         }
       } catch (error) {
+        const keepPage = async () => {
+          if ([result.created, result.overwritten, result.unchanged].some((paths) => paths.includes(path2))) return;
+          if (item.kind === "overwrite") {
+            keepMatchedPage(path2, item.entry.documentId);
+            return;
+          }
+          if (document4 === void 0 || !textFolders.has(path2)) return;
+          let current;
+          try {
+            current = await linear.getDocument(document4.id);
+          } catch (readError) {
+            if (readError instanceof LinearError) return;
+            throw readError;
+          }
+          if (current !== null && !current.trashed && current.archivedAt === null) keepCreatedPage(path2, current);
+        };
         if (error instanceof MarkdownLimitError) {
           result.leftOutAtWrite.push({ path: path2, rule: "markdown-complexity" });
+          await keepPage();
           continue;
         }
         if (error instanceof LeaveOutError) {
           result.leftOutAtWrite.push(error.files.length > 0 ? { path: path2, rule: error.rule, files: [...error.files] } : { path: path2, rule: error.rule });
+          await keepPage();
           continue;
         }
         if (error instanceof DocumentTooLongError) {
           result.leftOutAtWrite.push({ path: path2, rule: "content-too-long" });
+          await keepPage();
           continue;
         }
         if (error instanceof LinearStoppedError) {
@@ -38271,6 +40629,7 @@ async function confirmInitialSync(context, options) {
           continue;
         }
         if (error instanceof LinearReadBackError) {
+          leaveRecordedPath(path2);
           ids.set(path2, withPlainFiles(path2, { id: error.document.id }));
           unpushed += 1;
         }
@@ -38284,19 +40643,20 @@ async function confirmInitialSync(context, options) {
     }
     const writesDone = result.stopped === void 0 && result.failed.length === 0;
     if (writesDone) {
-      for (let index2 = 0; index2 < plan.trash.length; index2 += 1) {
-        const entry = plan.trash[index2];
+      const trash = deepestFirst(plan.trash, sources.documents);
+      for (let index2 = 0; index2 < trash.length && result.stopped === void 0; index2 += 1) {
+        const entry = trash[index2];
         if (linear.stopped !== void 0) {
           result.stopped = linear.stopped;
-          result.notAttempted = plan.trash.slice(index2).map((rest) => rest.path);
+          result.notAttempted = trash.slice(index2).map((rest) => rest.path);
           break;
         }
         try {
-          if (skippedTitles.has(titleKey2(entry.place, entry.title)) || keptElsewhere.has(entry.documentId)) continue;
+          if (skippedTitles.has(documentKeys.get(entry.documentId) ?? "") || keptElsewhere.has(entry.documentId)) continue;
           const listed = sources.documents.get(entry.documentId);
-          const current = await linear.getDocument(entry.documentId);
-          if (listed === void 0 || current === null || !unchangedSince(current, listed)) {
-            if (!work.some((planned) => planned.entry.path === entry.path)) result.leftOutAtWrite.push({ path: entry.path, rule: "changed-during-run" });
+          const current = await linear.getDocument(entry.documentId, { withLiveChildren: true });
+          if (listed === void 0 || current === null || !unchangedSince(current, listed) || current.hasLiveChildren === true) {
+            if (!work.some((planned2) => planned2.entry.path === entry.path)) result.leftOutAtWrite.push({ path: entry.path, rule: "changed-during-run" });
             continue;
           }
           await linear.trashDocument(entry.documentId);
@@ -38304,7 +40664,7 @@ async function confirmInitialSync(context, options) {
         } catch (error) {
           if (error instanceof LinearStoppedError) {
             result.stopped = error.reason;
-            result.notAttempted = plan.trash.slice(index2).map((rest) => rest.path);
+            result.notAttempted = trash.slice(index2).map((rest) => rest.path);
             break;
           }
           if (error instanceof LinearError) {
@@ -38315,6 +40675,10 @@ async function confirmInitialSync(context, options) {
         }
       }
     }
+    if (result.stopped === void 0 && result.failed.length === 0) await nestWritten();
+    if (result.stopped === void 0 && result.failed.length === 0) await trashUnplacedWaiting();
+    result.trashed.sort(compare5);
+    result.createdPages.sort(compare5);
     if (result.stopped !== void 0 || result.failed.length > 0) {
       if (unpushed > 0 || uploads.size !== uploadsPushed || await readInitialSyncProgress(git, expected.ids) === null) await pushProgress();
       result.code = result.stopped !== void 0 ? "stopped" : "write-failed";
@@ -38339,9 +40703,145 @@ async function confirmInitialSync(context, options) {
     if (unpushed > 0 || uploads.size !== uploadsPushed) await pushProgress().catch(() => void 0);
     throw error;
   }
+  async function nestWritten() {
+    const nested = new Map(sources.input.mapping.documents.map((document4) => [document4.path, document4.nesting.title.normalize("NFC")]));
+    const asGiven = (path2) => {
+      const title = rememberedDocuments.get(path2)?.title.normalize("NFC");
+      return title !== void 0 && title === nested.get(path2);
+    };
+    const synced = new Set([...result.created, ...result.overwritten, ...result.unchanged, ...result.skippedCompleted].filter((path2) => asGiven(path2) || adoptedIds.has(path2)));
+    const listedNow = new Map([...sources.containers.values()].flat().map((document4) => [document4.id, document4]));
+    const waitingLeftOut = new Map((plan.waitingForLeftOut ?? []).filter(({ path: path2, documentId }) => !textFolders.has(path2) && nested.has(path2) && listedNow.get(documentId)?.title.normalize("NFC") === nested.get(path2)).map(({ path: path2, documentId }) => [path2, documentId]));
+    const candidates2 = (plan.waitingForLeftOut ?? []).filter(({ path: path2, documentId, unchanged }) => unchanged === true && waitingLeftOut.has(path2) && previous3.get(path2)?.id === documentId && signedBefore(path2));
+    const withText = candidates2.length === 0 ? [] : await linear.getDocuments(candidates2.map(({ documentId }) => documentId), { withContent: true }).catch((error) => {
+      if (error instanceof LinearError) return [];
+      throw error;
+    });
+    for (const { path: path2, documentId } of candidates2) {
+      const document4 = withText.find((read2) => read2.id === documentId);
+      if (document4 === void 0 || observedDigest(document4) !== previous3.get(path2)?.observedDigest) continue;
+      keptForFile.add(path2);
+      rememberedDocuments.set(path2, document4);
+    }
+    try {
+      const written = new Map([...rememberedDocuments.values()].map((document4) => [document4.id, document4]));
+      const listing = /* @__PURE__ */ new Map();
+      for (const [key2, documents] of sources.containers) listing.set(key2, documents.map((document4) => written.get(document4.id) ?? document4));
+      const listed = new Set([...sources.containers.values()].flat().map((document4) => document4.id));
+      for (const document4 of written.values()) {
+        if (listed.has(document4.id) || document4.projectId === null && document4.teamId === null) continue;
+        const key2 = JSON.stringify(document4.projectId !== null ? { projectId: document4.projectId } : { teamId: document4.teamId });
+        listing.set(key2, [...listing.get(key2) ?? [], document4]);
+      }
+      const placement = planPlacement({
+        zones: sources.input.mapping.zones,
+        nesting: sources.input.mapping.nesting,
+        ids: new Map([...[...ids].filter(([path2]) => synced.has(path2)).map(([path2, entry]) => [path2, entry.id]), ...waitingLeftOut]),
+        folders,
+        // A folder text this run left out (too long, a refused upload) gets a page with only its heading.
+        synchronized: synced,
+        listed: (place) => listing.get(containerKey(context, place)) ?? [],
+        reservedIds: /* @__PURE__ */ new Set(),
+        newId,
+        limit: Number.MAX_SAFE_INTEGER
+      });
+      if (placement.steps.length === 0) return;
+      for (const [folder, id] of placement.reserve) folders.set(folder, { id });
+      await pushProgress();
+      const run = emptyPlacementRun();
+      const countPages = () => {
+        for (const [folder, id] of placement.reserve) if (run.done.has(id) && !result.createdPages.includes(folder)) result.createdPages.push(folder);
+        result.createdPages.sort(compare5);
+      };
+      try {
+        await runPlacement(placement, {
+          linear,
+          where: (place) => placeId(targets, place),
+          textBody: async (path2) => transformBody(transforms, path2, splitFile(texts.get(path2)).body),
+          describe: describeLinearError,
+          listed: (id) => madePages.get(id) ?? [...listing.values()].flat().find((document4) => document4.id === id),
+          // Nothing to park: the record below takes each page where the pass left it (`run.moved`), the top level too.
+          park: async () => {
+          }
+        }, run);
+      } finally {
+        countPages();
+      }
+      result.failed.push(...run.failed);
+      for (const path2 of run.held) result.leftOutAtWrite.push({ path: path2, rule: "changed-during-run" });
+      for (const [path2, document4] of [...rememberedDocuments]) {
+        const moved = run.moved.get(document4.id);
+        const entry = ids.get(path2);
+        if (moved === void 0 || entry === void 0) continue;
+        const now = { ...document4, title: moved.title, parentId: moved.parentId, updatedAt: moved.updatedAt };
+        rememberedDocuments.set(path2, now);
+        const digest = observedDigest(now);
+        ids.set(path2, { ...entry, ...digest === void 0 ? {} : { observedDigest: digest } });
+      }
+    } catch (error) {
+      if (error instanceof LinearStoppedError) result.stopped = error.reason;
+      else if (error instanceof LinearError) result.failed.push({ path: "", operation: error.operation, error: describeLinearError(error) });
+      else throw error;
+    }
+  }
+  async function parentIdOf(path2) {
+    const parent = nestingOf2.get(path2)?.parent ?? null;
+    return parent === null ? null : pageOf(parent);
+  }
+  async function pageOf(folder) {
+    const text6 = folderTexts.get(folder);
+    if (text6 !== void 0 && !(leftOutTexts.has(text6) && folders.has(folder))) {
+      const written = rememberedDocuments.get(text6);
+      if (written === void 0 || !(result.created.includes(text6) || result.overwritten.includes(text6) || result.unchanged.includes(text6) || result.skippedCompleted.includes(text6))) return void 0;
+      const above2 = await parentIdOf(text6);
+      return above2 !== void 0 && written.parentId === above2 ? written.id : void 0;
+    }
+    const recorded = folders.get(folder);
+    if (recorded !== void 0) return createdPages.has(recorded.id) || livePage(folder, recorded.id) ? recorded.id : void 0;
+    const own6 = parentFolders.get(folder);
+    if (own6 === void 0) return void 0;
+    const above = own6.parent === null ? null : await pageOf(own6.parent);
+    if (above === void 0) return void 0;
+    const page = await linear.createDocument(placeId(targets, own6.place), { id: newId(), title: own6.title.normalize("NFC"), content: generatedHeading(own6.title), ...above === null ? {} : { parentDocumentId: above } });
+    createdPages.add(page.id);
+    result.createdPages.push(folder);
+    madePages.set(page.id, page);
+    folders.set(folder, { id: page.id });
+    return page.id;
+  }
+  async function trashUnplacedWaiting() {
+    const pages = new Set([...folders.values()].map((entry) => entry.id));
+    const listedDocuments = sources.input.places.flatMap(({ documents }) => documents);
+    const listed = new Map(listedDocuments.map((document4) => [document4.id, document4]));
+    const parentedBefore = new Set(listedDocuments.flatMap((document4) => document4.parentId === null ? [] : [document4.parentId]));
+    const candidates2 = (plan.waitingForLeftOut ?? []).filter(({ path: path2, documentId, trashIfUnchanged }) => trashIfUnchanged === true && !keptForFile.has(path2) && !pages.has(documentId) && !parentedBefore.has(documentId) && previous3.get(path2)?.id === documentId && signedBefore(path2));
+    for (const { path: path2, documentId } of candidates2) {
+      try {
+        const document4 = await linear.getDocument(documentId, { withContent: true, withLiveChildren: true, withComments: true, withCreator: true });
+        const listedAs = listed.get(documentId);
+        if (document4 === null || listedAs === void 0 || document4.createdByViewer !== true || document4.trashed || document4.archivedAt !== null || document4.parentId !== null || document4.title.normalize("NFC") !== listedAs.title.normalize("NFC") || document4.teamId !== listedAs.teamId || document4.projectId !== listedAs.projectId || document4.hasLiveChildren !== false || document4.hasComments !== false || observedDigest(document4) !== previous3.get(path2)?.observedDigest) continue;
+        try {
+          await linear.trashDocument(documentId);
+        } catch (error) {
+          if (!(error instanceof LinearError) || error instanceof LinearStoppedError || (await linear.getDocument(documentId))?.trashed !== true) throw error;
+        }
+        ids.delete(path2);
+        sentHashes.delete(path2);
+        vouched.delete(path2);
+        result.trashedForLeftOut.push(path2);
+      } catch (error) {
+        if (error instanceof LinearStoppedError) {
+          result.stopped = error.reason;
+          break;
+        }
+        if (!(error instanceof LinearError)) throw error;
+      }
+    }
+    result.trashedForLeftOut.sort(compare5);
+  }
   async function record() {
     const synced = /* @__PURE__ */ new Set([...result.created, ...result.overwritten, ...result.unchanged, ...result.skippedCompleted]);
-    const finalIds = new Map([...ids].filter(([path2]) => synced.has(path2)));
+    const finalIds = new Map([...ids].filter(([path2]) => synced.has(path2) || keptForFile.has(path2)));
     const changes = /* @__PURE__ */ new Map();
     const reformatted = [];
     const restored = /* @__PURE__ */ new Set();
@@ -38359,7 +40859,7 @@ async function confirmInitialSync(context, options) {
     const tracked = fetched.tracked;
     const unproven = result.leftOutAtWrite.flatMap(({ path: path2, rule }) => {
       const id = documentIds.get(path2);
-      return rule === LINK_PROVENANCE_UNKNOWN && id !== void 0 ? [provenanceUnknownTrailer(id)] : [];
+      return rule === LINK_PROVENANCE_UNKNOWN && id !== void 0 ? [provenanceUnknownTrailer(id), provenanceUnknownPathTrailer(path2)] : [];
     });
     const plainTrailers = [
       ...[...finalIds.values()].flatMap((entry) => (entry.plainFiles ?? []).map((target) => `Plain-link: ${encodeURIComponent(entry.id)} ${encodeURIComponent(target)}`)),
@@ -38370,17 +40870,20 @@ async function confirmInitialSync(context, options) {
 ${plainTrailers.join("\n")}`);
     let linearCommit = await commitTree(git, { parents: [tracked], base: tracked, changes, message: recordMessage, identity, skipIfUnchanged: false, sign: signObservation(context.pushedKey) });
     if (expected.linear !== null && await sameRecord(expected.linear, linearCommit)) linearCommit = expected.linear;
-    const evidenced = [...finalIds.keys()].filter((path2) => restored.has(path2) || vouched.has(path2));
+    const evidenced = [...finalIds.keys()].filter((path2) => restored.has(path2) || vouched.has(path2) || keptForFile.has(path2));
     const blobs = await observedBlobs(git, linearCommit, evidenced);
     for (const [path2, entry] of finalIds) {
       const document4 = rememberedDocuments.get(path2);
-      if (!restored.has(path2) && !vouched.has(path2)) finalIds.set(path2, { ...entry, observedDigest: void 0, observedMac: void 0 });
+      if (!restored.has(path2) && !vouched.has(path2) && !keptForFile.has(path2)) finalIds.set(path2, { ...entry, observedDigest: void 0, observedMac: void 0 });
       else if (document4?.id === entry.id) finalIds.set(path2, { ...entry, ...observedFields(context.pushedKey, path2, blobs.get(path2), document4) });
     }
     const created = /* @__PURE__ */ new Set([...plan.create.map((entry) => entry.path), ...createdBefore]);
-    const stillReserved = new Map(
-      result.leftOutAtWrite.filter(({ path: path2 }) => created.has(path2)).map(({ path: path2 }) => [path2, documentIds.get(path2)])
-    );
+    const stillReserved = new Map([
+      ...result.leftOutAtWrite.filter(({ path: path2 }) => created.has(path2)).map(({ path: path2 }) => [path2, documentIds.get(path2)]),
+      // So do the documents an unfinished run left waiting for files this run leaves out.
+      ...(plan.waitingForLeftOut ?? []).filter(({ path: path2 }) => !keptForFile.has(path2) && !result.trashedForLeftOut.includes(path2)).map(({ path: path2, documentId }) => [path2, documentId])
+      // A left-out folder text's document its folder keeps as its page is recorded there, not reserved for the text.
+    ].filter(([, id]) => ![...folders.values()].some((entry) => entry.id === id)));
     const entries = new Map([...plan.create, ...plan.overwrite].map((entry) => [entry.path, entry]));
     const recorded = new Map(
       [...result.created, ...result.overwritten, ...result.unchanged].flatMap((path2) => {
@@ -38389,11 +40892,13 @@ ${plainTrailers.join("\n")}`);
         if (document4 === void 0 || entry === void 0) return [];
         const where = placeId(targets, entry.place);
         const placed = "projectId" in where ? document4.projectId === where.projectId : document4.projectId === null && document4.teamId === where.teamId;
-        return placed && document4.title.normalize("NFC") === entry.title.normalize("NFC") ? [[document4.id, document4.updatedAt]] : [];
+        const title = (nestingOf2.get(path2)?.title ?? entry.title).normalize("NFC");
+        return placed && document4.title.normalize("NFC") === title ? [[document4.id, document4.updatedAt]] : [];
       })
     );
     const idsCommit = await commitIds(git, expected.ids, finalIds, identity, {
       reserved: stillReserved,
+      folders,
       message: withRecorded(FINAL_IDS_MESSAGE, recorded),
       ...recorded.size === 0 ? {} : { sign: signIdsTrailers(context.pushedKey, linearCommit) },
       always: recorded.size > 0 && linearCommit !== expected.linear || await readInitialSyncProgress(git, expected.ids) !== null
@@ -38416,8 +40921,23 @@ ${plainTrailers.join("\n")}`);
     return await describe2(a) === await describe2(b);
   }
 }
+function recordedIds(ids) {
+  return new Map([...ids].map(([path2, entry]) => [path2, entry.id]));
+}
+function deepestFirst(entries, listed) {
+  const depth2 = (id) => {
+    let levels = 0;
+    const seen = /* @__PURE__ */ new Set([id]);
+    for (let parent = listed.get(id)?.parentId ?? null; parent !== null && !seen.has(parent); parent = listed.get(parent)?.parentId ?? null) {
+      seen.add(parent);
+      levels += 1;
+    }
+    return levels;
+  };
+  return entries.map((entry) => ({ entry, depth: depth2(entry.documentId) })).sort((a, b) => b.depth - a.depth).map(({ entry }) => entry);
+}
 function sha2564(text6) {
-  return createHash15("sha256").update(text6, "utf8").digest("hex");
+  return createHash16("sha256").update(text6, "utf8").digest("hex");
 }
 function holdsBody(content4, body2) {
   return sameAsLinear(content4, body2) || content4 === fixText(body2);
@@ -38427,10 +40947,10 @@ function compare5(a, b) {
 }
 
 // src/initial-sync/reverse.ts
-import { posix as posix8 } from "node:path";
+import { posix as posix9 } from "node:path";
 
 // src/sync/assets.ts
-import { createHash as createHash16 } from "node:crypto";
+import { createHash as createHash17 } from "node:crypto";
 import { posix as posix7 } from "node:path";
 var AttachmentBudgetError = class extends Error {
   constructor() {
@@ -38654,7 +41174,7 @@ function createAssetCapture(git, config, base, fetcher = fetch, reads, spool = n
       for (const entry of batch) {
         const blob = blobs.get(entry.oid);
         const pointer = parseLfsPointer(blob);
-        const hash = pointer?.oid ?? createHash16("sha256").update(blob).digest("hex");
+        const hash = pointer?.oid ?? createHash17("sha256").update(blob).digest("hex");
         if (pointer === null && !admitsCapturedFile(entry.path, blob)) refusedCaptures.add(entry.path);
         if (isCaptureName(entry.path) && posix7.basename(entry.path).startsWith(hash)) {
           let byFolder = capturePaths.get(hash);
@@ -38727,8 +41247,8 @@ function createAssetCapture(git, config, base, fetcher = fetch, reads, spool = n
     const oldAssetsFolder = posix7.join(posix7.dirname(previousPath), ASSETS_FOLDER);
     const copyTarget = (source, hash) => {
       if (!assetsUsable) return void 0;
-      const same = captureOf(hash);
-      if (same !== void 0) return same;
+      const same2 = captureOf(hash);
+      if (same2 !== void 0) return same2;
       const own6 = posix7.basename(source);
       const names = isCaptureName(own6) && !own6.startsWith(hash) ? [] : [own6];
       for (const name of [...names, `${hash}${posix7.extname(source)}`]) {
@@ -38776,12 +41296,12 @@ function createAssetCapture(git, config, base, fetcher = fetch, reads, spool = n
         spellings.get(key2).push(previousPath !== path2 && link2.written.startsWith("<") ? `<${raw}>` : raw);
       }
     }
-    const occurrences2 = /* @__PURE__ */ new Map();
+    const occurrences = /* @__PURE__ */ new Map();
     const spelling = (key2, opener) => {
       const choices = spellings.get(key2);
       if (choices === void 0) return void 0;
-      const index3 = occurrences2.get(key2) ?? 0;
-      occurrences2.set(key2, index3 + 1);
+      const index3 = occurrences.get(key2) ?? 0;
+      occurrences.set(key2, index3 + 1);
       const written = choices[Math.min(index3, choices.length - 1)];
       const inner = written.startsWith("<") ? written.slice(1, -1) : written;
       if (/[<>]/.test(inner)) return written;
@@ -38933,34 +41453,189 @@ function captureSuffix(path2) {
   return Number(/-([1-9][0-9]*)\.[a-z0-9]+$/.exec(path2)?.[1] ?? 0);
 }
 
+// src/sync/nested-places.ts
+import { createHash as createHash18 } from "node:crypto";
+import { posix as posix8 } from "node:path";
+var folderTextPath2 = (folder) => `${folder}/${ANNOTATION_FILE}`;
+var relative3 = (zone, path2) => zone === "" ? path2 : path2.slice(zone.length + 1);
+var inZone = (zone, path2) => zone === "" || path2.startsWith(`${zone}/`);
+var join13 = (zone, path2) => zone === "" ? path2 : `${zone}/${path2}`;
+var dirname3 = (path2) => {
+  const folder = posix8.dirname(path2);
+  return folder === "." ? "" : folder;
+};
+function textFolder(zone, path2, sibling) {
+  if (!inZone(zone, path2)) return void 0;
+  if (posix8.basename(path2) === ANNOTATION_FILE) {
+    const folder2 = dirname3(path2);
+    return folder2 === zone || !inZone(zone, folder2) || !isParentFolder(relative3(zone, folder2)) ? void 0 : folder2;
+  }
+  if (!sibling || !path2.endsWith(".md")) return void 0;
+  const folder = path2.slice(0, -".md".length);
+  return isParentFolder(relative3(zone, folder)) ? folder : void 0;
+}
+function namesTitle(folder, title, id, held, encodeRecordedRootDash) {
+  const name = posix8.basename(folder);
+  const atRoot = dirname3(folder) === "";
+  if (encodeRecordedRootDash && atRoot && name.startsWith("-")) return false;
+  const encoded = titleFolder(title, atRoot);
+  if (name === encoded || name === suffixed(encoded, id)) return true;
+  if (name.normalize("NFC") !== title.normalize("NFC")) return false;
+  if (atRoot && folderTitle(name, true) !== folderTitle(name)) return false;
+  if (folderTitle(name, atRoot) !== name) return false;
+  return titleFolder(name, atRoot) === name || held && !unsafeName(name);
+}
+var unsafeName = (name) => name === "." || name === ".." || isGitDirectoryName(name) || name.toLowerCase() === "assets";
+var suffixed = (folder, id) => `${folder}~${createHash18("sha256").update(id).digest("hex").slice(0, 12)}`;
+var segmentCount = (folder) => folder === "" ? 0 : folder.split("/").length;
+function nestedPlaces(inputs) {
+  const { documents, encodeRecordedRootDash = false } = inputs;
+  const pages = /* @__PURE__ */ new Set();
+  for (const doc of documents.values()) {
+    const parent = doc.parentId === null ? void 0 : documents.get(doc.parentId);
+    if (parent !== void 0 && parent.zone === doc.zone) pages.add(parent.id);
+  }
+  const folders = /* @__PURE__ */ new Map();
+  const visiting = /* @__PURE__ */ new Set();
+  const claimed = /* @__PURE__ */ new Map();
+  const reserved = /* @__PURE__ */ new Map();
+  const ownerOf = (key2) => claimed.get(key2) ?? reserved.get(key2);
+  const folderOf2 = (id) => {
+    if (folders.has(id)) return folders.get(id);
+    const doc = documents.get(id);
+    if (visiting.has(id)) return null;
+    visiting.add(id);
+    const parent = parentFolder(doc);
+    visiting.delete(id);
+    const under = parent === doc.zone ? null : relative3(doc.zone, parent);
+    if (under !== null && !isParentFolder(`${under}/x`)) {
+      folders.set(id, null);
+      return null;
+    }
+    const recorded = recordedFolderOf(doc);
+    const keeps = recorded !== void 0 && dirname3(recorded) === parent && namesTitle(recorded, doc.title, id, inputs.folderInRecord(recorded), encodeRecordedRootDash);
+    if (recorded !== void 0 && !keeps && reserved.get(pathKey(recorded)) === id) reserved.delete(pathKey(recorded));
+    const base = join13(doc.zone, childFolder(under, doc.title, doc.zone === ""));
+    let folder = keeps ? recorded : base;
+    const owner = ownerOf(pathKey(folder));
+    if (keeps && owner !== void 0 && owner !== id && inputs.recordedFolder(id) === recorded && inputs.hasText(id) !== true && textOwners.get(recorded) === owner) {
+      folders.set(id, recorded);
+      return recorded;
+    }
+    const allows = (name) => segmentCount(relative3(doc.zone, name)) <= 4 && inputs.allowsFolder?.(id, name) !== false && (ownerOf(pathKey(name)) ?? id) === id;
+    if (owner !== void 0 && owner !== id || !allows(folder) && folder !== suffixed(base, id)) folder = suffixed(folder, id);
+    const allowed = allows(folder);
+    folders.set(id, allowed ? folder : null);
+    if (allowed) claimed.set(pathKey(folder), id);
+    return allowed ? folder : null;
+  };
+  const parentFolder = (doc) => {
+    const parent = doc.parentId === null ? void 0 : documents.get(doc.parentId);
+    if (parent === void 0 || parent.zone !== doc.zone) return doc.zone;
+    return folderOf2(parent.id) ?? doc.zone;
+  };
+  const recordedFolderOf = (doc) => {
+    const folder = inputs.recordedFolder(doc.id);
+    if (folder !== void 0) return inZone(doc.zone, folder) ? folder : void 0;
+    const path2 = inputs.recordedPath(doc.id);
+    if (path2 === void 0 || !inZone(doc.zone, path2)) return void 0;
+    return textFolder(doc.zone, path2, false) ?? (path2.endsWith(".md") ? path2.slice(0, -".md".length) : void 0);
+  };
+  const readmeFolderOf = (doc) => {
+    const path2 = inputs.recordedFolder(doc.id) === void 0 ? inputs.recordedPath(doc.id) : void 0;
+    return path2 === void 0 ? void 0 : textFolder(doc.zone, path2, false);
+  };
+  const keptParent = (doc) => {
+    const stored = inputs.recordedFolder(doc.id);
+    const path2 = inputs.recordedPath(doc.id);
+    const recorded = stored ?? (path2 === void 0 ? void 0 : textFolder(doc.zone, path2, false));
+    if (recorded === void 0 || !inZone(doc.zone, recorded)) return void 0;
+    return folderOf2(doc.id) ?? void 0;
+  };
+  const order = [...documents.values()].filter((doc) => pages.has(doc.id) || recordedFolderOf(doc) !== void 0).map((doc) => {
+    const recorded = recordedFolderOf(doc);
+    const kept = recorded !== void 0 && namesTitle(recorded, doc.title, doc.id, inputs.folderInRecord(recorded), encodeRecordedRootDash);
+    return { id: doc.id, rank: !kept ? 2 : readmeFolderOf(doc) !== void 0 ? 0 : 1 };
+  }).sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const textOwners = /* @__PURE__ */ new Map();
+  for (const { id, rank } of order) {
+    const recorded = recordedFolderOf(documents.get(id)) ?? "";
+    const key2 = pathKey(recorded);
+    if (rank < 2 && !reserved.has(key2)) {
+      reserved.set(key2, id);
+      if (rank === 0) textOwners.set(recorded, id);
+    }
+  }
+  for (const { id } of order) folderOf2(id);
+  return (id) => {
+    const doc = documents.get(id);
+    if (doc === void 0) return void 0;
+    const parent = parentFolder(doc);
+    const text6 = inputs.hasText(id);
+    const path2 = inputs.recordedPath(id);
+    if (!pages.has(id) || folderOf2(id) === null) {
+      const kept = keptParent(doc);
+      if (kept === void 0 || folderOf2(id) === null) return { kind: "file", folder: parent };
+      if (text6 === false || text6 === void 0 && path2 === void 0) return { kind: "folder", folder: kept };
+      return { kind: "text", folder: kept, path: path2 !== void 0 && textFolder(doc.zone, path2, true) === kept ? path2 : folderTextPath2(kept) };
+    }
+    const folder = folderOf2(id);
+    if (text6 === false || text6 === void 0 && path2 === void 0 && inputs.recordedFolder(id) !== void 0) return { kind: "folder", folder };
+    const sibling = path2 === `${folder}.md` && inputs.folderInRecord(folder);
+    return { kind: "text", folder, path: path2 === folderTextPath2(folder) || sibling ? path2 : folderTextPath2(folder) };
+  };
+}
+
 // src/initial-sync/reverse.ts
 var REVERSE_RECORD_MESSAGE = INITIAL_SYNC_FROM_LINEAR_RECORD;
 var PULL_REQUEST_TITLE = INITIAL_SYNC_FROM_LINEAR_TITLE;
-function planLinearToGit(input) {
+function planLinearToGit(input, chains = titleChains(input.places)) {
   const plan = planInitialSync(input);
   const annotations = new Set(input.mapping.annotations.map((annotation) => annotation.readme));
-  const result = { overwrite: plan.overwrite.map(entryOf), create: [], remove: [], kept: [], leftOut: [...plan.leftOut] };
-  const folders = new Map(annotatedPlaces(input.mapping.zones).map(({ place, folder }) => [placeKey2(place), folder]));
+  const result = { overwrite: plan.overwrite.map(entryOf), create: [], remove: [], kept: [], leftOut: [...plan.leftOut], pages: [] };
+  const folders = new Map(annotatedPlaces(input.mapping.zones).map(({ place, folder }) => [placeKey4(place), folder]));
   const invalid2 = (place) => (candidate) => !landsInPlace(input.mapping, candidate, place);
-  const folderOfPlace = (place) => folders.get(placeKey2(place)) ?? "";
-  const plainPath = (title, place) => titleFile(folderOfPlace(place), title);
+  const folderOfPlace = (place) => folders.get(placeKey4(place)) ?? "";
+  const chainOf = (entry) => chains.get(entry.documentId) ?? [entry.title];
+  const listedWith = new Map(input.places.flatMap(({ place, documents }) => documents.map((document4) => [document4.id, { document: document4, place }])));
+  const readText2 = (id) => {
+    const content4 = input.read?.get(id)?.content;
+    return content4 === void 0 ? void 0 : content4 ?? "";
+  };
+  for (const page of plan.pages ?? []) {
+    const found = listedWith.get(page.documentId);
+    const content4 = readText2(page.documentId);
+    if (found === void 0 || content4 === void 0 || isGeneratedHeading(found.document.title, content4)) {
+      result.pages.push(page);
+      continue;
+    }
+    const path2 = `${page.folder}/${ANNOTATION_FILE}`;
+    const folder = folderOfPlace(found.place);
+    const title = chains.get(page.documentId)?.join("/") ?? found.document.title;
+    result.create.push({ path: path2, title, place: found.place, documentId: page.documentId, folder: page.folder, fileTitle: posix9.relative(folder, path2).slice(0, -".md".length) });
+  }
+  const plainPath = (entry) => titleChainPath(folderOfPlace(entry.place), chainOf(entry));
   const named = /* @__PURE__ */ new Map();
   const created = new Map(input.places.flatMap(({ documents }) => documents.map((document4) => [document4.id, document4.createdAt])));
   const oldestFirst = (entries) => entries.sort((a, b) => compare6(created.get(a.documentId) ?? "", created.get(b.documentId) ?? "") || compare6(a.documentId, b.documentId));
   const touched = touchedTitles(input);
-  const changed2 = [...new Map(input.places.flatMap(({ place, documents }) => documents.filter((document4) => !document4.trashed && document4.archivedAt === null && touched(place, document4.title)).map((document4) => [document4.id, { path: plainPath(document4.title, place), title: document4.title, place, documentId: document4.id }]))).values()];
+  const changed2 = [...new Map(input.places.flatMap(({ place, documents }) => {
+    const titlePath2 = listedTitlePaths(documents);
+    const key2 = listedTitlePaths(documents, SEGMENT);
+    return documents.filter((document4) => !document4.trashed && document4.archivedAt === null && touched(place, key2(document4))).map((document4) => [document4.id, { path: titleChainPath(folderOfPlace(place), chains.get(document4.id)), title: titlePath2(document4), place, documentId: document4.id }]);
+  })).values()];
   const changedIds = new Set(changed2.map((entry) => entry.documentId));
   const keepForChanged = (path2, documentId) => {
     result.leftOut = result.leftOut.filter((other) => other.documentId !== documentId || input.treePaths.has(other.path));
     result.leftOut.push({ path: path2, rules: ["changed-during-run"], lines: [], documentId });
     named.set(documentId, path2);
   };
-  const trash = [...plan.trash];
+  const trash = [...plan.trash, ...plan.parents ?? []];
   const overwriteByPath = new Map(result.overwrite.map((entry) => [entry.path, entry]));
-  for (const entry of oldestFirst([...plan.trash, ...changed2])) {
-    const plain = plainPath(entry.title, entry.place);
+  for (const entry of oldestFirst([...trash, ...changed2])) {
+    const plain = plainPath(entry);
     const other = overwriteByPath.get(plain);
-    if (other === void 0 || placeKey2(other.place) !== placeKey2(entry.place) || plainPath(other.title, other.place) === plain) continue;
+    if (other === void 0 || placeKey4(other.place) !== placeKey4(entry.place) || other.path.endsWith(`/${ANNOTATION_FILE}`) || titleChainPath(folderOfPlace(other.place), pathTitleChain(folderOfPlace(other.place), other.path)) === plain) continue;
     result.overwrite = result.overwrite.filter((candidate) => candidate !== other);
     overwriteByPath.delete(plain);
     if (changedIds.has(entry.documentId)) keepForChanged(plain, entry.documentId);
@@ -38976,12 +41651,15 @@ function planLinearToGit(input) {
   const documentsOldestFirst = oldestFirst([...trash, ...changed2].filter((entry) => !named.has(entry.documentId)));
   for (const entry of documentsOldestFirst) {
     const folder = folderOfPlace(entry.place);
-    const plain = plainPath(entry.title, entry.place);
+    const plain = plainPath(entry);
+    const chain = chainOf(entry);
+    const parentFolder = titleChainFolder(folder, chain.slice(0, -1));
+    const own6 = chain.at(-1);
     for (const [path2, file] of gitOnly) {
-      if (path2 !== plain && !(path2.startsWith(folder === "" ? "" : `${folder}/`) && path2.includes("~"))) continue;
-      if (placeKey2(file.place) !== placeKey2(entry.place)) continue;
+      if (path2 !== plain && !(path2.startsWith(parentFolder === "" ? "" : `${parentFolder}/`) && path2.includes("~"))) continue;
+      if (placeKey4(file.place) !== placeKey4(entry.place)) continue;
       const others = new Set([...input.treePaths].filter((other) => other !== path2));
-      if (documentPath(folder, entry.title, entry.documentId, others, path2, invalid2(entry.place)) !== path2) continue;
+      if (documentPath(parentFolder, own6, entry.documentId, others, path2, invalid2(entry.place), chain.length === MAX_LEVELS) !== path2) continue;
       gitOnly.delete(path2);
       if (changedIds.has(entry.documentId)) keepForChanged(path2, entry.documentId);
       else {
@@ -39001,37 +41679,180 @@ function planLinearToGit(input) {
   }
   const removed = new Set(result.remove);
   const occupied = new Set([...input.treePaths].filter((path2) => !removed.has(path2)));
+  const known = /* @__PURE__ */ new Map();
+  for (const entry of [...result.overwrite, ...result.create]) known.set(entry.documentId, entry.path);
+  for (const [id, path2] of named) if (input.treePaths.has(path2)) known.set(id, path2);
+  const pageFolders = new Map((plan.pages ?? []).map((page) => [page.documentId, page.folder]));
+  for (const entry of result.create) occupied.add(entry.path);
+  const occupiedKeys = new Set([...occupied].map(pathKey));
+  const treeFolders = foldersOf2(occupied);
+  const live = /* @__PURE__ */ new Map();
+  for (const { document: document4, place } of listedWith.values()) {
+    if (!document4.trashed && document4.archivedAt === null) live.set(document4.id, { id: document4.id, title: document4.title, parentId: document4.parentId, zone: folderOfPlace(place) });
+  }
+  const placement = nestedPlaces({
+    documents: live,
+    recordedPath: (id) => known.get(id),
+    recordedFolder: (id) => pageFolders.get(id),
+    hasText: (id) => {
+      const content4 = readText2(id);
+      return content4 === void 0 ? void 0 : !isGeneratedHeading(live.get(id).title, content4);
+    },
+    folderInRecord: (folder) => treeFolders.has(folder),
+    // Never a folder another annotation maps, one a file holds, or one outside the document's place.
+    allowsFolder: (id, folder) => !input.mapping.zones.has(folder) && !occupiedKeys.has(pathKey(folder)) && landsInPlace(input.mapping, `${folder}/${ANNOTATION_FILE}`, listedWith.get(id).place)
+  });
+  const parentFolders = /* @__PURE__ */ new Map();
+  for (const id of live.keys()) {
+    const at = placement(id);
+    if (at !== void 0 && at.kind !== "file") parentFolders.set(id, at.folder);
+  }
+  const pageIds = new Set((plan.pages ?? []).map((page) => page.documentId));
+  for (const page of result.pages) {
+    const at = placement(page.documentId);
+    if (at?.kind === "folder") page.folder = at.folder;
+  }
+  for (const entry of result.create) {
+    const at = placement(entry.documentId);
+    if (!pageIds.has(entry.documentId) || at?.kind !== "text" || at.path === entry.path) continue;
+    const zone = folderOfPlace(entry.place);
+    Object.assign(entry, { path: at.path, folder: at.folder, title: posix9.relative(zone, at.folder), fileTitle: posix9.relative(zone, at.path).slice(0, -".md".length) });
+  }
+  const textNames = /* @__PURE__ */ new Map();
+  for (const [id, folder] of parentFolders) for (const name of [`${folder}.md`, `${folder}/${ANNOTATION_FILE}`]) textNames.set(pathKey(name), id);
+  const waits = (id) => {
+    const seen = /* @__PURE__ */ new Set([id]);
+    for (let at = live.get(id)?.parentId ?? null; at !== null && !seen.has(at) && live.has(at); at = live.get(at).parentId) {
+      if (changedIds.has(at)) return true;
+      seen.add(at);
+    }
+    return false;
+  };
+  const dir = (path2) => {
+    const folder = posix9.dirname(path2);
+    return folder === "." ? "" : folder;
+  };
+  const inPlace = (documentId, zone, path2) => {
+    const at = placement(documentId);
+    if (at === void 0) return true;
+    if (at.kind === "text") return path2 === at.path || path2 === `${at.folder}.md`;
+    if (at.kind === "folder") return dir(path2) === at.folder;
+    const tail = levelUnder(at.folder === zone ? null : at.folder.slice(zone === "" ? 0 : zone.length + 1)) === MAX_LEVELS;
+    return tail ? path2.startsWith(`${at.folder}/`) : dir(path2) === at.folder;
+  };
+  const fileTitleOf = (zone, path2) => nestingOf(zone === "" ? path2 : path2.slice(zone.length + 1)).title.normalize("NFC");
+  const released = /* @__PURE__ */ new Map();
+  for (const entry of [...result.overwrite]) {
+    if (inPlace(entry.documentId, folderOfPlace(entry.place), entry.path)) continue;
+    result.overwrite = result.overwrite.filter((other) => other !== entry);
+    if (waits(entry.documentId)) {
+      result.leftOut.push({ path: entry.path, rules: ["changed-during-run"], lines: [], documentId: entry.documentId });
+      continue;
+    }
+    released.set(entry.path, entry);
+    named.delete(entry.documentId);
+    if (!documentsOldestFirst.some((other) => other.documentId === entry.documentId)) {
+      documentsOldestFirst.push({ path: entry.path, title: entry.title, place: entry.place, documentId: entry.documentId });
+    }
+  }
+  oldestFirst(documentsOldestFirst);
+  const releasedFor = (entry) => {
+    const at = placement(entry.documentId);
+    if (at === void 0 || released.size === 0) return void 0;
+    const zone = folderOfPlace(entry.place);
+    const title = (live.get(entry.documentId)?.title ?? entry.title).normalize("NFC");
+    for (const file of released.values()) {
+      if (placeKey4(file.place) !== placeKey4(entry.place)) continue;
+      if (at.kind === "text" ? file.path === at.path : at.kind === "folder" ? file.path === `${at.folder}/${ANNOTATION_FILE}` : inPlace(entry.documentId, zone, file.path) && posix9.basename(file.path) !== ANNOTATION_FILE && fileTitleOf(zone, file.path) === title) return file;
+    }
+    return void 0;
+  };
   for (const entry of documentsOldestFirst) {
-    if (named.has(entry.documentId) || changedIds.has(entry.documentId)) continue;
-    const folder = folderOfPlace(entry.place);
-    const path2 = documentPath(folder, entry.title, entry.documentId, occupied, void 0, invalid2(entry.place));
-    result.create.push({ path: path2, title: entry.title, place: entry.place, documentId: entry.documentId, fileTitle: posix8.relative(folder, path2).slice(0, -".md".length) });
+    if (named.has(entry.documentId)) continue;
+    const zone = folderOfPlace(entry.place);
+    const file = releasedFor(entry);
+    if (file !== void 0) {
+      released.delete(file.path);
+      if (!changedIds.has(entry.documentId) && !waits(entry.documentId)) {
+        result.overwrite.push({ path: file.path, title: entry.title, place: entry.place, documentId: entry.documentId, fileTitle: file.fileTitle });
+        continue;
+      }
+    }
+    if (changedIds.has(entry.documentId)) continue;
+    if (waits(entry.documentId)) {
+      result.leftOut.push({ path: documentPath(zone, entry.documentId, entry.documentId, input.treePaths), rules: ["changed-during-run"], lines: [], documentId: entry.documentId });
+      continue;
+    }
+    const at = placement(entry.documentId);
+    if (at?.kind === "folder") {
+      result.pages.push({ folder: at.folder, documentId: entry.documentId });
+      continue;
+    }
+    const taken = /* @__PURE__ */ new Set([...occupied, ...[...textNames].filter(([, id]) => id !== entry.documentId).map(([name]) => name)]);
+    let path2;
+    if (at?.kind === "text" && !conflictsIn(at.folder, taken, invalid2(entry.place))(at.path)) path2 = at.path;
+    else {
+      const folder2 = at === void 0 ? zone : at.kind === "file" ? at.folder : posix9.dirname(at.folder) === "." ? "" : posix9.dirname(at.folder);
+      const title = live.get(entry.documentId)?.title ?? entry.title;
+      const tail = at?.kind === "file" && levelUnder(folder2 === zone ? null : folder2.slice(zone === "" ? 0 : zone.length + 1)) === MAX_LEVELS;
+      path2 = documentPath(folder2, title, entry.documentId, taken, void 0, invalid2(entry.place), tail);
+    }
+    const folder = at?.kind === "text" ? at.folder : void 0;
+    result.create.push({
+      path: path2,
+      title: entry.title,
+      place: entry.place,
+      documentId: entry.documentId,
+      ...folder === void 0 ? {} : { folder },
+      fileTitle: posix9.relative(zone, path2).slice(0, -".md".length)
+    });
     occupied.add(path2);
   }
+  result.remove.push(...released.keys());
+  const written = new Set(result.create.map((entry) => entry.path));
+  result.remove = result.remove.filter((path2) => !written.has(path2));
   result.overwrite.sort((a, b) => compare6(a.path, b.path));
   result.create.sort((a, b) => compare6(a.path, b.path));
   result.remove.sort(compare6);
   result.leftOut.sort((a, b) => compare6(a.path, b.path));
   return result;
 }
+function titleChains(places) {
+  return new Map(places.flatMap(({ documents }) => {
+    const chain = listedTitleChains(documents);
+    return documents.map((document4) => [document4.id, chain(document4)]);
+  }));
+}
+function foldersOf2(paths) {
+  const folders = /* @__PURE__ */ new Set();
+  for (const path2 of paths) {
+    for (let folder = posix9.dirname(path2); folder !== "." && !folders.has(folder); folder = posix9.dirname(folder)) folders.add(folder);
+  }
+  return folders;
+}
 function landsInPlace(mapping, path2, place) {
   const zone = nearestZone(mapping.zones, folderOf(path2));
   if (zone === void 0) return false;
   const zonePlace = zone.project !== void 0 ? { kind: "project", team: zone.team, project: zone.project } : { kind: "team", team: zone.team };
-  return placeKey2(zonePlace) === placeKey2(place);
+  return placeKey4(zonePlace) === placeKey4(place);
+}
+function trackedReadme({ folder, path: path2 }, trackedFolders) {
+  return folder !== void 0 && path2 === `${folder}/${ANNOTATION_FILE}` && trackedFolders.has(folder);
 }
 async function planLinearToGitFromRepository(context, security) {
   const { input } = await readPlanSources(context);
   const treePaths = new Set((await listTree(context.git, context.fetched.tracked)).map((entry) => entry.path));
-  const plan = planLinearToGit({ ...input, treePaths });
-  if (plan.create.length === 0) {
+  const chains = titleChains(input.places);
+  const plan = planLinearToGit({ ...input, treePaths }, chains);
+  const trackedFolders = foldersOf2(treePaths);
+  if (plan.create.every((entry) => trackedReadme(entry, trackedFolders)) && plan.pages.every(({ folder }) => trackedFolders.has(folder))) {
     await security?.close?.();
     return plan;
   }
   const gate = security ?? await securityGate(context.git, context.fetched.tracked);
   let held;
   try {
-    held = await screenNewTitles(context, plan, treePaths, gate);
+    held = await screenNewTitles(context, plan, treePaths, trackedFolders, chains, gate, true);
   } finally {
     await gate.close?.();
   }
@@ -39041,23 +41862,34 @@ async function planLinearToGitFromRepository(context, security) {
   }
   return plan;
 }
-async function screenNewTitles(context, plan, treePaths, gate) {
+async function screenNewTitles(context, plan, treePaths, trackedFolders, chains, gate, dryRun = false) {
   if (!gate.configured) return [];
-  const folders = new Map(annotatedPlaces(context.mapping.zones).map(({ place, folder }) => [placeKey2(place), folder]));
+  const zones = new Map(annotatedPlaces(context.mapping.zones).map(({ place, folder }) => [placeKey4(place), folder]));
   const occupied = /* @__PURE__ */ new Set([...treePaths, ...plan.overwrite.map((entry) => entry.path), ...plan.create.map((entry) => entry.path)]);
-  const screened = [];
+  const candidates2 = [
+    ...plan.pages.map((page) => {
+      const zone = nearestZone(context.mapping.zones, page.folder);
+      return { ...page, path: `${page.folder}/${ANNOTATION_FILE}`, zone: zone?.projectFolder ?? zone?.teamFolder ?? "", tracked: trackedFolders.has(page.folder) };
+    }),
+    ...plan.create.map((entry) => ({ ...entry, zone: zones.get(placeKey4(entry.place)) ?? "", tracked: dryRun && trackedReadme(entry, trackedFolders) }))
+  ].sort((a, b) => compare6(a.folder ?? a.path, b.folder ?? b.path));
+  const refused = /* @__PURE__ */ new Map();
   const held = [];
-  for (const entry of plan.create) {
-    const findings = await checkTitle(gate, entry.path, entry.title);
-    if (findings?.length === 0) {
-      screened.push(entry);
-      continue;
-    }
-    const path2 = documentPath(folders.get(placeKey2(entry.place)) ?? "", entry.documentId, entry.documentId, occupied);
-    occupied.add(path2);
-    held.push({ path: path2, rule: findings === null ? "security-unchecked" : "security-hook", documentId: entry.documentId });
+  const heldIds = /* @__PURE__ */ new Set();
+  for (const { documentId, path: path2, folder, zone, tracked } of candidates2) {
+    const under = [...refused].find(([ancestor]) => (folder ?? path2).startsWith(`${ancestor}/`));
+    const titles = chains.get(documentId);
+    const findings = under !== void 0 || tracked ? [] : titles === void 0 ? null : await checkTitle(gate, path2, titles.join("\n"));
+    if (under === void 0 && findings?.length === 0) continue;
+    const rule = under?.[1] ?? (findings === null ? "security-unchecked" : "security-hook");
+    if (folder !== void 0) refused.set(folder, rule);
+    const heldPath = documentPath(zone, documentId, documentId, occupied);
+    occupied.add(heldPath);
+    held.push({ path: heldPath, rule, documentId });
+    heldIds.add(documentId);
   }
-  plan.create = screened;
+  plan.pages = plan.pages.filter(({ documentId }) => !heldIds.has(documentId));
+  plan.create = plan.create.filter(({ documentId }) => !heldIds.has(documentId));
   return held;
 }
 async function confirmLinearToGit(context, options) {
@@ -39081,7 +41913,8 @@ async function confirmWithGate(context, options, gate) {
     return read.content ?? "";
   };
   const treePaths = new Set((await listTree(git, fetched.tracked)).map((entry) => entry.path));
-  const plan = planLinearToGit({ ...input, treePaths });
+  const chains = titleChains(input.places);
+  const plan = planLinearToGit({ ...input, treePaths, read: documents }, chains);
   const provenance = await readPlainLinkProvenance(git, fetched.state, fetched.tracked, { create: [], overwrite: [...plan.overwrite, ...plan.create] }, "linear-to-git");
   const takenIn = /* @__PURE__ */ new Map();
   const takenInLinks = (path2) => {
@@ -39120,14 +41953,16 @@ async function confirmWithGate(context, options, gate) {
     record: null,
     pullRequest: null
   };
-  for (const { path: path2, rule } of await screenNewTitles(context, plan, treePaths, gate)) result.leftOutAtRecord.push({ path: path2, rule });
+  for (const { path: path2, rule } of await screenNewTitles(context, plan, treePaths, foldersOf2(treePaths), chains, gate)) result.leftOutAtRecord.push({ path: path2, rule });
   let unpushed = 0;
   const pushProgress = async () => {
     if (options.stageOnly === true) {
       unpushed = 0;
       return true;
     }
-    const next = await commitIds(git, expected.ids, ids, identity, { message: initialSyncProgressMessage(fetched.tracked, "linear-to-git"), always: true });
+    const filed = new Set([...ids.values()].map((entry) => entry.id));
+    const folders = new Map([...await readFolders(git, expected.ids)].filter(([, entry]) => !filed.has(entry.id)));
+    const next = await commitIds(git, expected.ids, ids, identity, { message: initialSyncProgressMessage(fetched.tracked, "linear-to-git"), always: true, folders });
     const pushed = await pushAtomic(git, options.config, [{ ref: stateRef(options.config, "ids"), expected: expected.ids, next }]);
     if (!pushed.ok) return false;
     expected.ids = next;
@@ -39368,7 +42203,7 @@ async function confirmWithGate(context, options, gate) {
     };
     let lfsObjects = [];
     const stored = /* @__PURE__ */ new Map();
-    const same = (a, b) => a === null || b === null ? a === b : contentBytes(a).equals(contentBytes(b));
+    const same2 = (a, b) => a === null || b === null ? a === b : contentBytes(a).equals(contentBytes(b));
     let commit2;
     let recordedPlain = /* @__PURE__ */ new Map();
     try {
@@ -39437,7 +42272,7 @@ ${plainTrailers.join("\n")}`);
         changes.set(entry.path, textOf(entry));
       }
       for (const path2 of plan.remove) changes.set(path2, null);
-      const fresh = new Map([...changes].filter(([path2, content4]) => !same(stored.get(path2)?.input ?? null, content4) || !stored.has(path2)));
+      const fresh = new Map([...changes].filter(([path2, content4]) => !same2(stored.get(path2)?.input ?? null, content4) || !stored.has(path2)));
       if (fresh.size > 0) for (const [path2, output] of (await prepareLfs(git, fetched.tracked, fresh)).changes) stored.set(path2, { input: fresh.get(path2), output });
       const prepared = new Map([...changes.keys()].map((path2) => [path2, stored.get(path2).output]));
       lfsObjects = [
@@ -39475,7 +42310,12 @@ ${plainTrailers.join("\n")}`);
     const trailers = [...through === null ? [] : [captureCursorTrailer(through)], ...kept.map(keptAnnotationTrailer)];
     const previousKept = await readKeptAnnotations(git, expected.ids);
     const markersMoved = through !== null && through !== await readCaptureCursor(git, expected.ids, commit2, context.pushedKey) || previousKept.size !== kept.length || kept.some((path2) => !previousKept.has(path2));
+    const folders = await readFolders(git, expected.ids);
+    const filed = new Set([...finalIds.values()].map((entry) => entry.id));
+    for (const [folder, entry] of folders) if (filed.has(entry.id)) folders.delete(folder);
+    for (const page of plan.pages) if (![...folders.values()].some((entry) => entry.id === page.documentId)) folders.set(page.folder, { id: page.documentId });
     const idsCommit = await commitIds(git, expected.ids, finalIds, identity, {
+      folders,
       message: trailers.length === 0 ? FINAL_IDS_MESSAGE : `${FINAL_IDS_MESSAGE}
 
 ${trailers.join("\n")}`,
@@ -39526,7 +42366,7 @@ function mismatches(mapping, entries) {
   const mapped = new Map(mapping.documents.map((document4) => [document4.path, document4]));
   return entries.filter((entry) => {
     const file = mapped.get(entry.path);
-    return file === void 0 || placeKey2(file.place) !== placeKey2(entry.place) || file.title.normalize("NFC") !== entry.fileTitle.normalize("NFC");
+    return file === void 0 || placeKey4(file.place) !== placeKey4(entry.place) || file.title.normalize("NFC") !== entry.fileTitle.normalize("NFC");
   }).map((entry) => entry.path).sort(compare6);
 }
 function pullRequestBody2(plan, result) {
@@ -39563,21 +42403,38 @@ function compare6(a, b) {
 // src/initial-sync/summary.ts
 function toPlanReport(plan, direction, confirm) {
   const paths = (entries) => entries.map((entry) => entry.path);
+  const adopt = paths(stillAdopted(plan)).sort(compare7);
+  const keepForLeftOut = paths(keptForLeftOut(plan)).sort(compare7);
+  const trashForLeftOut = paths(trashedForLeftOut(plan)).sort(compare7);
   return {
     capacity: plan.capacity ?? [],
     direction,
     confirm,
     plan: {
-      create: paths(plan.create),
+      create: paths(newDocuments(plan)),
+      ...adopt.length === 0 ? {} : { adopt },
+      ...keepForLeftOut.length === 0 ? {} : { keepForLeftOut },
+      ...trashForLeftOut.length === 0 ? {} : { trashForLeftOut },
       overwrite: paths(plan.overwrite),
       trash: paths(plan.trash),
       remove: [],
-      paths: [.../* @__PURE__ */ new Set([...paths(plan.create), ...paths(plan.overwrite), ...paths(plan.trash)])].sort(compare7)
+      paths: [.../* @__PURE__ */ new Set([...paths(plan.create), ...paths(plan.overwrite), ...paths(plan.trash)])].sort(compare7),
+      folderPages: (plan.newPages ?? []).map((page) => page.folder)
     },
     leftOut: paths(plan.leftOut),
     leftOutFiles: plan.leftOut,
     collisionPaths: plan.leftOut.filter((entry) => entry.rules.includes("duplicate-title")).map((entry) => entry.path)
   };
+}
+function stillAdopted(plan) {
+  const created = new Set(plan.create.map((entry) => entry.path));
+  return (plan.adopted ?? []).filter((entry) => created.has(entry.path));
+}
+function keptForLeftOut(plan) {
+  return (plan.waitingForLeftOut ?? []).filter((entry) => entry.trashIfUnchanged !== true);
+}
+function trashedForLeftOut(plan) {
+  return (plan.waitingForLeftOut ?? []).filter((entry) => entry.trashIfUnchanged === true);
 }
 function renderDryRun(plan) {
   const lines3 = [
@@ -39585,30 +42442,37 @@ function renderDryRun(plan) {
     "",
     "Nothing was written. Run again with `confirm` set to `true` to make Linear equal to the tracked branch:",
     "",
-    `- create ${count2(plan.create.length, "document")};`,
+    `- create ${count2(newDocuments(plan).length, "document")}${folderPages(plan.newPages?.length ?? 0)};`,
+    ...stillAdopted(plan).length === 0 ? [] : [`- keep ${count2(stillAdopted(plan).length, "document")} an unfinished run created for its file, by its id;`],
+    ...keptForLeftOut(plan).length === 0 ? [] : [`- keep ${count2(keptForLeftOut(plan).length, "document")} an unfinished run created for a file left out now, for that file;`],
+    ...trashedForLeftOut(plan).map(({ path: path2 }) => `- move the document an unfinished run created for ${nameCell(path2)} to Linear's trash if it still holds only that run's write: the file is left out, its title colliding with another file's there;`),
     `- overwrite ${count2(plan.overwrite.length, "document")} with the file's text (same document, comments kept);`,
     `- move ${count2(plan.trash.length, "document")} without a file to Linear's trash, from which they can be restored;`,
     `- leave out ${count2(plan.leftOut.length, "file")}, which stay in git only until they are fixed.`,
     ""
   ];
-  pushTable(lines3, "Create", ["Path", "In Linear"], plan.create.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place))]), true);
+  pushTable(lines3, "Create", ["Path", "In Linear"], newDocuments(plan).map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place))]), true);
+  const adopted = new Map((plan.adopted ?? []).map((entry) => [entry.path, entry.documentId]));
+  pushTable(lines3, "Keep from the unfinished run", ["Path", "In Linear", "Document"], plan.create.filter((entry) => adopted.has(entry.path)).map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(adopted.get(entry.path))]), true);
+  pushTable(lines3, "Create folder pages", ["Folder", "In Linear"], (plan.newPages ?? []).map((page) => [nameCell(page.folder), nameCell(placeLabel(page.place))]), false);
   pushTable(lines3, "Overwrite", ["Path", "In Linear", "Document"], plan.overwrite.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
   pushTable(lines3, "Move to trash", ["Path", "In Linear", "Document"], plan.trash.map((entry) => [nameCell(entry.path), nameCell(placeLabel(entry.place)), nameCell(entry.documentId)]), true);
   pushTable(lines3, "Left out", LEFT_OUT_HEAD, leftOutRows(plan.leftOut), true);
   return lines3.join("\n") + renderCapacity(plan.capacity ?? []);
 }
-function renderConfirmed(plan, result) {
-  const outcome2 = result.complete ? "Linear now equals the tracked branch, and the sync state is recorded." : result.code === "container-cap" ? "Nothing was written. Reduce planned additions or increase document-cap after checking the container limit." : result.code === "state-moved" ? "A state ref moved while this run was writing, so it recorded nothing more. Another run may be working on this repository; run initial sync again when it is done." : "The run stopped before it finished, so the sync state is not recorded yet. Run initial sync again with the same inputs to go on; documents already written are skipped.";
+function renderConfirmed(plan, result, ownStateOnly = false) {
+  const outcome2 = result.complete ? "Linear now equals the tracked branch, and the sync state is recorded." : result.code === "container-cap" ? "Nothing was written. Reduce planned additions or increase document-cap after checking the container limit." : result.code === "state-moved" ? ownStateOnly ? `${OWN_STATE_REFUSED} so it recorded nothing more. Run initial sync again with the same inputs to go on; documents already written are skipped.` : "A state ref moved while this run was writing, so it recorded nothing more. Another run may be working on this repository; run initial sync again when it is done." : "The run stopped before it finished, so the sync state is not recorded yet. Run initial sync again with the same inputs to go on; documents already written are skipped.";
   const lines3 = [
     "## Initial sync from git to Linear",
     "",
     outcome2,
     "",
-    `- created ${count2(result.created.length, "document")};`,
+    `- created ${count2(result.created.length, "document")}${folderPages(result.createdPages.length)};`,
     `- overwrote ${count2(result.overwritten.length, "document")} with the file's text (same document, comments kept);`,
     `- left ${count2(result.unchanged.length, "document")} as they were: they already held the file's text;`,
     ...result.resumed ? [`- skipped ${count2(result.skippedCompleted.length, "document")} written by the run this one continued;`] : [],
     `- moved ${count2(result.trashed.length, "document")} without a file to Linear's trash, from which they can be restored;`,
+    ...result.trashedForLeftOut.map((path2) => `- moved the document an unfinished run created for ${nameCell(path2)} to Linear's trash: the file is left out, and the document held only that run's write of it, both unchanged since;`),
     `- left out ${count2(plan.leftOut.length + result.leftOutAtWrite.length, "file")}, which stay in git only until they are fixed.`,
     ""
   ];
@@ -39643,7 +42507,8 @@ function toReversePlanReport(plan, confirm) {
       overwrite: paths(plan.overwrite),
       trash: [],
       remove: [...plan.remove],
-      paths: [.../* @__PURE__ */ new Set([...paths(plan.create), ...paths(plan.overwrite), ...plan.remove])].sort(compare7)
+      paths: [.../* @__PURE__ */ new Set([...paths(plan.create), ...paths(plan.overwrite), ...plan.remove])].sort(compare7),
+      folderPages: []
     },
     leftOut: paths(plan.leftOut),
     leftOutFiles: plan.leftOut,
@@ -39672,8 +42537,8 @@ function renderReverseDryRun(plan) {
   pushTable(lines3, "Left out", LEFT_OUT_HEAD, leftOutRows(plan.leftOut), true);
   return lines3.join("\n");
 }
-function renderReverseConfirmed(plan, result) {
-  const outcome2 = result.complete ? result.pullRequest === null ? `The tracked branch already equals Linear: no pull request is needed. The sync state is recorded.${result.closedPullRequest === void 0 ? "" : ` Pull request #${result.closedPullRequest} of an earlier run had nothing left to carry and is closed.`}` : `The sync state is recorded and pull request #${result.pullRequest.number} ${result.pullRequest.opened ? "is open" : "was already open"}. A person reviews and merges it; the sync does not run until it is merged.` : result.code === "state-moved" ? "A state ref moved while this run was working, so it recorded nothing more. Another run may be working on this repository; run initial sync again when it is done." : result.code === "pull-request-failed" ? `The sync state is recorded, but the pull request could not be opened (${result.pullRequestStatus === void 0 ? "GitHub could not be reached" : `GitHub answered HTTP ${result.pullRequestStatus}`}). Run initial sync again with the same inputs to open it.` : result.code === "sync-branch-changed" ? "The sync branch holds commits this sync did not make, so nothing was recorded. Merge or close its pull request and delete the branch, then run initial sync again." : "The run stopped before it finished, so the sync state is not recorded yet. Run initial sync again with the same inputs to go on; documents already taken are skipped.";
+function renderReverseConfirmed(plan, result, ownStateOnly = false) {
+  const outcome2 = result.complete ? result.pullRequest === null ? `The tracked branch already equals Linear: no pull request is needed. The sync state is recorded.${result.closedPullRequest === void 0 ? "" : ` Pull request #${result.closedPullRequest} of an earlier run had nothing left to carry and is closed.`}` : `The sync state is recorded and pull request #${result.pullRequest.number} ${result.pullRequest.opened ? "is open" : "was already open"}. A person reviews and merges it; the sync does not run until it is merged.` : result.code === "state-moved" ? ownStateOnly ? `${OWN_STATE_REFUSED} so it recorded nothing more. Run initial sync again with the same inputs to go on; documents already taken are skipped.` : "A state ref moved while this run was working, so it recorded nothing more. Another run may be working on this repository; run initial sync again when it is done." : result.code === "pull-request-failed" ? `The sync state is recorded, but the pull request could not be opened (${result.pullRequestStatus === void 0 ? "GitHub could not be reached" : `GitHub answered HTTP ${result.pullRequestStatus}`}). Run initial sync again with the same inputs to open it.` : result.code === "sync-branch-changed" ? "The sync branch holds commits this sync did not make, so nothing was recorded. Merge or close its pull request and delete the branch, then run initial sync again." : "The run stopped before it finished, so the sync state is not recorded yet. Run initial sync again with the same inputs to go on; documents already taken are skipped.";
   const lines3 = [
     "## Initial sync from Linear to the tracked branch",
     "",
@@ -39712,8 +42577,11 @@ function pushTable(lines3, title, head, rows, always) {
   for (const row of rows) lines3.push(`| ${row.join(" | ")} |`);
   lines3.push("");
 }
-function count2(n, noun, plural = `${noun}s`) {
-  return `${n} ${n === 1 ? noun : plural}`;
+function folderPages(n) {
+  return n === 0 ? "" : `, and ${count2(n, "folder page")} holding only ${n === 1 ? "its folder's" : "their folders'"} name`;
+}
+function count2(n, noun, plural2 = `${noun}s`) {
+  return `${n} ${n === 1 ? noun : plural2}`;
 }
 function compare7(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -39830,7 +42698,8 @@ async function runPreflight(operation, inputs, options, work) {
     const pending2 = await initialPullRequestPending(git, { linear: fetched.state.linear, tracked: fetched.tracked });
     const linear = fetched.state.linear;
     const untrusted = linear !== null && !await trustedObservation(git, linear, fetched.tracked, pushedKey(inputs));
-    const refusal = checkSyncState(fetched.state, inputs.state, { initialSyncUnfinished: unfinished, linearUntrusted: untrusted, initialPullRequestPending: pending2 });
+    const old = await writtenBy10(git, fetched.state.ids, fetched.state.linear);
+    const refusal = checkSyncState(fetched.state, inputs.state, { writtenBy10: old, initialSyncUnfinished: unfinished, linearUntrusted: untrusted, initialPullRequestPending: pending2 });
     if (refusal !== null) return { operation, ok: false, code: refusal.code, summary: renderStateRefusal(refusal), refusal };
   } else if (options.refusePendingInitialPullRequest === true) {
     let pending2 = false;
@@ -39843,7 +42712,7 @@ async function runPreflight(operation, inputs, options, work) {
     if (refusal?.code === "initial-pull-request-pending") return { operation, ok: false, code: refusal.code, summary: renderStateRefusal(refusal), refusal };
   }
   const mapping = await loadMapping(git, fetched.tracked);
-  const hooks = readHookConfig(await readTrackedFile(git, fetched.tracked, PRE_COMMIT_CONFIG));
+  const hooks = await readTrackedHookConfig(git, fetched.tracked);
   const syncBranches = [inputs.state.syncBranch, suspendedBranch(inputs.state)];
   const github = await checkGitHub({ ...inputs.github, commit: fetched.tracked, syncBranches, ...options.fetch ? { fetch: options.fetch } : {} });
   const stats = new RequestStats();
@@ -39916,9 +42785,6 @@ function outcome(operation, report) {
   const result = { operation, ok: report.ok, summary: renderSetupSummary(report), setup: report };
   if (report.code !== void 0) result.code = report.code;
   return result;
-}
-async function readTrackedFile(git, commit2, path2) {
-  return (await git.readBlob(`${commit2}:${path2}`))?.toString("utf8") ?? null;
 }
 
 // src/run/capacity.ts
@@ -39995,10 +42861,10 @@ function renderCapacity(capacity) {
 // src/initial-sync/plan.ts
 function annotatedPlaces(zones) {
   const places = /* @__PURE__ */ new Map();
-  for (const zone of [...zones.values()].sort((a, b) => compare8(zoneFolder(a), zoneFolder(b)))) {
+  for (const zone of [...zones.values()].sort((a, b) => compare8(zoneFolder2(a), zoneFolder2(b)))) {
     const place = zone.project !== void 0 ? { kind: "project", team: zone.team, project: zone.project } : { kind: "team", team: zone.team };
-    const key2 = placeKey2(place);
-    if (!places.has(key2)) places.set(key2, { place, folder: zoneFolder(zone) });
+    const key2 = placeKey4(place);
+    if (!places.has(key2)) places.set(key2, { place, folder: zoneFolder2(zone) });
   }
   return [...places.values()];
 }
@@ -40013,7 +42879,7 @@ function placeId(targets, place) {
   if (team === void 0) throw new Error(message("initial-sync.team-not-resolved", { team: place.team }));
   return { teamId: team.id };
 }
-function placeKey2(place) {
+function placeKey4(place) {
   return place.kind === "project" ? `project\0${place.team}\0${place.project}` : `team\0${place.team}`;
 }
 function planInitialSync(input) {
@@ -40038,34 +42904,169 @@ function planInitialSync(input) {
     if (findings.length > 0) leaveOut(path2, findings.map((f) => f.rule), findings.map((f) => f.line));
     if (lengthRefusal({ title }, facts) !== void 0) leaveOut(path2, ["title-too-long"]);
   };
+  const titlePaths = /* @__PURE__ */ new Map();
+  const pageSlots = /* @__PURE__ */ new Map();
+  const folderTexts = /* @__PURE__ */ new Set();
+  const textOfFolder = /* @__PURE__ */ new Map();
+  for (const { place, folder } of annotatedPlaces(mapping.zones)) {
+    const nesting = mapping.nesting.get(folder);
+    if (nesting === void 0) continue;
+    const pathOf = /* @__PURE__ */ new Map();
+    const parentAt = new Map(nesting.folders.map((candidate) => [candidate.folder, candidate]));
+    const folderPath = (relative5) => {
+      const known = pathOf.get(relative5);
+      if (known !== void 0) return known;
+      const parent = parentAt.get(relative5);
+      const path2 = parent.parent === null ? parent.title : `${folderPath(parent.parent)}${SEGMENT}${parent.title}`;
+      pathOf.set(relative5, path2);
+      return path2;
+    };
+    const inZone2 = (relative5) => folder === "" ? relative5 : `${folder}/${relative5}`;
+    const zonePaths = [
+      ...nesting.documents.keys(),
+      ...nesting.displaced.map((file) => file.path),
+      ...nesting.folders.flatMap((parent) => parent.text === void 0 ? [] : [parent.text])
+    ];
+    const holdsFiles = (folderPath2) => zonePaths.some((path2) => path2.startsWith(`${folderPath2}/`));
+    for (const { path: path2 } of nesting.displaced) {
+      const name = path2.split("/").at(-1);
+      const sibling = path2.slice(0, -".md".length);
+      const text6 = name === "README.md" ? holdsFiles(path2.slice(0, -"/README.md".length)) : holdsFiles(sibling) && !zonePaths.includes(`${sibling}/README.md`);
+      if (text6) folderTexts.add(inZone2(path2));
+    }
+    for (const parent of nesting.folders) {
+      if (parent.text !== void 0) folderTexts.add(inZone2(parent.text));
+      if (parent.text !== void 0) textOfFolder.set(inZone2(parent.folder), inZone2(parent.text));
+      if (parent.text !== void 0) titlePaths.set(inZone2(parent.text), folderPath(parent.folder));
+      else {
+        pageSlots.set(titleIn(place, folderPath(parent.folder)), inZone2(parent.folder));
+      }
+    }
+    for (const [relative5, own6] of nesting.documents) {
+      if (!titlePaths.has(inZone2(relative5))) titlePaths.set(inZone2(relative5), own6.parent === null ? own6.title : `${folderPath(own6.parent)}${SEGMENT}${own6.title}`);
+    }
+  }
+  const zoneFolders = new Map(annotatedPlaces(mapping.zones).map(({ place, folder }) => [placeKey4(place), folder]));
+  const nestedTitle = (place, path2) => {
+    const known = titlePaths.get(path2);
+    if (known !== void 0) return known;
+    const zone = zoneFolders.get(placeKey4(place));
+    if (zone === void 0 || zone !== "" && !path2.startsWith(`${zone}/`) || !isMarkdownPath(path2)) return void 0;
+    return pathTitleChain(zone, path2).join(SEGMENT);
+  };
+  const changed2 = input.changed ?? /* @__PURE__ */ new Map();
+  const mappedFiles = new Map([...mapping.documents, ...mapping.leftOut, ...mapping.unsynced].map((file) => [file.path, file]));
+  const zoneList = [...mapping.zones.values()].map((zone) => ({
+    folder: zoneFolder2(zone),
+    place: zone.project !== void 0 ? { kind: "project", team: zone.team, project: zone.project } : { kind: "team", team: zone.team }
+  })).sort((a, b) => b.folder.length - a.folder.length);
+  const zoneOf = (path2) => zoneList.find(({ folder }) => folder === "" || path2.startsWith(`${folder}/`));
+  const titleOf2 = (path2) => {
+    const zone = zoneOf(path2);
+    return titlePaths.get(path2) ?? (zone !== void 0 && isMarkdownPath(path2) ? pathTitleChain(zone.folder, path2).join(SEGMENT) : void 0);
+  };
+  const listedIds = new Set(input.places.flatMap(({ documents }) => documents.map((document4) => document4.id)));
+  const recordedLive = new Set([...input.resumedIds ?? []].filter(([, id]) => listedIds.has(id)).map(([path2]) => path2));
+  const recordedOwners = /* @__PURE__ */ new Map();
+  for (const [path2, id] of input.resumedIds ?? []) {
+    const created = input.resumedCreated?.get(id);
+    const place = created?.place ?? mappedFiles.get(path2)?.place ?? zoneOf(path2)?.place;
+    if (place === void 0) continue;
+    const renamed2 = input.resumedRenames?.get(path2);
+    const now = renamed2 !== void 0 && !recordedLive.has(renamed2) ? renamed2 : path2;
+    const file = mappedFiles.get(now);
+    const titles = created !== void 0 ? [created.title] : titleOf2(path2) === void 0 ? [] : [titleOf2(path2)];
+    recordedOwners.set(id, { recorded: path2, ...file === void 0 ? {} : { file: now }, place, titles });
+  }
+  const waiting = (place, document4, titlePath2) => {
+    const owner = recordedOwners.get(document4.id);
+    if (owner === void 0 || placeKey4(owner.place) !== placeKey4(place) || titlePath2.includes(SEGMENT)) return false;
+    return owner.titles.some((title) => {
+      const own6 = title.split(SEGMENT);
+      return own6.length > 1 && document4.title.normalize("NFC") === own6.at(-1).normalize("NFC");
+    });
+  };
+  const changedRecorded = new Set(input.places.flatMap(({ place, documents }) => {
+    const titlePath2 = listedTitlePaths(documents, SEGMENT);
+    return documents.filter((document4) => changed2.has(document4.id) && waiting(place, document4, titlePath2(document4))).map((document4) => document4.id);
+  }));
+  const touchedByOthers = touchedTitles({ places: input.places, changed: new Map([...changed2].filter(([id]) => !changedRecorded.has(id))) });
+  const waitingNow = new Set(input.places.flatMap(({ documents }) => {
+    const titlePath2 = listedTitlePaths(documents, SEGMENT);
+    return documents.flatMap((document4) => {
+      const current = changedRecorded.has(document4.id) ? changed2.get(document4.id) : void 0;
+      if (!current || current.title === document4.title && current.parentId === document4.parentId && current.projectId === document4.projectId && current.teamId === document4.teamId) return [];
+      return [titlePath2({ ...current, id: document4.id }).normalize("NFC")];
+    });
+  }));
+  const touched = (place, title) => touchedByOthers(place, title) || waitingNow.has(title.normalize("NFC"));
   const leftOutTitles = /* @__PURE__ */ new Map();
+  const holdTitles = (place, path2) => {
+    const nested = nestedTitle(place, path2);
+    if (nested !== void 0 && !leftOutTitles.has(titleIn(place, nested))) leftOutTitles.set(titleIn(place, nested), path2);
+  };
+  const touchedFile = (place, path2) => {
+    const nested = nestedTitle(place, path2);
+    return nested !== void 0 && touched(place, nested);
+  };
   for (const file of mapping.leftOut) {
     leaveOut(file.path, [file.rule], [], file.collidesWith, file.collidesWithMore);
-    lint2(file.path, file.title);
-    leftOutTitles.set(titleIn(file.place, file.title), file.path);
+    lint2(file.path, pathTitleChain(zoneFolders.get(placeKey4(file.place)) ?? "", file.path).at(-1));
+    holdTitles(file.place, file.path);
   }
   for (const file of mapping.unsynced) {
     if (file.place === void 0 || file.title === void 0) continue;
     leaveOut(file.path, [file.reason]);
-    leftOutTitles.set(titleIn(file.place, file.title), file.path);
+    holdTitles(file.place, file.path);
   }
-  const changed2 = input.changed ?? /* @__PURE__ */ new Map();
-  const touched = touchedTitles(input);
   const live = (document4) => !document4.trashed && document4.archivedAt === null;
   const synced = [];
+  const changedOwners = new Set([...changedRecorded].map((id) => recordedOwners.get(id)?.file));
   for (const document4 of mapping.documents) {
-    lint2(document4.path, document4.title);
-    if (touched(document4.place, document4.title)) leaveOut(document4.path, ["changed-during-run"]);
-    if (leftOut.has(document4.path)) leftOutTitles.set(titleIn(document4.place, document4.title), document4.path);
+    lint2(document4.path, document4.nesting.title);
+    if (touchedFile(document4.place, document4.path)) leaveOut(document4.path, ["changed-during-run"]);
+    if (changedOwners.has(document4.path)) leaveOut(document4.path, ["changed-during-run"]);
+    if (leftOut.has(document4.path)) holdTitles(document4.place, document4.path);
     else synced.push(document4);
   }
-  const plan = { create: [], overwrite: [], trash: [], leftOut: [] };
-  const filesByTitle = new Map(synced.map((document4) => [titleIn(document4.place, document4.title), document4]));
+  const pages = [];
+  const plan = { create: [], overwrite: [], trash: [], leftOut: [], pages };
+  const folders = new Map(annotatedPlaces(mapping.zones).map(({ place, folder }) => [placeKey4(place), folder]));
+  const filesByTitle = /* @__PURE__ */ new Map();
+  for (const document4 of synced) {
+    const nested = titlePaths.get(document4.path);
+    if (nested !== void 0) filesByTitle.set(titleIn(document4.place, nested), document4);
+  }
   const matched = /* @__PURE__ */ new Set();
-  const folders = new Map(annotatedPlaces(mapping.zones).map(({ place, folder }) => [placeKey2(place), folder]));
+  const matchedPages = /* @__PURE__ */ new Set();
+  const held = /* @__PURE__ */ new Set();
+  const heldFiles = /* @__PURE__ */ new Set();
+  for (const { place, documents } of input.places) {
+    const titlePath2 = listedTitlePaths(documents, SEGMENT);
+    for (const document4 of documents) {
+      const owner = recordedOwners.get(document4.id);
+      if (owner === void 0 || !live(document4) || changed2.has(document4.id) || !waiting(place, document4, titlePath2(document4))) continue;
+      held.add(document4.id);
+      const file = owner.file === void 0 ? void 0 : mappedFiles.get(owner.file);
+      if (file === void 0 || file.place === void 0 || placeKey4(file.place) !== placeKey4(place)) continue;
+      if (leftOut.has(file.path)) {
+        const unchanged = owner.recorded === file.path && input.resumedUnchanged?.has(file.path) === true;
+        const collides = leftOut.get(file.path)?.rules.includes("duplicate-title") === true && !folderTexts.has(file.path);
+        (plan.waitingForLeftOut ??= []).push({
+          path: file.path,
+          documentId: document4.id,
+          ...unchanged ? { unchanged: true } : {},
+          ...unchanged && collides ? { trashIfUnchanged: true } : {}
+        });
+        continue;
+      }
+      heldFiles.add(file.path);
+      (plan.adopted ??= []).push({ path: file.path, documentId: document4.id, ...owner.recorded === file.path ? {} : { from: owner.recorded } });
+    }
+  }
   const occupied = new Set([...mapping.documents, ...mapping.leftOut, ...mapping.unsynced].map((file) => file.path));
   for (const { place, documents } of input.places) {
-    const folder = folders.get(placeKey2(place)) ?? "";
+    const folder = folders.get(placeKey4(place)) ?? "";
     const wouldBeAt = (key2, document4) => {
       const own6 = filesByTitle.get(key2)?.path ?? leftOutTitles.get(key2);
       if (own6 !== void 0) return own6;
@@ -40073,11 +43074,13 @@ function planInitialSync(input) {
       occupied.add(path2);
       return path2;
     };
+    const titlePath2 = listedTitlePaths(documents, SEGMENT);
+    const shown = (document4) => titlePath2(document4).replaceAll(SEGMENT, "/");
     const oldestFirst = [...documents].sort((a, b) => compare8(a.createdAt, b.createdAt) || compare8(a.id, b.id));
     for (const document4 of oldestFirst) {
-      if (!live(document4)) continue;
-      const key2 = titleIn(place, document4.title);
-      if (touched(place, document4.title)) {
+      if (!live(document4) || held.has(document4.id) || changedRecorded.has(document4.id)) continue;
+      const key2 = titleIn(place, titlePath2(document4));
+      if (touched(place, titlePath2(document4))) {
         const leftOutPath2 = leftOutTitles.get(key2);
         const entry = leftOutPath2 === void 0 ? void 0 : leftOut.get(leftOutPath2);
         if (entry !== void 0) {
@@ -40090,10 +43093,23 @@ function planInitialSync(input) {
         }
         continue;
       }
+      const pageFolder = input.resumedPages?.get(document4.id);
+      if (pageFolder !== void 0) {
+        const own6 = textOfFolder.get(pageFolder);
+        const owner = filesByTitle.get(key2)?.path ?? leftOutTitles.get(key2);
+        if (!(owner !== void 0 && owner === own6) && pageSlots.get(key2) !== pageFolder) continue;
+      }
       const file = filesByTitle.get(key2);
-      if (file !== void 0 && !matched.has(key2)) {
-        matched.add(key2);
+      if (file !== void 0 && heldFiles.has(file.path)) continue;
+      if (file !== void 0 && !matched.has(file.path)) {
+        matched.add(file.path);
         plan.overwrite.push({ path: file.path, title: file.title, place, documentId: document4.id });
+        continue;
+      }
+      const page = pageSlots.get(key2);
+      if (page !== void 0 && !matchedPages.has(page)) {
+        matchedPages.add(page);
+        pages.push({ folder: page, documentId: document4.id });
         continue;
       }
       const leftOutPath = leftOutTitles.get(key2);
@@ -40104,26 +43120,84 @@ function planInitialSync(input) {
           continue;
         }
       }
-      plan.trash.push({ path: wouldBeAt(key2, document4), title: document4.title, place, documentId: document4.id });
+      if (input.resumedPages?.has(document4.id) === true) continue;
+      if (documents.some((child) => child.parentId === document4.id && live(child))) {
+        (plan.parents ??= []).push({ path: wouldBeAt(key2, document4), title: shown(document4), place, documentId: document4.id });
+        continue;
+      }
+      plan.trash.push({ path: wouldBeAt(key2, document4), title: shown(document4), place, documentId: document4.id });
     }
   }
+  const children = /* @__PURE__ */ new Map();
+  for (const { documents } of input.places) {
+    for (const child of documents) if (child.parentId !== null && live(child)) children.set(child.parentId, [...children.get(child.parentId) ?? [], child.id]);
+  }
+  const trashed = new Set(plan.trash.map((entry) => entry.documentId));
+  for (let emptied = true; emptied && plan.parents !== void 0; ) {
+    emptied = false;
+    for (const parent of [...plan.parents]) {
+      if (!(children.get(parent.documentId) ?? []).every((id) => trashed.has(id))) continue;
+      plan.parents.splice(plan.parents.indexOf(parent), 1);
+      plan.trash.push(parent);
+      trashed.add(parent.documentId);
+      emptied = true;
+    }
+  }
+  if (plan.parents?.length === 0) delete plan.parents;
   for (const document4 of synced) {
-    if (!matched.has(titleIn(document4.place, document4.title))) plan.create.push({ path: document4.path, title: document4.title, place: document4.place });
+    if (!matched.has(document4.path)) plan.create.push({ path: document4.path, title: document4.title, place: document4.place });
   }
   const byPath = (entries) => entries.sort((a, b) => compare8(a.path, b.path));
   plan.create = byPath(plan.create);
   plan.overwrite = byPath(plan.overwrite);
   plan.trash = byPath(plan.trash);
+  if (plan.parents !== void 0) plan.parents = byPath(plan.parents);
   plan.leftOut = byPath([...leftOut.values()]);
+  pages.sort((a, b) => compare8(a.folder, b.folder));
+  plan.newPages = newFolderPages(mapping, plan, changed2);
   return plan;
+}
+function provenancePlan(plan) {
+  return { create: newDocuments(plan), overwrite: [...plan.overwrite, ...plan.adopted ?? []] };
+}
+function newDocuments(plan) {
+  const adopted = new Set((plan.adopted ?? []).map((entry) => entry.path));
+  return plan.create.filter((entry) => !adopted.has(entry.path));
+}
+function plannedAdditions(plan) {
+  return [...newDocuments(plan), ...plan.newPages ?? []];
+}
+function newFolderPages(mapping, plan, changed2 = /* @__PURE__ */ new Map()) {
+  const kept = new Set((plan.pages ?? []).map((page) => page.folder));
+  const written = new Set([...plan.create, ...plan.overwrite].map((entry) => entry.path));
+  const leftOut = new Map(plan.leftOut.map((entry) => [entry.path, entry]));
+  const pages = [];
+  for (const { place, folder: zone } of annotatedPlaces(mapping.zones)) {
+    const inZone2 = (relative5) => zone === "" ? relative5 : `${zone}/${relative5}`;
+    for (const parent of mapping.nesting.get(zone)?.folders ?? []) {
+      const folder = inZone2(parent.folder);
+      const text6 = parent.text === void 0 ? void 0 : inZone2(parent.text);
+      if (kept.has(folder) || ![...written].some((path2) => path2.startsWith(`${folder}/`))) continue;
+      const matched = text6 === void 0 ? void 0 : leftOut.get(text6)?.documentId;
+      if (text6 === void 0 || !written.has(text6) && (matched === void 0 || changed2.has(matched))) pages.push({ folder, place });
+    }
+  }
+  return pages.sort((a, b) => compare8(a.folder, b.folder));
 }
 function touchedTitles(input) {
   const changed2 = input.changed ?? /* @__PURE__ */ new Map();
-  const listed = new Set(input.places.flatMap(({ place, documents }) => documents.filter((document4) => changed2.has(document4.id)).map((document4) => titleIn(place, document4.title))));
-  const anywhere = new Set(input.places.flatMap(({ documents }) => documents.flatMap((document4) => {
-    const current = changed2.get(document4.id);
-    return current && (current.title !== document4.title || current.projectId !== document4.projectId || current.teamId !== document4.teamId) ? [current.title.normalize("NFC")] : [];
-  })));
+  const listed = new Set(input.places.flatMap(({ place, documents }) => {
+    const titlePath2 = listedTitlePaths(documents, SEGMENT);
+    return documents.filter((document4) => changed2.has(document4.id)).map((document4) => titleIn(place, titlePath2(document4)));
+  }));
+  const anywhere = new Set(input.places.flatMap(({ documents }) => {
+    const titlePath2 = listedTitlePaths(documents, SEGMENT);
+    return documents.flatMap((document4) => {
+      const current = changed2.get(document4.id);
+      if (!current || current.title === document4.title && current.parentId === document4.parentId && current.projectId === document4.projectId && current.teamId === document4.teamId) return [];
+      return [titlePath2({ ...current, id: document4.id }).normalize("NFC")];
+    });
+  }));
   return (place, title) => listed.has(titleIn(place, title)) || anywhere.has(title.normalize("NFC"));
 }
 function leaveOutAtWrite(plan, entries) {
@@ -40144,10 +43218,40 @@ function leaveOutAtWrite(plan, entries) {
     leftOut: leftOut.sort((a, b) => compare8(a.path, b.path))
   };
 }
-function titleIn(place, title) {
-  return `${placeKey2(place)}\0${title.normalize("NFC")}`;
+function listedTitlePaths(documents, separator = "/") {
+  const chain = listedTitleChains(documents);
+  return (document4) => chain(document4).join(separator);
 }
-function zoneFolder(zone) {
+function listedTitleChains(documents) {
+  const byId = new Map(documents.filter((document4) => !document4.trashed && document4.archivedAt === null).map((document4) => [document4.id, document4]));
+  return (document4) => {
+    const titles = [document4.title];
+    const seen = /* @__PURE__ */ new Set([document4.id]);
+    for (let parent = document4.parentId === null ? void 0 : byId.get(document4.parentId); parent !== void 0 && !seen.has(parent.id); parent = parent.parentId === null ? void 0 : byId.get(parent.parentId)) {
+      seen.add(parent.id);
+      titles.unshift(parent.title);
+    }
+    return titles;
+  };
+}
+function titleChainPath(zone, titles) {
+  return titleFile(titleChainFolder(zone, titles.slice(0, -1)), titles.at(-1), titles.length === MAX_LEVELS);
+}
+function titleChainFolder(zone, parents) {
+  const folders = parents.map((title, index2) => titleFolder(title, zone === "" && index2 === 0));
+  return [zone, ...folders].filter((part) => part !== "").join("/");
+}
+function pathTitleChain(zone, path2) {
+  const rootZone = zone === "";
+  const own6 = nestingOf(rootZone ? path2 : path2.slice(zone.length + 1), rootZone);
+  const parents = own6.parent?.split("/").map((name, index2) => folderTitle(name, rootZone && index2 === 0)) ?? [];
+  return [...parents, own6.title];
+}
+var SEGMENT = "";
+function titleIn(place, title) {
+  return `${placeKey4(place)}\0${title.normalize("NFC")}`;
+}
+function zoneFolder2(zone) {
   return zone.projectFolder ?? zone.teamFolder;
 }
 function compare8(a, b) {
@@ -40174,25 +43278,32 @@ function renderStoppedBeforeWriting(stop, partial) {
 }
 
 // src/sync/rebuild.ts
+var SUFFIXED = /~[0-9a-f]{12}$/;
 async function rebuildIds({ git, record, linear, facts, targets, allowedPlace, documents, files: treeFiles2, unmapped }) {
-  const keyOf = (place, title) => `${"projectId" in place ? `project:${place.projectId}` : `team:${place.teamId}`}\0${title.normalize("NFC")}`;
+  const placeKeyOf2 = (place) => "projectId" in place ? `project:${place.projectId}` : `team:${place.teamId}`;
+  const keyOf = (place, parent, title) => `${placeKeyOf2(place)}\0${parent ?? ""}\0${title.normalize("NFC")}`;
   const files = /* @__PURE__ */ new Map();
+  const folderSlots = /* @__PURE__ */ new Map();
+  const textFolders = /* @__PURE__ */ new Map();
+  const suffixedSlots = /* @__PURE__ */ new Map();
   const places = /* @__PURE__ */ new Map();
   const byPlace = /* @__PURE__ */ new Map();
-  const add = (path2, title, place) => {
-    if (files.has(keyOf(place, title))) return;
-    places.set(JSON.stringify(place), place);
-    files.set(keyOf(place, title), path2);
-    const folder = path2.slice(0, -(title.length + ".md".length)).replace(/\/$/, "");
-    const inPlace = byPlace.get(JSON.stringify(place));
-    if (inPlace === void 0) byPlace.set(JSON.stringify(place), [{ folder, path: path2 }]);
-    else inPlace.push({ folder, path: path2 });
+  const added = [];
+  const add = (path2, title, nesting, place) => {
+    if (files.has(keyOf(place, nesting.parent, nesting.title))) return;
+    places.set(placeKeyOf2(place), place);
+    files.set(keyOf(place, nesting.parent, nesting.title), path2);
+    const zone = path2.slice(0, -(title.length + ".md".length)).replace(/\/$/, "");
+    const inPlace = byPlace.get(placeKeyOf2(place));
+    if (inPlace === void 0) byPlace.set(placeKeyOf2(place), [{ zone, parent: nesting.parent, path: path2 }]);
+    else inPlace.push({ zone, parent: nesting.parent, path: path2 });
+    added.push({ path: path2, title, nesting, place });
   };
   let initial;
   const sides = /* @__PURE__ */ new Map();
   const leftOut = [...unmapped];
   for (const document4 of documents) {
-    if (lintRecorded(document4.path, document4.text, treeFiles2).length > 0 || lengthRefusal({ title: document4.title }, facts) !== void 0) {
+    if (lintRecorded(document4.path, document4.text, treeFiles2).length > 0 || lengthRefusal({ title: document4.nesting.title }, facts) !== void 0) {
       leftOut.push(document4.path);
       continue;
     }
@@ -40203,7 +43314,7 @@ async function rebuildIds({ git, record, linear, facts, targets, allowedPlace, d
     } catch {
       continue;
     }
-    add(document4.path, document4.title, place);
+    add(document4.path, document4.title, document4.nesting, place);
   }
   for (const path2 of leftOut) {
     initial ??= latestInitialRecord(git, record);
@@ -40211,33 +43322,76 @@ async function rebuildIds({ git, record, linear, facts, targets, allowedPlace, d
     const last = oldest === void 0 ? null : await lastSynchronized(git, record, path2, facts, sides, oldest);
     if (last === null || !await allowedPlace(path2, last.file.place)) continue;
     const place = await lastPlace(linear, targets, last.file.place);
-    if (place !== void 0) add(path2, last.file.title, place);
+    if (place !== void 0) add(path2, last.file.title, last.file.nesting, place);
   }
   const allPaths = new Set(documents.map((document4) => document4.path));
+  for (const { path: path2, title, nesting, place } of added) {
+    const zone = path2.slice(0, -(title.length + ".md".length)).replace(/\/$/, "");
+    for (let folder = nesting.parent; folder !== null; ) {
+      const slash = folder.lastIndexOf("/");
+      const above = slash < 0 || folder.slice(0, slash) === zone || folder.slice(0, slash).length < zone.length ? null : folder.slice(0, slash);
+      const name = folder.slice(slash + 1);
+      const key2 = keyOf(place, above, folderTitle(name, slash < 0));
+      const text6 = files.get(key2);
+      if (text6 !== void 0) textFolders.set(text6, folder);
+      else if (!folderSlots.has(key2)) folderSlots.set(key2, folder);
+      if (SUFFIXED.test(name)) suffixedSlots.set(keyOf(place, above, name), { folder, ...text6 === void 0 ? {} : { text: text6 } });
+      folder = above;
+    }
+  }
   const ids = /* @__PURE__ */ new Map();
+  const folders = /* @__PURE__ */ new Map();
   const listed = await linear.listDocumentsInPlaces([...places.values()], { includeArchived: true });
   const gone = (document4) => document4.trashed || document4.archivedAt !== null;
-  const order = listed.sort((a, b) => Number(gone(a)) - Number(gone(b)) || compare9(a.createdAt, b.createdAt) || compare9(a.id, b.id));
+  const byId = new Map(listed.map((document4) => [document4.id, document4]));
+  const depth2 = (document4) => {
+    let level = 0;
+    for (let at = document4; at.parentId !== null && level <= listed.length; level += 1) {
+      const parent = byId.get(at.parentId);
+      if (parent === void 0) return listed.length + 1;
+      at = parent;
+    }
+    return level;
+  };
+  const order = listed.sort((a, b) => depth2(a) - depth2(b) || Number(gone(a)) - Number(gone(b)) || compare9(a.createdAt, b.createdAt) || compare9(a.id, b.id));
+  const pageFolders = /* @__PURE__ */ new Map();
   const unmatched = [];
+  const mapFile = (path2, id) => {
+    ids.set(path2, { id });
+    const folder = textFolders.get(path2);
+    if (folder !== void 0) pageFolders.set(id, folder);
+  };
   for (const document4 of order) {
     if (document4.projectId === null && document4.teamId === null) continue;
     const place = document4.projectId !== null ? { projectId: document4.projectId } : { teamId: document4.teamId };
-    const path2 = files.get(keyOf(place, fileTitle(document4.title)));
-    if (path2 !== void 0 && !ids.has(path2)) ids.set(path2, { id: document4.id });
-    else unmatched.push({ document: document4, place });
+    const parent = document4.parentId === null ? null : pageFolders.get(document4.parentId);
+    if (parent === void 0) continue;
+    const key2 = keyOf(place, parent, fileTitle(document4.title));
+    const zone = byPlace.get(placeKeyOf2(place))?.[0]?.zone;
+    const suffixed2 = suffixedSlots.get(keyOf(place, parent, suffixedFolder(titleFolder(document4.title, zone === "" && parent === null), document4.id)));
+    const path2 = suffixed2 !== void 0 ? suffixed2.text : files.get(key2);
+    const folder = suffixed2 !== void 0 ? suffixed2.folder : folderSlots.get(key2);
+    if (path2 !== void 0 && !ids.has(path2)) mapFile(path2, document4.id);
+    else if (folder !== void 0 && !folders.has(folder)) {
+      if (!gone(document4)) folders.set(folder, { id: document4.id });
+      pageFolders.set(document4.id, folder);
+    } else unmatched.push({ document: document4, place, parent });
   }
   const leftFiles = new Map([...byPlace].map(([place, list4]) => [place, list4.filter(({ path: path2 }) => !ids.has(path2))]));
-  const taken = new Set([...ids.values()].map((entry) => entry.id));
-  for (const { document: document4, place } of unmatched) {
-    const candidates2 = leftFiles.get(JSON.stringify(place)) ?? [];
+  const taken = new Set([...ids.values(), ...folders.values()].map((entry) => entry.id));
+  for (const { document: document4, place, parent } of unmatched) {
+    const candidates2 = leftFiles.get(placeKeyOf2(place)) ?? [];
     if (taken.has(document4.id) || candidates2.length === 0) continue;
-    const index2 = candidates2.findIndex(({ folder, path: path2 }) => documentPath(folder, document4.title, document4.id, new Set([...allPaths].filter((other) => other !== path2)), path2) === path2);
+    const occupied = (path2) => new Set([...allPaths].filter((other) => other !== path2));
+    const atTail2 = (zone, own6) => levelUnder(own6 === null ? null : own6.slice(zone === "" ? 0 : zone.length + 1)) === MAX_LEVELS;
+    const names = ({ zone, parent: own6, path: path2 }) => own6 === parent && documentPath(own6 ?? zone, document4.title, document4.id, occupied(path2), path2, void 0, atTail2(zone, own6)) === path2;
+    const index2 = candidates2.findIndex(names);
     if (index2 < 0) continue;
-    ids.set(candidates2[index2].path, { id: document4.id });
+    mapFile(candidates2[index2].path, document4.id);
     taken.add(document4.id);
     candidates2.splice(index2, 1);
   }
-  return ids;
+  return { ids, folders };
 }
 async function latestInitialRecord(git, record) {
   const log = await git.text(["log", "--first-parent", "--format=%H %s", "--fixed-strings", ...[...INITIAL_RECORD_SUBJECTS].map((subject2) => `--grep=${subject2}`), record]);
@@ -40292,6 +43446,10 @@ async function capture(context, options) {
   await dropUnverifiedReleases(git, ids, context.pushedKey, fetched.tracked);
   const uploads = await readUploads(git, state.uploads, context.pushedKey);
   const reserved = await readReservedIds(git, state.ids);
+  const parked = await readParked(git, state.ids);
+  const parentOf3 = (doc) => doc.parentId ?? parked.get(doc.id) ?? null;
+  const folderIds = await readFolders(git, state.ids);
+  const folderById = new Map([...folderIds].map(([folder, { id }]) => [id, folder]));
   const superseded = await readSupersededIds(git, state.ids);
   const gate = options.security ?? await securityGate(git, fetched.tracked);
   const result = { ok: true, state, documents: /* @__PURE__ */ new Map(), blocked: [], changed: [], removed: [], heldRemovals: [], leftOut: [], writeBackWarnings: [], summary: "", conflictNotices: noConflictNotices() };
@@ -40302,9 +43460,9 @@ async function capture(context, options) {
     const entries = await listTree(git, base, MAPPING_TREE_BYTES);
     const recorded = await mapTree(git, entries, blobBudget);
     for (const zone of recorded.zones.values()) {
-      const place = placeOf(zone);
-      if (place.kind === "project" && pendingProject(targets, place)) {
-        throw new Error(message("sync.recorded-project-missing", { project: lineText2(place.project), team: lineText2(place.team) }));
+      const place2 = placeOf(zone);
+      if (place2.kind === "project" && pendingProject(targets, place2)) {
+        throw new Error(message("sync.recorded-project-missing", { project: lineText2(place2.project), team: lineText2(place2.team) }));
       }
     }
     const zones = new Map(mapping.zones);
@@ -40329,7 +43487,12 @@ async function capture(context, options) {
       const paths2 = new Set(recorded.documents.map((document4) => document4.path));
       const texts = await blobBudget.read(git, entries.filter((entry) => paths2.has(entry.path)));
       const documents2 = recorded.documents.map((document4) => ({ ...document4, text: texts.get(document4.oid).toString("utf8") }));
-      for (const [path2, entry] of await rebuildIds({ git, record: base, linear, facts: linear.facts, targets, allowedPlace, documents: documents2, files: recorded.files, unmapped: [...recorded.leftOut, ...recorded.unsynced].map((file) => file.path) })) ids.set(path2, entry);
+      const rebuilt = await rebuildIds({ git, record: base, linear, facts: linear.facts, targets, allowedPlace, documents: documents2, files: recorded.files, unmapped: [...recorded.leftOut, ...recorded.unsynced].map((file) => file.path) });
+      for (const [path2, entry] of rebuilt.ids) ids.set(path2, entry);
+      for (const [folder, entry] of rebuilt.folders) {
+        folderIds.set(folder, entry);
+        folderById.set(entry.id, folder);
+      }
       result.rebuiltIds = { matched: ids.size, files: recorded.documents.length + recorded.leftOut.length };
     }
     await addRecordedPlainFiles(git, ids, base, context.pushedKey);
@@ -40344,8 +43507,9 @@ async function capture(context, options) {
     const byId = new Map([...ids].map(([path2, entry]) => [entry.id, { path: path2, entry }]));
     const reservedById = new Map([...reserved].filter(([path2, id]) => !ids.has(path2) && !byId.has(id) && isMarkdownPath(path2) && mapping.files.has(path2)).map(([path2, id]) => [id, path2]));
     const occupied = /* @__PURE__ */ new Set([...entries.map((entry) => entry.path), ...ids.keys()]);
+    const withoutDocument = new Set(entries.filter((entry) => entry.type === "blob" && !ids.has(entry.path)).map((entry) => entry.path));
     const annotationHead = (path2) => {
-      if (posix9.basename(path2) !== "README.md" || !mapping.zones.has(folderOf(path2))) return void 0;
+      if (posix10.basename(path2) !== "README.md" || !mapping.zones.has(folderOf(path2))) return void 0;
       const prior = previous3.get(path2)?.toString("utf8");
       if (prior === void 0) return void 0;
       const read = readAnnotation(path2, prior);
@@ -40353,8 +43517,8 @@ async function capture(context, options) {
     };
     const listed = /* @__PURE__ */ new Map();
     const folders = /* @__PURE__ */ new Map();
-    const places = annotatedPlaces(mapping.zones).filter(({ place }) => !pendingProject(targets, place)).map(({ place, folder }) => {
-      const resolved = placeId(targets, place);
+    const places = annotatedPlaces(mapping.zones).filter(({ place: place2 }) => !pendingProject(targets, place2)).map(({ place: place2, folder }) => {
+      const resolved = placeId(targets, place2);
       folders.set(placeKeyOf(resolved), folder);
       return resolved;
     });
@@ -40367,7 +43531,7 @@ async function capture(context, options) {
     const inPlaces = await linear.listDocumentsInPlaces(places, { includeArchived: true });
     for (const document4 of inPlaces) listed.set(document4.id, document4);
     if (!changedPlace) result.containers = containersOf(context, inPlaces);
-    const missing = [...byId.keys()].filter((id) => !listed.has(id));
+    const missing = [...byId.keys(), ...[...folderById.keys()].filter((id) => !byId.has(id))].filter((id) => !listed.has(id));
     for (const document4 of await linear.getDocuments(missing)) listed.set(document4.id, document4);
     const notFound = [];
     for (const id of missing.filter((id2) => !listed.has(id2))) {
@@ -40379,10 +43543,17 @@ async function capture(context, options) {
     const heldBefore = await readHeld(context, state);
     const gone = /* @__PURE__ */ new Set();
     const held = /* @__PURE__ */ new Set();
+    const goneFolders = new Set(notFound.filter((id) => {
+      if (byId.has(id)) return false;
+      const place2 = recordedPlace(`${folderById.get(id)}/${ANNOTATION_FILE}`);
+      return place2 === void 0 || answered.has(place2) || heldBefore.has(id) && answered.size > 0;
+    }));
+    const keptFolders = new Set(notFound.filter((id) => !byId.has(id) && !goneFolders.has(id)));
     for (const id of notFound) {
+      if (goneFolders.has(id) || keptFolders.has(id)) continue;
       if (unreadIds.has(id)) continue;
-      const place = recordedPlace(byId.get(id).path);
-      if (place !== void 0 && answered.has(place) || heldBefore.has(id) && answered.size > 0) gone.add(id);
+      const place2 = recordedPlace(byId.get(id).path);
+      if (place2 !== void 0 && answered.has(place2) || heldBefore.has(id) && answered.size > 0) gone.add(id);
       else held.add(id);
     }
     const baselines = /* @__PURE__ */ new Map();
@@ -40390,25 +43561,26 @@ async function capture(context, options) {
     const excludedPath = (path2) => {
       const mapped = recorded.documents.find((document4) => document4.path === path2);
       const prior = previous3.get(path2);
-      return mapped === void 0 || prior !== void 0 && lintRecorded(path2, prior.toString("utf8"), recorded.files).length > 0 || lengthRefusal({ title: mapped.title }, linear.facts) !== void 0;
+      return mapped === void 0 || prior !== void 0 && lintRecorded(path2, prior.toString("utf8"), recorded.files).length > 0 || lengthRefusal({ title: mapped.nesting.title }, linear.facts) !== void 0;
     };
     const retained = /* @__PURE__ */ new Map();
     const retainedPlace = /* @__PURE__ */ new Map();
+    const folderTexts = new Set([...recorded.nesting].flatMap(([zone, nesting]) => nesting.folders.flatMap((folder) => folder.text === void 0 ? [] : [zone === "" ? folder.text : `${zone}/${folder.text}`])));
     for (const [id, old] of byId) {
       if (unreadIds.has(id) || !excludedPath(old.path)) continue;
       const baseline = await lastSynchronized(git, base, old.path, linear.facts, sides);
       baselines.set(old.path, baseline);
       const doc = listed.get(id);
-      if (baseline === null || doc === void 0 || doc.title.normalize("NFC") !== baseline.file.title.normalize("NFC")) continue;
+      if (baseline === null || doc === void 0 || folderTexts.has(old.path) || doc.title.normalize("NFC") !== baseline.file.nesting.title.normalize("NFC")) continue;
       if (!await allowedPlace(old.path, baseline.file.place)) continue;
       let resolved;
       try {
         resolved = placeId(targets, baseline.file.place);
       } catch {
-        const place = baseline.file.place;
-        const lookup = await resolveTargets(linear, [{ team: place.team, teamFolder: "", ...place.kind === "project" ? { project: place.project, projectFolder: "" } : {} }]);
+        const place2 = baseline.file.place;
+        const lookup = await resolveTargets(linear, [{ team: place2.team, teamFolder: "", ...place2.kind === "project" ? { project: place2.project, projectFolder: "" } : {} }]);
         if (lookup.targets === void 0) continue;
-        resolved = placeId(lookup.targets, place);
+        resolved = placeId(lookup.targets, place2);
       }
       if ("projectId" in resolved ? resolved.projectId === doc.projectId : doc.projectId === null && resolved.teamId === doc.teamId) {
         retained.set(id, old.path);
@@ -40418,6 +43590,55 @@ async function capture(context, options) {
     const folderFor = (doc) => folders.get(placeKeyOf(doc));
     const placed = (doc) => folderFor(doc) !== void 0 || retained.has(doc.id) && retainedPlace.get(doc.id) === placeKeyOf(doc);
     const live = (doc) => !doc.trashed && doc.archivedAt === null && placed(doc);
+    const recordFiles = new Set(entries.filter((entry) => entry.type === "blob").map((entry) => pathKey(entry.path)));
+    const recordFolders = /* @__PURE__ */ new Set();
+    for (const { path: path2 } of entries) for (let folder = posix10.dirname(path2); folder !== "." && !recordFolders.has(folder); folder = posix10.dirname(folder)) recordFolders.add(folder);
+    const readTexts = /* @__PURE__ */ new Map();
+    let placement = () => void 0;
+    let parentFolders = /* @__PURE__ */ new Map();
+    const place = (docs) => {
+      const nested = /* @__PURE__ */ new Map();
+      const byNestedId = /* @__PURE__ */ new Map();
+      for (const doc of docs) {
+        const zone = folderFor(doc);
+        if (zone === void 0 || !live(doc) || retained.has(doc.id)) continue;
+        nested.set(doc.id, { id: doc.id, title: doc.title, parentId: parentOf3(doc), zone });
+        byNestedId.set(doc.id, doc);
+      }
+      placement = nestedPlaces({
+        documents: nested,
+        recordedPath: (id) => byId.get(id)?.path,
+        recordedFolder: (id) => folderById.get(id),
+        // A parent whose entry a lane or a mark holds keeps its file: its suspension and saved decoration live there.
+        hasText: (id) => {
+          const entry = byId.get(id)?.entry;
+          return entry !== void 0 && (entry.saved !== void 0 || keptForLane(entry)) ? true : readTexts.get(id);
+        },
+        folderInRecord: (folder) => recordFolders.has(folder),
+        encodeRecordedRootDash: true,
+        // A folder another annotation maps (a project folder in a team folder) is that zone's, never a parent's.
+        // Nor a name a file of the record holds: no page could be put below a file.
+        allowsFolder: (id, folder) => !mapping.zones.has(folder) && !recordFiles.has(pathKey(folder)) && !invalidZone(byNestedId.get(id), `${folder}/${ANNOTATION_FILE}`)
+      });
+      parentFolders = /* @__PURE__ */ new Map();
+      for (const id of nested.keys()) {
+        const at = placement(id);
+        if (at !== void 0 && at.kind !== "file") parentFolders.set(at.folder, id);
+      }
+    };
+    const ancestorTitles = (doc) => {
+      const titles = [];
+      const seen = /* @__PURE__ */ new Set([doc.id]);
+      for (let parentId = parentOf3(doc); parentId !== null && !seen.has(parentId); ) {
+        seen.add(parentId);
+        const parent = work.get(parentId) ?? listed.get(parentId);
+        if (parent === void 0 || !live(parent) || placeKeyOf(parent) !== placeKeyOf(doc)) break;
+        titles.unshift(parent.title);
+        parentId = parentOf3(parent);
+      }
+      return titles;
+    };
+    const folderOnly = (doc) => placement(doc.id)?.kind === "folder";
     const normalizedTime = cursorTime;
     const asRecorded = (doc) => recordedTimes.get(doc.id) === normalizedTime(doc);
     const marked = (doc) => {
@@ -40429,36 +43650,57 @@ async function capture(context, options) {
     const legacyDigests = [];
     let selected = [...listed.values()].filter((doc) => {
       const old = byId.get(doc.id);
-      const needed = old === void 0 || marked(doc) || unsignedRepair(old) && live(doc) && previous3.has(old.path) || readByOtherVersion(old) && live(doc) && previous3.has(old.path) || !asRecorded(doc) && (cursor === null || normalizedTime(doc) >= cursor);
+      const changed2 = !asRecorded(doc) && (cursor === null || normalizedTime(doc) >= cursor);
+      const needed = old === void 0 ? !folderById.has(doc.id) || changed2 : marked(doc) || unsignedRepair(old) && live(doc) && previous3.has(old.path) || readByOtherVersion(old) && live(doc) && previous3.has(old.path) || changed2;
       if (!needed && old !== void 0 && live(doc) && previous3.has(old.path) && !excludedPath(old.path) && (old.entry.observedDigest !== void 0 || !asRecorded(doc)) && verifiedObservedDigest(context.pushedKey, old.path, recordedOids.get(old.path), old.entry) === void 0) legacyDigests.push(doc);
       return needed;
     });
     const invalidZone = (doc, path2) => {
       const zone = nearestZone(mapping.zones, folderOf(path2));
       if (zone === void 0) return true;
-      const place = zone.project === void 0 ? { kind: "team", team: zone.team } : { kind: "project", team: zone.team, project: zone.project };
-      const target = placeId(targets, place);
+      const place2 = zone.project === void 0 ? { kind: "team", team: zone.team } : { kind: "project", team: zone.team, project: zone.project };
+      const target = placeId(targets, place2);
       return "projectId" in target ? target.projectId !== doc.projectId : doc.projectId !== null || target.teamId !== doc.teamId;
     };
+    const claimsLeftOut = (id, path2) => withoutDocument.has(path2) && folderById.get(id) !== void 0 && `${folderById.get(id)}/${ANNOTATION_FILE}` === path2;
     const destination2 = (doc, occupied2, allocated2 = /* @__PURE__ */ new Map()) => {
       if (retained.has(doc.id)) return retained.get(doc.id);
-      const folder = folderFor(doc);
+      const at = placement(doc.id);
+      const old = byId.get(doc.id);
+      if (at?.kind === "text") {
+        const taken = /* @__PURE__ */ new Set([...occupied2, ...allocated2.keys()]);
+        if (old !== void 0 && allocated2.get(old.path) === void 0) taken.delete(old.path);
+        for (const [path2, id] of allocated2) if (id === doc.id) taken.delete(path2);
+        if (claimsLeftOut(doc.id, at.path) && !allocated2.has(at.path)) taken.delete(at.path);
+        if (!conflictsIn(at.folder, taken, (path2) => invalidZone(doc, path2))(at.path)) return at.path;
+      }
+      const folder = at === void 0 ? folderFor(doc) : at.kind === "file" ? at.folder : posix10.dirname(at.folder) === "." ? "" : posix10.dirname(at.folder);
       const invalid2 = (path2) => invalidZone(doc, path2);
+      const zone = folderFor(doc);
+      const tail = at?.kind === "file" && levelUnder(folder === zone ? null : folder.slice(zone === "" ? 0 : zone.length + 1)) === MAX_LEVELS;
       const untitled = isUntitled(doc.title);
       const own6 = reservedById.get(doc.id);
-      if (own6 !== void 0 && !occupied2.has(own6) && !allocated2.has(own6) && !invalidZone(doc, own6) && (untitled ? keptPath(folder, occupied2, own6, invalid2) : documentPath(folder, doc.title, doc.id, occupied2, own6, invalid2)) === own6) return own6;
-      const old = byId.get(doc.id);
+      if (own6 !== void 0 && !occupied2.has(own6) && !allocated2.has(own6) && !invalidZone(doc, own6) && (untitled ? keptPath(folder, occupied2, own6, invalid2) : documentPath(folder, doc.title, doc.id, occupied2, own6, invalid2, tail)) === own6) return own6;
+      if (own6 !== void 0 && own6.endsWith(`/${ANNOTATION_FILE}`) && !occupied2.has(own6) && !allocated2.has(own6) && !invalidZone(doc, own6) && !untitled && documentPath(folder, doc.title, doc.id, occupied2, void 0, invalid2) === `${posix10.dirname(own6)}.md`) return own6;
       const available = new Set(occupied2);
       if (old !== void 0 && (!allocated2.has(old.path) || allocated2.get(old.path) === doc.id)) available.delete(old.path);
+      if (at?.kind === "file" && at.folder !== folderFor(doc)) available.add(`${at.folder}/${ANNOTATION_FILE}`);
+      for (const [other, id] of parentFolders) {
+        if (id === doc.id || (posix10.dirname(other) === "." ? "" : posix10.dirname(other)) !== folder) continue;
+        available.add(`${other}.md`);
+        available.add(`${other}/${ANNOTATION_FILE}`);
+      }
       const prior = old !== void 0 && !mapping.files.has(old.path) && old.path.split("/").some((part) => part.toLowerCase() === ".github") ? void 0 : old?.path;
-      const kept = untitled && prior !== void 0 && isMarkdownPath(prior) && previous3.has(prior) ? keptPath(folder, available, prior, invalid2) : void 0;
-      return kept ?? documentPath(folder, doc.title, doc.id, available, prior, invalid2);
+      const inFolder2 = prior !== void 0 && (tail ? prior.startsWith(`${folder}/`) : folderOf(prior) === folder);
+      const kept = untitled && inFolder2 && isMarkdownPath(prior) && previous3.has(prior) ? keptPath(folder, available, prior, invalid2) : void 0;
+      return kept ?? documentPath(folder, doc.title, doc.id, available, prior, invalid2, tail);
     };
     const leaving = /* @__PURE__ */ new Map();
     for (const id of gone) leaving.set(byId.get(id).path, id);
+    place(listed.values());
     const moving = [...listed.values()].filter((doc) => {
       const old = byId.get(doc.id);
-      return old !== void 0 && !unreadIds.has(doc.id) && (!live(doc) || destination2(doc, occupied) !== old.path);
+      return old !== void 0 && !unreadIds.has(doc.id) && (!live(doc) || folderOnly(doc) || destination2(doc, occupied) !== old.path);
     });
     for (const doc of moving) leaving.set(byId.get(doc.id).path, doc.id);
     for (const [id, own6] of reservedById) {
@@ -40497,21 +43739,29 @@ async function capture(context, options) {
         else documents.delete(doc.id);
         work.set(doc.id, doc);
         answered2.add(doc.id);
+        if (doc.content !== void 0) readTexts.set(doc.id, !isGeneratedHeading(doc.title, doc.content ?? ""));
       }
       if (requested.some(({ id }) => !answered2.has(id))) missingBodies = true;
+      place([...listed.values()].map((doc) => work.get(doc.id) ?? doc));
     };
     await readBodies(selected.filter(live));
     const late = /* @__PURE__ */ new Map();
-    for (const doc of work.values()) {
+    const lateMoving = [];
+    for (const listedDoc of listed.values()) {
+      const doc = work.get(listedDoc.id) ?? listedDoc;
       const old = byId.get(doc.id);
-      if (old !== void 0 && !leaving.has(old.path) && (!live(doc) || destination2(doc, occupied) !== old.path)) late.set(old.path, doc.id);
+      if (old === void 0 || leaving.has(old.path) || unreadIds.has(doc.id)) continue;
+      if (!live(doc) || folderOnly(doc) || destination2(doc, occupied) !== old.path) {
+        late.set(old.path, doc.id);
+        if (!work.has(doc.id) && live(doc)) lateMoving.push(doc);
+      }
     }
     if (late.size > 0) {
       const linking = [...listed.values()].filter((doc) => {
         const old = byId.get(doc.id);
         return !work.has(doc.id) && !unreadIds.has(doc.id) && live(doc) && old !== void 0 && linksTo(late, old);
       });
-      await readBodies(linking);
+      await readBodies([.../* @__PURE__ */ new Set([...lateMoving, ...linking])]);
     }
     let refreshMarker;
     const refreshedIds = /* @__PURE__ */ new Set();
@@ -40571,7 +43821,7 @@ async function capture(context, options) {
     const reservations = new Set(occupied);
     const allocated = /* @__PURE__ */ new Map();
     const reservedFirst = (a, b) => Number(reservedById.has(b.id)) - Number(reservedById.has(a.id)) || a.id.localeCompare(b.id);
-    for (const doc of [...work.values()].filter(live).sort(reservedFirst)) {
+    for (const doc of [...work.values()].filter((doc2) => live(doc2) && !folderOnly(doc2)).sort(reservedFirst)) {
       const path2 = destination2(doc, reservations, allocated);
       allocated.set(path2, doc.id);
       paths.set(doc.id, path2);
@@ -40623,6 +43873,14 @@ async function capture(context, options) {
       }
     };
     const resetTarget = (id, targets2 = documentIds) => resetTargets(/* @__PURE__ */ new Set([id]), targets2);
+    const uncheckedFolders = /* @__PURE__ */ new Map();
+    if (gate.configured) for (const listedDoc of listed.values()) {
+      const doc = work.get(listedDoc.id) ?? listedDoc;
+      const at = placement(doc.id);
+      if (at?.kind !== "folder" || folderById.get(doc.id) === at.folder) continue;
+      const findings = await checkTitle(gate, `${at.folder}/${ANNOTATION_FILE}`, [...ancestorTitles(doc), doc.title].join("\n"));
+      if (findings === null || findings.length > 0) uncheckedFolders.set(doc.id, findings);
+    }
     const recordBlocked = (doc, path2, findings, key2 = byId.get(doc.id)?.path ?? path2) => {
       const old = byId.get(doc.id);
       const saved = old?.entry.saved ?? { icon: doc.icon, color: doc.color };
@@ -40645,10 +43903,26 @@ async function capture(context, options) {
         }
         continue;
       }
+      if (folderOnly(doc)) {
+        const unchecked = uncheckedFolders.get(doc.id);
+        if (unchecked !== void 0) {
+          if (unchecked === null || old === void 0) {
+            result.leftOut.push({ id: doc.id, rule: "security-unchecked" });
+            resetTarget(doc.id);
+          } else recordBlocked(doc, old.path, unchecked);
+          continue;
+        }
+        if (old !== void 0) {
+          if (removeBody(old.path)) result.removed.push(old.path);
+          ids.delete(old.path);
+          documentIds.delete(old.path);
+        }
+        continue;
+      }
       const path2 = paths.get(doc.id);
       if (limited.has(doc.id)) continue;
       if (gate.configured && !previous3.has(path2)) {
-        const findings = await checkTitle(gate, path2, doc.title);
+        const findings = await checkTitle(gate, path2, [...ancestorTitles(doc), doc.title].join("\n"));
         if (findings === null) {
           result.leftOut.push({ id: doc.id, rule: "security-unchecked" });
           resetTarget(doc.id);
@@ -40673,7 +43947,7 @@ async function capture(context, options) {
         const { text: body2, previousBody } = readable.get(doc.id);
         const assets = await downloadAssets(path2, body2, uploads, previousBody, old?.path, new Set(old?.entry.plainFiles));
         const candidate = { doc, path: path2, head, assets, files: new Map([[path2, joinFile(head, assets.body)], ...assets.files]) };
-        if (old?.path === path2 && previousBody !== void 0) candidate.previousBody = previousBody;
+        if (previousBody !== void 0 && (old?.path === path2 || old !== void 0 && !hasRelativeLinks(previousBody))) candidate.previousBody = previousBody;
         candidates2.set(doc.id, candidate);
         resetTarget(doc.id);
         if (old !== void 0) documentIds.delete(old.path);
@@ -40809,6 +44083,7 @@ ${assets.plainFiles.join("\n")}
       return result;
     }
     const unmarked = /* @__PURE__ */ new Set();
+    const gitConflict = (entry) => entry.overLeftOut === true && entry.gitConflict === true;
     const marking = /* @__PURE__ */ new Set([
       ...result.blocked.map(({ id }) => id),
       ...[...candidates2].filter(([id, { doc }]) => byId.get(id)?.entry.saved !== void 0 || detectConflicts(doc.content ?? "").length > 0).map(([id]) => id)
@@ -40817,7 +44092,7 @@ ${assets.plainFiles.join("\n")}
       const blocked = result.blocked.find((item) => item.id === id);
       const doc = blocked === void 0 ? candidates2.get(id)?.doc : documents.get(id);
       const entry = blocked === void 0 ? byId.get(id)?.entry ?? { id } : ids.get(blocked.path);
-      return doc === void 0 || entry === void 0 || markWritesLinear(doc, entry, blocked?.findings);
+      return doc === void 0 || entry === void 0 || markWritesLinear(doc, entry, blocked?.findings, gitConflict(entry));
     };
     const rereading = /* @__PURE__ */ new Set([...[...marking].filter((id) => linear.transport.reads?.mode === "replay" || writes(id)), ...restores.map(({ doc }) => doc.id)]);
     const current = rereading.size === 0 ? /* @__PURE__ */ new Map() : new Map((await linear.getDocuments([...rereading])).map((doc) => [doc.id, doc]));
@@ -40891,7 +44166,8 @@ ${assets.plainFiles.join("\n")}
       const old = byId.get(id);
       const converged = reread.has(id) && readsAsTracked(candidate.path, String(candidate.files.get(candidate.path)));
       if (converged) (result.rereadAsTracked ??= []).push(candidate.path);
-      if (old?.path === candidate.path && !converged && await asLastAccepted(candidate)) {
+      const asObserved = old?.entry.overLeftOut === true && old.path === candidate.path && verifiedObservedDigest(context.pushedKey, old.path, recordedOids.get(old.path), old.entry) === observedDigest(candidate.doc);
+      if (old?.path === candidate.path && !converged && (asObserved || await asLastAccepted(candidate))) {
         if (reread.has(id)) ids.set(old.path, { ...old.entry, capturedWith: VERSION2 });
         continue;
       }
@@ -40911,8 +44187,8 @@ ${assets.plainFiles.join("\n")}
         candidate.files.set(candidate.path, observed2);
         const deadUploads = candidate.assets.deadUploads ?? [];
         entry.pullRewrite = {
-          hash: createHash17("sha256").update(observed2).digest("hex"),
-          observedHash: createHash17("sha256").update(candidate.doc.content ?? "").digest("hex"),
+          hash: createHash19("sha256").update(observed2).digest("hex"),
+          observedHash: createHash19("sha256").update(candidate.doc.content ?? "").digest("hex"),
           replacement: String(repaired),
           // The images are counted in the text the capture read; the digest stays on Linear's content.
           images: imageLinks(readable.get(id)?.text ?? candidate.doc.content ?? "", new Set(deadUploads)).images
@@ -40921,6 +44197,7 @@ ${assets.plainFiles.join("\n")}
         if (recorded2?.hash === entry.pullRewrite.hash && recorded2.source !== void 0) entry.pullRewrite.source = recorded2.source;
         entry.pullRewrite = signRepair(context.pushedKey, candidate.path, id, entry.pullRewrite);
       }
+      if (claimsLeftOut(id, candidate.path)) entry.overLeftOut = true;
       ids.set(candidate.path, entry);
       for (const [path2, content4] of candidate.files) {
         const prior = previous3.get(path2);
@@ -40936,7 +44213,27 @@ ${assets.plainFiles.join("\n")}
       }
       for (const [hash, url] of candidate.assets.uploads) uploads.set(hash, url);
     }
-    const through = missingBodies || result.leftOut.length > 0 || held.size > 0 ? cursor : [...listed.values()].map(normalizedTime).sort().at(-1) ?? cursor;
+    const filed = new Set([...ids.values()].map((entry) => entry.id));
+    const nextFolders = /* @__PURE__ */ new Map();
+    for (const [folder, entry] of folderIds) {
+      if (filed.has(entry.id) || goneFolders.has(entry.id)) continue;
+      const doc = listed.get(entry.id);
+      if (doc !== void 0 && !live(doc)) continue;
+      if (doc === void 0 || placement(doc.id)?.kind !== "folder" || uncheckedFolders.has(doc.id)) nextFolders.set(folder, entry);
+    }
+    for (const doc of listed.values()) {
+      const at = placement(doc.id);
+      if (at?.kind === "folder" && !filed.has(doc.id) && !uncheckedFolders.has(doc.id)) {
+        const holder = nextFolders.get(at.folder);
+        if (holder !== void 0 && holder.id !== doc.id) {
+          result.leftOut.push({ id: doc.id, rule: "security-unchecked" });
+          continue;
+        }
+        for (const [folder, entry] of nextFolders) if (entry.id === doc.id) nextFolders.delete(folder);
+        nextFolders.set(at.folder, { id: doc.id });
+      }
+    }
+    const through = missingBodies || result.leftOut.length > 0 || held.size > 0 || keptFolders.size > 0 ? cursor : [...listed.values()].map(normalizedTime).sort().at(-1) ?? cursor;
     const uploadsCommit = await commitUploads(git, state.uploads, uploads, identity, context.pushedKey, state.uploads === null ? { message: UPLOADS_REBUILDING, always: true } : {});
     const prepared = await prepareLfs(git, fetched.tracked, changes);
     const plainTrailers = [...ids.values()].flatMap((entry) => (entry.plainFiles ?? []).map((target) => `Plain-link: ${encodeURIComponent(entry.id)} ${encodeURIComponent(target)}`));
@@ -40952,7 +44249,7 @@ ${plainTrailers.join("\n")}`), identity, sign: signObservation(context.pushedKey
       ids.set(path2, { ...entry, pullRewrite: signRepair(context.pushedKey, path2, entry.id, { ...entry.pullRewrite, source: linearCommit }) });
     }
     const recordsChange = linearCommit !== base || uploadsCommit !== state.uploads;
-    const recordsRemovals = held.size > 0 || heldBefore.size > 0;
+    const recordsRemovals = held.size > 0 || keptFolders.size > 0 || heldBefore.size > 0;
     const writeCursor = through !== null && (needsCursor || recordsChange || recordsRemovals);
     const checkpoints = /* @__PURE__ */ new Map();
     if (needsCursor && through === null) for (const id of recordedNow) {
@@ -40963,7 +44260,7 @@ ${plainTrailers.join("\n")}`), identity, sign: signObservation(context.pushedKey
       ...writeCursor ? [captureCursorTrailer(through)] : [],
       ...recordedTrailers(checkpoints),
       ...refreshMarker === void 0 ? [] : [`Digest-refresh-after: ${refreshMarker}`],
-      ...[...held].filter((id) => /^\S+$/.test(id)).sort().map((id) => `Removal-held: ${id}`)
+      ...[...held, ...keptFolders].filter((id) => /^\S+$/.test(id)).sort().map((id) => `Removal-held: ${id}`)
     ];
     const commitMessage = trailers.length === 0 ? "Capture document ids" : `Capture document ids
 
@@ -40974,6 +44271,7 @@ ${trailers.join("\n")}`;
       always,
       reserved,
       superseded,
+      folders: nextFolders,
       ...writeCursor || checkpoints.size > 0 ? { sign: signIdsTrailers(context.pushedKey, linearCommit) } : {}
     });
     await lfsPush(git, lfsRemote(options.config), prepared.oids);
@@ -41000,33 +44298,49 @@ ${trailers.join("\n")}`;
           const blob = observedOids.get(path2) ?? recordedOids.get(path2);
           const digest = verifiedObservedDigest(context.pushedKey, path2, blob, before);
           const canRefresh = digest !== void 0 && digest === observedDigest(doc);
+          let followed;
+          const persistEntry = async (entry, cleared) => {
+            if (followed !== void 0) entry = { ...entry, ...followed };
+            if (canRefresh && cleared !== void 0 && matchesObservedBody(cleared, doc)) {
+              followed = observedFields(context.pushedKey, path2, blob, cleared);
+              entry = { ...entry, ...followed };
+            }
+            ids.set(path2, entry);
+            const tip = await commitIds(git, result.state.ids, ids, identity, { reserved, superseded, message: "Capture document marks" });
+            const updated = { ...next, ids: tip };
+            const saved = await pushAtomic(git, options.config, ["linear", "ids", "uploads"].map((store) => ({ ref: stateRef(options.config, store), expected: result.state[store], next: updated[store] })));
+            if (!saved.ok) {
+              result.ok = false;
+              result.code = "state-moved";
+              throw lostLease;
+            }
+            result.state = updated;
+          };
           const outcome2 = await reconcileDocumentMark({
             document: doc,
             entry: before,
             linear,
             blocked,
-            includeUpdatedBody: before.saved !== void 0 && blocked.length === 0 && canRefresh,
+            gitConflict: gitConflict(before),
+            includeUpdatedBody: (before.saved !== void 0 && blocked.length === 0 || gitConflict(before)) && canRefresh,
             onConflictNotice: (change) => result.conflictNotices[change].push(path2),
-            persistEntry: async (entry, cleared) => {
-              if (canRefresh && cleared !== void 0 && matchesObservedBody(cleared, doc)) {
-                entry = { ...entry, ...observedFields(context.pushedKey, path2, blob, cleared) };
-              }
-              ids.set(path2, entry);
-              const tip = await commitIds(git, result.state.ids, ids, identity, { reserved, superseded, message: "Capture document marks" });
-              const updated = { ...next, ids: tip };
-              const saved = await pushAtomic(git, options.config, ["linear", "ids", "uploads"].map((store) => ({ ref: stateRef(options.config, store), expected: result.state[store], next: updated[store] })));
-              if (!saved.ok) {
-                result.ok = false;
-                result.code = "state-moved";
-                throw lostLease;
-              }
-              result.state = updated;
-            }
+            persistEntry,
+            // A page held over git's conflicted README follows the decoration at once: a stop or a failure of the
+            // notice's requests after it leaves no update time the recorded observation does not know.
+            ...gitConflict(before) && canRefresh ? { onDecorated: async (updated) => persistEntry(ids.get(path2), updated) } : {}
           });
+          let leftAt = outcome2.updatedDocument?.updatedAt;
+          if (gitConflict(before) && canRefresh && (outcome2.updated || outcome2.commented)) {
+            const after = await linear.getDocument(doc.id, { withContent: true });
+            if (after !== null && after.updatedAt !== doc.updatedAt) {
+              await persistEntry(ids.get(path2), after);
+              leftAt = after.updatedAt;
+            }
+          }
           if (outcome2.updated) {
             const mark2 = outcome2.state === "clear" ? before.saved : MARKS[outcome2.state];
             const listed2 = documents.get(doc.id);
-            const version = outcome2.updatedDocument === void 0 ? {} : { updatedAt: outcome2.updatedDocument.updatedAt };
+            const version = leftAt === void 0 ? {} : { updatedAt: leftAt };
             if (mark2 !== void 0 && listed2 !== void 0) documents.set(doc.id, { ...listed2, icon: mark2.icon, color: mark2.color, ...version });
           }
         }
@@ -41142,7 +44456,7 @@ function* linkVariants(candidates2, textOf, reset, documentIds, options = {}) {
       const done = staged.get(id) ?? /* @__PURE__ */ new Set();
       staged.set(id, done);
       for (const text6 of texts) {
-        const hash = createHash17("sha256").update(text6).digest("hex");
+        const hash = createHash19("sha256").update(text6).digest("hex");
         if (text6 === accepted || done.has(hash) || options.settled?.(candidate, text6) === true) continue;
         if (budget.sets <= 0) {
           budget.short = true;
@@ -41213,8 +44527,8 @@ ${warning2.code}: ${codePath(warning2.path)} (${warning2.length} characters; lim
   return summary2;
 }
 async function prepareLfs(git, tracked, changes) {
-  const dir = await mkdtemp5(join13(tmpdir7(), "capture-attributes-"));
-  const env = { GIT_INDEX_FILE: join13(dir, "index") };
+  const dir = await mkdtemp5(join14(tmpdir7(), "capture-attributes-"));
+  const env = { GIT_INDEX_FILE: join14(dir, "index") };
   const result = new Map(changes);
   const oids = [];
   try {
@@ -41230,7 +44544,7 @@ async function prepareLfs(git, tracked, changes) {
       const pointer = parseLfsPointer(cleaned.stdout);
       if (!cleaned.stdout.equals(bytes)) {
         if (pointer === null) throw new Error(message("sync.no-lfs-pointer"));
-        if (pointer.size !== bytes.length || pointer.oid !== createHash17("sha256").update(bytes).digest("hex")) throw new Error(message("sync.lfs-pointer-mismatch"));
+        if (pointer.size !== bytes.length || pointer.oid !== createHash19("sha256").update(bytes).digest("hex")) throw new Error(message("sync.lfs-pointer-mismatch"));
       }
       if (pointer !== null) oids.push(pointer.oid);
       result.set(path2, cleaned.stdout);
@@ -41239,6 +44553,10 @@ async function prepareLfs(git, tracked, changes) {
   } finally {
     await rm5(dir, { recursive: true, force: true });
   }
+}
+function hasRelativeLinks(body2) {
+  if (/\b(?:src|href)\s*=/i.test(body2)) return true;
+  return linkDestinations(body2).some(({ url }) => !(url.startsWith("#") || url.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(url)));
 }
 
 // src/sync/format-problems.ts
@@ -41372,7 +44690,7 @@ async function runSyncCycle(context, options) {
   const marksDone = pullRequest.holdMarks === void 0 || pullRequest.holdMarks.code === void 0 && pullRequest.holdMarks.deferred === 0 && pullRequest.holdMarks.changed === void 0;
   const moved = holdChanges(pullRequest.holdMarks) > 0 || pullRequest.suspended?.changed === true || pullRequest.branchMoved || pullRequest.merged !== null || pullRequest.pullRequest?.opened === true;
   const createSyncBranch = context.fetched.sync === null && !pullRequest.branchMoved;
-  const write = await writeTrackedToLinear(context, { config: options.config, documentCap: options.documentCap, containers: captured.containers, createSyncBranch, state: captured.state, captured: captured.documents, blockedIds: new Set(captured.blocked.map(({ id }) => id)), ...options.transforms ? { transforms: options.transforms } : {} });
+  const write = await writeTrackedToLinear(context, { config: options.config, documentCap: options.documentCap, containers: captured.containers, createSyncBranch, state: captured.state, captured: captured.documents, blockedIds: new Set(captured.blocked.map(({ id }) => id)), unacceptedIds: new Set([...captured.blocked, ...captured.leftOut].map(({ id }) => id)), ...options.transforms ? { transforms: options.transforms } : {} });
   const formatProblems2 = await formatProblemsPullRequest(context, { config: options.config, github: options.github, ...context.fetched.tracked === trackedTip ? { mapping: context.mapping } : {} });
   const formatMoved = formatProblems2.branchMoved || formatProblems2.closed !== null || formatProblems2.pullRequest?.opened === true || formatProblems2.pullRequest?.updated === true;
   return { complete: write.complete && marksDone && pullRequest.code === void 0 && captured.heldRemovals.length === 0 && formatProblems2.code === void 0, changed: changed2 || moved || write.changed || formatMoved, trackedTip, capture: captured, pullRequest, write, formatProblems: formatProblems2 };
@@ -41386,9 +44704,11 @@ var SKIP_REASON_TEXTS = {
   "missing-in-linear": "not found in Linear, or in its trash; the next run takes that in",
   conflict: "changed on both sides in a way git cannot merge; it is written when the conflict is resolved",
   suspended: "waits for its suspended changes to reach the main branch",
-  "renamed-to-unwritable": "its file was renamed to one that is in conflict or left out; the document stays as it is until that is fixed"
+  "renamed-to-unwritable": "its file was renamed to one that is in conflict or left out; the document stays as it is until that is fixed",
+  "parent-waiting": "its folder's page in Linear is not in place yet; a later run writes it once the page is",
+  "pages-remain": "pages are still under it in Linear, so it stays live. A later sync can trash it once the pages are gone"
 };
-function renderSync(result) {
+function renderSync(result, ownStateOnly = false) {
   const write = result.write;
   const lines3 = ["## Sync", "", result.capture.summary, ""];
   if (result.pullRequest !== void 0) lines3.push(...renderPullRequest(result.pullRequest));
@@ -41400,7 +44720,7 @@ function renderSync(result) {
   if (write.complete && write.record === null && !write.changed) {
     lines3.push("Linear already holds the tracked branch: nothing to write.", "");
   } else {
-    const outcome2 = write.code === "container-cap" ? "Nothing was written. Reduce planned additions or increase document-cap after checking the container limit." : write.code === "state-moved" ? "A state ref moved while this run was writing, so it recorded nothing. Another run may be working on this repository; the next run writes again what is still missing." : write.complete ? "Linear now holds the tracked branch." : "Some documents were not written; the next run writes them.";
+    const outcome2 = write.code === "container-cap" ? "Nothing was written. Reduce planned additions or increase document-cap after checking the container limit." : write.code === "state-moved" ? ownStateOnly ? `${OWN_STATE_REFUSED} so it recorded nothing. The next run writes again what is still missing.` : "A state ref moved while this run was writing, so it recorded nothing. Another run may be working on this repository; the next run writes again what is still missing." : write.complete ? "Linear now holds the tracked branch." : "Some documents were not written; the next run writes them.";
     lines3.push(
       outcome2,
       "",
@@ -41411,9 +44731,11 @@ function renderSync(result) {
       `- ${count3(write.conflicts.length, "document")} with conflict markers, where both sides changed the same lines; either side resolves them by editing the text;`,
       `- moved ${count3(write.trashed.length, "document")} of removed files to Linear's trash, from which they can be restored;`,
       `- skipped ${count3(write.skipped.length, "document")};`,
-      `- left out ${count3(write.leftOut.length + write.leftOutAtWrite.length, "file")}, which stay in git only until they are fixed.`,
-      ""
+      `- left out ${count3(write.leftOut.length + write.leftOutAtWrite.length, "file")}, which stay in git only until they are fixed.`
     );
+    const placed = write.placement === void 0 ? void 0 : migrationSummaryLine(write.placement);
+    if (placed !== void 0) lines3.push(placed);
+    lines3.push("");
   }
   if (write.code === "state-moved") lines3.push(`This run is ${PARTIAL}: the next run writes again what is still missing.`, "");
   else if (write.code !== void 0 && write.code !== "container-cap") lines3.push(`This run is ${PARTIAL}: it recorded what it finished, and the next run goes on from there.`, "");
@@ -41463,17 +44785,17 @@ var FORMAT_PROBLEMS_FAILURES = {
 import { rm as rm7 } from "node:fs/promises";
 
 // src/sync/staged.ts
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 import { mkdir as mkdir4, readFile as readFile3, rm as rm6, writeFile as writeFile5 } from "node:fs/promises";
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 var MANIFEST = "manifest.json";
 var ANSWERS = "answers.json";
 var READS = "linear-reads";
 var VERSION3 = 1;
 var BATCH_CONTENT_BYTES = 32 * 1024 * 1024;
 var BATCH_PATH_BYTES = 24 * 1024;
-var readsFolder = (folder) => join14(folder, READS);
-var sha2565 = (content4) => createHash18("sha256").update(contentBytes(content4)).digest("hex");
+var readsFolder = (folder) => join15(folder, READS);
+var sha2565 = (content4) => createHash20("sha256").update(contentBytes(content4)).digest("hex");
 function candidateKey(files) {
   const pairs = [...files].map(([path2, content4]) => [path2, sha2565(content4)]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   return sha2565(JSON.stringify(pairs));
@@ -41481,7 +44803,7 @@ function candidateKey(files) {
 async function stagingGate(git, tracked, folder) {
   const configured = (await securityHookIds(git, tracked)).length > 0;
   await rm6(folder, { recursive: true, force: true });
-  await mkdir4(join14(folder, "files"), { recursive: true, mode: 448 });
+  await mkdir4(join15(folder, "files"), { recursive: true, mode: 448 });
   const sets = /* @__PURE__ */ new Map();
   return {
     configured,
@@ -41493,7 +44815,7 @@ async function stagingGate(git, tracked, folder) {
         for (const [path2, content4] of files) {
           checkRepoPath(path2);
           const hash = sha2565(content4);
-          await writeFile5(join14(folder, "files", hash), contentBytes(content4), { mode: 384 });
+          await writeFile5(join15(folder, "files", hash), contentBytes(content4), { mode: 384 });
           entries.push({ path: path2, sha256: hash });
         }
         sets.set(key2, { key: key2, files: entries });
@@ -41502,7 +44824,7 @@ async function stagingGate(git, tracked, folder) {
     },
     async finish() {
       const manifest = { version: VERSION3, tracked, sets: [...sets.values()] };
-      await writeFile5(join14(folder, MANIFEST), JSON.stringify(manifest), { mode: 384 });
+      await writeFile5(join15(folder, MANIFEST), JSON.stringify(manifest), { mode: 384 });
       return sets.size;
     }
   };
@@ -41510,14 +44832,14 @@ async function stagingGate(git, tracked, folder) {
 async function stageNothing(folder, tracked) {
   await rm6(folder, { recursive: true, force: true });
   await mkdir4(folder, { recursive: true, mode: 448 });
-  await writeFile5(join14(folder, MANIFEST), JSON.stringify({ version: VERSION3, tracked: tracked ?? "", sets: [] }), { mode: 384 });
+  await writeFile5(join15(folder, MANIFEST), JSON.stringify({ version: VERSION3, tracked: tracked ?? "", sets: [] }), { mode: 384 });
 }
 async function answeringGate(git, tracked, folder) {
   const hooks = new Set(await securityHookIds(git, tracked));
   const configured = hooks.size > 0;
   let answers = {};
   if (configured) {
-    const text6 = await readFile3(join14(folder, ANSWERS), "utf8").catch(() => null);
+    const text6 = await readFile3(join15(folder, ANSWERS), "utf8").catch(() => null);
     const read = text6 === null ? null : JSON.parse(text6);
     if (read !== null && read.version === VERSION3 && read.tracked === tracked) answers = read.answers;
   }
@@ -41582,7 +44904,7 @@ async function runWithSecurity(operation, inputs, initialSync, options, security
       const run = await confirmInitialSync(context, { config: inputs.state, documentCap: inputs.documentCap, transforms: transforms() });
       plan = toPlanReport(run.plan, "git-to-linear", true);
       confirmed = run.result;
-      workSummary = renderConfirmed(run.plan, run.result);
+      workSummary = renderConfirmed(run.plan, run.result, onlyOwnStateRefused(options.git));
     } else {
       const planned = await planFromRepository(context, { remote: inputs.state.remote, cap: inputs.documentCap });
       plan = toPlanReport(planned, "git-to-linear", false);
@@ -41605,7 +44927,7 @@ Staging stopped early (${ended}).`);
       const run = await confirmLinearToGit(context, { config: inputs.state, github, ...gate });
       plan = toReversePlanReport(run.plan, true);
       reverse = run.result;
-      workSummary = renderReverseConfirmed(run.plan, run.result);
+      workSummary = renderReverseConfirmed(run.plan, run.result, onlyOwnStateRefused(options.git));
     } else {
       if (security?.step === "stage") {
         const gate = await stagingGate(context.git, context.fetched.tracked, security.folder);
@@ -41646,7 +44968,7 @@ ${result.summary}`;
       transforms,
       ...options.fetch ? { fetch: options.fetch } : {}
     });
-    workSummary = renderSync(sync);
+    workSummary = renderSync(sync, onlyOwnStateRefused(options.git));
   };
   const refusePending = initialSync?.direction === "git-to-linear" && initialSync.confirm;
   const { linearWrites, ...preflight } = await runPreflight(
@@ -41722,7 +45044,7 @@ function runEnding(outcome2) {
     return { status: "failure", exitCode: INCOMPLETE_EXIT_CODE, message: unfinishedMessage(command, "write-failed"), code: "write-failed" };
   }
   if (!outcome2.ok) {
-    const exitCode = outcome2.code === "initial-sync-required" || outcome2.code === "initial-pull-request-pending" ? NO_STATE_EXIT_CODE : SETUP_FAILED_EXIT_CODE;
+    const exitCode = outcome2.code === "initial-sync-required" || outcome2.code === "initial-pull-request-pending" || outcome2.code === "state-from-1-0" ? NO_STATE_EXIT_CODE : SETUP_FAILED_EXIT_CODE;
     return { status: "failure", exitCode, message: stoppedBeforeWritingMessage(command, outcome2), code: otherwise };
   }
   if (outcome2.confirmed?.code === "container-cap" || outcome2.sync?.write?.code === "container-cap") {
@@ -41911,7 +45233,7 @@ function pathsOf2(outcome2) {
 function raceFacts(outcome2) {
   const write = outcome2.sync?.write;
   return {
-    atomicPushRefused: outcome2.refusedPushes.length > 0,
+    atomicPushRefused: outcome2.refusedPushes.some(refusalStands),
     partialRefUpdates: outcome2.refusedPushes.reduce((sum, push3) => sum + landedRefs(push3).length, 0),
     refusedPushes: [...outcome2.refusedPushes],
     skippedConcurrentDocument: write?.skipped.some((entry) => entry.reason === "edited-in-linear" || entry.reason === "missing-in-linear") ?? false,
@@ -41937,10 +45259,12 @@ function toConfirmedReport(result) {
   return {
     complete: result.complete,
     created: result.created,
+    createdPages: result.createdPages,
     overwritten: result.overwritten,
     unchanged: result.unchanged,
     skippedCompleted: result.skippedCompleted,
     trashed: result.trashed,
+    trashedForLeftOut: result.trashedForLeftOut,
     leftOutAtWrite: result.leftOutAtWrite,
     failed: result.failed,
     notAttempted: result.notAttempted,
@@ -41959,8 +45283,9 @@ function captureReport(captured) {
 
 // src/init/command.ts
 var import_yaml4 = __toESM(require_dist(), 1);
+import { createHash as createHash21 } from "node:crypto";
 import { lstat as lstat3, mkdir as mkdir5, readFile as readFile4, realpath as realpath3, writeFile as writeFile6 } from "node:fs/promises";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join15, relative as relative3, resolve as resolve3, sep as sep4 } from "node:path";
+import { dirname as dirname4, isAbsolute as isAbsolute3, join as join16, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
 
 // src/init/workflows.json
 var workflows_default = {
@@ -42047,7 +45372,7 @@ jobs:
           done
       - name: Get the GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: \${{ vars.MDBISYNC_APP_CLIENT_ID }}
           private-key: \${{ secrets.MDBISYNC_APP_PRIVATE_KEY }}
@@ -42085,13 +45410,13 @@ jobs:
             if ! "$environment/bin/python" -I -m pip install --require-hashes --only-binary :all: -r /dev/stdin <<'REQUIREMENTS'; then
           cfgv==3.5.0 --hash=sha256:a8dc6b26ad22ff227d2634a65cb388215ce6cc96bbcc5cfde7641ae87e8dacc0
           distlib==0.4.4 --hash=sha256:ca4175b4ac7f71223cc30ed7248c45d2b38c2439d8ee6e498ab67ed63cf3508d --hash=sha256:cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638
-          filelock==4.2.10 --hash=sha256:9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857
+          filelock==4.3.0 --hash=sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979 --hash=sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1
           identify==2.6.20 --hash=sha256:6a16b69b93187244e0548cbfd25b3e4a6f9a7a2ad784625c3bec2b8d27b81aaa --hash=sha256:ad729860a923858d26917c2f4fb0a1d83d27a75b1e090c06440c573f048f3285
           nodeenv==1.12.0 --hash=sha256:4ea7f88339310afebc3253f2c7a91b94bacf97d73a36a5c108962abdfaca501e --hash=sha256:80644d65c10cc2be12e3e4b54b3367ff288c7ad24ae75c2dcc65454fc7449d4d
           packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
-          platformdirs==4.14.5 --hash=sha256:32e9921db7385aa8169bee4fe9501923e5715ba9fb7ea3b9c69b0d8e0639f7a1 --hash=sha256:8e778c6fa421516f4d3369449f8df3b0e1b72c0e0005fe88e3ec772d0a14e750
+          platformdirs==4.14.8 --hash=sha256:1e34af590de4d978631b751eb2202f2fee4497537a17c1720b12fcf57b331392 --hash=sha256:96893d686e84e9e6f358a9ea41a8de544df66dbf2ba6cda250e7dc73acf85b9b
           pre-commit==4.7.0 --hash=sha256:1f3deee12b914c8fa184bd2b5953391c2e4f36763e403d4a23dc9983fa7c6e86 --hash=sha256:2e229038ad3656081b70c27913157e4b636ef306f643f024a8a8e3f0f7b2f877
-          python-discovery==1.9.5 --hash=sha256:a1fae8fca11e4bc61e38491c2aafff29e430b3c5e272d51ae52fb895bc4c0fac
+          python-discovery==1.9.6 --hash=sha256:383aa67858d73a9585a843a37a4383c6be98e4d86a981a031328e393a6eb2632 --hash=sha256:93b10b90363d4151964cdeee2ec6601f3041b17fc2b253a1c3da7d6e7ddd8337
           pyyaml==6.0.3 \\
             --hash=sha256:44edc647873928551a01e7a563d7452ccdebee747728c1080d881d68af7b997e \\
             --hash=sha256:652cb6edd41e718550aad172851962662ff2681490a8a711af6a4d288dd96824 \\
@@ -42123,7 +45448,7 @@ jobs:
             --hash=sha256:00c4bdeba853cc34e7dd471f16b4114f4162dc03e6b7afcc2128711f0eca823c \\
             --hash=sha256:66e1674c3ef6f541c35191caae2d429b967b99e02040f5ba928632d9a7f0f065 \\
             --hash=sha256:16249ee61e95f858e83976573de0f5b2893b3677ba71c9dd36b9cf8be9ac6d65
-          virtualenv==21.15.6 --hash=sha256:4b99ab9b95ff11043939bb4cad2fa0449175fa5a478372864f62160cb6c1a7ed
+          virtualenv==21.15.12 --hash=sha256:a3976f886eb6019fcb1d137b223d160adaeff524ab0ad785c729a43c31cc158c --hash=sha256:bbbf764388a18dee8c3532c77af7a29680cd8121911d6dcb3484335d76547323
           REQUIREMENTS
               echo '::error::Could not install pre-commit 4.7.0 from its pinned hashes; use Python 3.11 to 3.14 on Linux or macOS (x86-64 or arm64) with access to PyPI, or provide pre-commit on PATH.'
               exit 1
@@ -42138,7 +45463,7 @@ jobs:
       # it ends, and again in its post step after a failed or cancelled run.
       - name: Stage Linear's documents
         id: stage
-        uses: mdbisync/mdbisync@7787172e919dc56e80d3da459100e9d94edbdd9d # v1.0.3
+        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
         with:
           operation: initial-sync
           security-step: stage
@@ -42165,7 +45490,7 @@ jobs:
       # what the hooks saw; a document they have not seen (the hooks step did
       # not run) keeps the tracked branch's version and is listed as left out.
       - name: Initial sync
-        uses: mdbisync/mdbisync@7787172e919dc56e80d3da459100e9d94edbdd9d # v1.0.3
+        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
         with:
           operation: initial-sync
           security-step: apply
@@ -42249,7 +45574,7 @@ jobs:
           done
       - name: Get the GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: \${{ vars.MDBISYNC_APP_CLIENT_ID }}
           private-key: \${{ secrets.MDBISYNC_APP_PRIVATE_KEY }}
@@ -42287,13 +45612,13 @@ jobs:
             if ! "$environment/bin/python" -I -m pip install --require-hashes --only-binary :all: -r /dev/stdin <<'REQUIREMENTS'; then
           cfgv==3.5.0 --hash=sha256:a8dc6b26ad22ff227d2634a65cb388215ce6cc96bbcc5cfde7641ae87e8dacc0
           distlib==0.4.4 --hash=sha256:ca4175b4ac7f71223cc30ed7248c45d2b38c2439d8ee6e498ab67ed63cf3508d --hash=sha256:cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638
-          filelock==4.2.10 --hash=sha256:9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857
+          filelock==4.3.0 --hash=sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979 --hash=sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1
           identify==2.6.20 --hash=sha256:6a16b69b93187244e0548cbfd25b3e4a6f9a7a2ad784625c3bec2b8d27b81aaa --hash=sha256:ad729860a923858d26917c2f4fb0a1d83d27a75b1e090c06440c573f048f3285
           nodeenv==1.12.0 --hash=sha256:4ea7f88339310afebc3253f2c7a91b94bacf97d73a36a5c108962abdfaca501e --hash=sha256:80644d65c10cc2be12e3e4b54b3367ff288c7ad24ae75c2dcc65454fc7449d4d
           packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
-          platformdirs==4.14.5 --hash=sha256:32e9921db7385aa8169bee4fe9501923e5715ba9fb7ea3b9c69b0d8e0639f7a1 --hash=sha256:8e778c6fa421516f4d3369449f8df3b0e1b72c0e0005fe88e3ec772d0a14e750
+          platformdirs==4.14.8 --hash=sha256:1e34af590de4d978631b751eb2202f2fee4497537a17c1720b12fcf57b331392 --hash=sha256:96893d686e84e9e6f358a9ea41a8de544df66dbf2ba6cda250e7dc73acf85b9b
           pre-commit==4.7.0 --hash=sha256:1f3deee12b914c8fa184bd2b5953391c2e4f36763e403d4a23dc9983fa7c6e86 --hash=sha256:2e229038ad3656081b70c27913157e4b636ef306f643f024a8a8e3f0f7b2f877
-          python-discovery==1.9.5 --hash=sha256:a1fae8fca11e4bc61e38491c2aafff29e430b3c5e272d51ae52fb895bc4c0fac
+          python-discovery==1.9.6 --hash=sha256:383aa67858d73a9585a843a37a4383c6be98e4d86a981a031328e393a6eb2632 --hash=sha256:93b10b90363d4151964cdeee2ec6601f3041b17fc2b253a1c3da7d6e7ddd8337
           pyyaml==6.0.3 \\
             --hash=sha256:44edc647873928551a01e7a563d7452ccdebee747728c1080d881d68af7b997e \\
             --hash=sha256:652cb6edd41e718550aad172851962662ff2681490a8a711af6a4d288dd96824 \\
@@ -42325,7 +45650,7 @@ jobs:
             --hash=sha256:00c4bdeba853cc34e7dd471f16b4114f4162dc03e6b7afcc2128711f0eca823c \\
             --hash=sha256:66e1674c3ef6f541c35191caae2d429b967b99e02040f5ba928632d9a7f0f065 \\
             --hash=sha256:16249ee61e95f858e83976573de0f5b2893b3677ba71c9dd36b9cf8be9ac6d65
-          virtualenv==21.15.6 --hash=sha256:4b99ab9b95ff11043939bb4cad2fa0449175fa5a478372864f62160cb6c1a7ed
+          virtualenv==21.15.12 --hash=sha256:a3976f886eb6019fcb1d137b223d160adaeff524ab0ad785c729a43c31cc158c --hash=sha256:bbbf764388a18dee8c3532c77af7a29680cd8121911d6dcb3484335d76547323
           REQUIREMENTS
               echo '::error::Could not install pre-commit 4.7.0 from its pinned hashes; use Python 3.11 to 3.14 on Linux or macOS (x86-64 or arm64) with access to PyPI, or provide pre-commit on PATH.'
               exit 1
@@ -42339,7 +45664,7 @@ jobs:
       # ends, and again in its post step after a failed or cancelled run.
       - name: Stage Linear's changes
         id: stage
-        uses: mdbisync/mdbisync@7787172e919dc56e80d3da459100e9d94edbdd9d # v1.0.3
+        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
         with:
           operation: sync
           security-step: stage
@@ -42364,10 +45689,14 @@ jobs:
       # so it pushes what the hooks saw; a later change in Linear waits for
       # the next run.
       - name: Sync
-        uses: mdbisync/mdbisync@7787172e919dc56e80d3da459100e9d94edbdd9d # v1.0.3
+        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
         with:
           operation: sync
           security-step: apply
+          # Merge a sync pull request only after the check of the Pre-commit
+          # workflow (pre-commit.yml) has passed on it. To wait for more
+          # checks, list them one per line under \`required-checks: |\`.
+          required-checks: pre-commit @ actions
           github-token: \${{ steps.app-token.outputs.token }}
           app-slug: \${{ steps.app-token.outputs.app-slug }}
           linear-client-id: \${{ vars.MDBISYNC_LINEAR_CLIENT_ID }}
@@ -42381,10 +45710,6 @@ name: Pre-commit
 on:
   pull_request:
   workflow_dispatch:
-    inputs:
-      base:
-        description: Check the files changed since this commit; empty compares with the default branch
-        required: false
 
 permissions:
   contents: read
@@ -42446,13 +45771,13 @@ jobs:
             if ! "$environment/bin/python" -I -m pip install --require-hashes --only-binary :all: -r /dev/stdin <<'REQUIREMENTS'; then
           cfgv==3.5.0 --hash=sha256:a8dc6b26ad22ff227d2634a65cb388215ce6cc96bbcc5cfde7641ae87e8dacc0
           distlib==0.4.4 --hash=sha256:ca4175b4ac7f71223cc30ed7248c45d2b38c2439d8ee6e498ab67ed63cf3508d --hash=sha256:cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638
-          filelock==4.2.10 --hash=sha256:9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857
+          filelock==4.3.0 --hash=sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979 --hash=sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1
           identify==2.6.20 --hash=sha256:6a16b69b93187244e0548cbfd25b3e4a6f9a7a2ad784625c3bec2b8d27b81aaa --hash=sha256:ad729860a923858d26917c2f4fb0a1d83d27a75b1e090c06440c573f048f3285
           nodeenv==1.12.0 --hash=sha256:4ea7f88339310afebc3253f2c7a91b94bacf97d73a36a5c108962abdfaca501e --hash=sha256:80644d65c10cc2be12e3e4b54b3367ff288c7ad24ae75c2dcc65454fc7449d4d
           packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
-          platformdirs==4.14.5 --hash=sha256:32e9921db7385aa8169bee4fe9501923e5715ba9fb7ea3b9c69b0d8e0639f7a1 --hash=sha256:8e778c6fa421516f4d3369449f8df3b0e1b72c0e0005fe88e3ec772d0a14e750
+          platformdirs==4.14.8 --hash=sha256:1e34af590de4d978631b751eb2202f2fee4497537a17c1720b12fcf57b331392 --hash=sha256:96893d686e84e9e6f358a9ea41a8de544df66dbf2ba6cda250e7dc73acf85b9b
           pre-commit==4.7.0 --hash=sha256:1f3deee12b914c8fa184bd2b5953391c2e4f36763e403d4a23dc9983fa7c6e86 --hash=sha256:2e229038ad3656081b70c27913157e4b636ef306f643f024a8a8e3f0f7b2f877
-          python-discovery==1.9.5 --hash=sha256:a1fae8fca11e4bc61e38491c2aafff29e430b3c5e272d51ae52fb895bc4c0fac
+          python-discovery==1.9.6 --hash=sha256:383aa67858d73a9585a843a37a4383c6be98e4d86a981a031328e393a6eb2632 --hash=sha256:93b10b90363d4151964cdeee2ec6601f3041b17fc2b253a1c3da7d6e7ddd8337
           pyyaml==6.0.3 \\
             --hash=sha256:44edc647873928551a01e7a563d7452ccdebee747728c1080d881d68af7b997e \\
             --hash=sha256:652cb6edd41e718550aad172851962662ff2681490a8a711af6a4d288dd96824 \\
@@ -42484,7 +45809,7 @@ jobs:
             --hash=sha256:00c4bdeba853cc34e7dd471f16b4114f4162dc03e6b7afcc2128711f0eca823c \\
             --hash=sha256:66e1674c3ef6f541c35191caae2d429b967b99e02040f5ba928632d9a7f0f065 \\
             --hash=sha256:16249ee61e95f858e83976573de0f5b2893b3677ba71c9dd36b9cf8be9ac6d65
-          virtualenv==21.15.6 --hash=sha256:4b99ab9b95ff11043939bb4cad2fa0449175fa5a478372864f62160cb6c1a7ed
+          virtualenv==21.15.12 --hash=sha256:a3976f886eb6019fcb1d137b223d160adaeff524ab0ad785c729a43c31cc158c --hash=sha256:bbbf764388a18dee8c3532c77af7a29680cd8121911d6dcb3484335d76547323
           REQUIREMENTS
               echo '::error::Could not install pre-commit 4.7.0 from its pinned hashes; use Python 3.11 to 3.14 on Linux or macOS (x86-64 or arm64) with access to PyPI, or provide pre-commit on PATH.'
               exit 1
@@ -42495,29 +45820,20 @@ jobs:
           fi
       - name: Choose the files to check
         id: files
+        if: \${{ github.event_name == 'pull_request' }}
         env:
-          BASE_SHA: \${{ github.event.pull_request.base.sha || inputs.base }}
-          DEFAULT_BRANCH: \${{ github.event.repository.default_branch }}
-          REF_NAME: \${{ github.ref_name }}
+          BASE_SHA: \${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
-          # The hooks check the files the branch changed since it left its base.
-          # The sync lints every mapped file before it writes to Linear, so the
-          # rest of the repository needs no check here.
+          # Only pull requests can select a range. Both hook passes default
+          # to all tracked files when this step is skipped on dispatch.
           base=$BASE_SHA
           if [[ -n "$base" && ! "$base" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
             echo '::error::The base must be a full commit SHA.'
             exit 1
           fi
-          if [[ -z "$base" ]]; then
-            if [[ "$REF_NAME" == "$DEFAULT_BRANCH" ]]; then
-              echo 'Checking every file of the default branch.'
-              exit 0
-            fi
-            base="refs/remotes/origin/$DEFAULT_BRANCH"
-          fi
-          if ! base=$(git rev-parse --verify --quiet "$base^{commit}") || ! git merge-base "$base" HEAD > /dev/null; then
-            echo 'Checking every file: this checkout lacks the base to compare with.'
+          if [[ -z "$base" ]] || ! base=$(git rev-parse --verify --quiet "$base^{commit}") || ! git merge-base "$base" HEAD > /dev/null; then
+            echo 'Checking every file: no usable pull request base.'
           elif ! git diff --quiet "$base...HEAD" -- .pre-commit-config.yaml; then
             # New hooks or a new hook release can change what every file needs.
             echo 'Checking every file: the branch changes .pre-commit-config.yaml.'
@@ -42696,7 +46012,6 @@ jobs:
           HEAD_BRANCH: \${{ github.event.pull_request.head.ref || github.ref_name }}
           WORKFLOWS: \${{ vars.MDBISYNC_CI_WORKFLOWS }}
           WORKFLOW_REF: \${{ github.workflow_ref }}
-          BASE_SHA: \${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           own_workflow=\${WORKFLOW_REF#*/.github/workflows/}
@@ -42710,14 +46025,10 @@ jobs:
             fi
           done
           payload=$(node -e 'console.log(JSON.stringify({ref: process.env.HEAD_BRANCH}))')
-          # This workflow's run checks the same files as the pull request's run.
-          own_payload=$(node -e 'console.log(JSON.stringify({ref: process.env.HEAD_BRANCH, inputs: {base: process.env.BASE_SHA}}))')
           for workflow in "\${workflows[@]}"; do
-            data=$payload
-            [[ "$workflow" != "$own_workflow" ]] || data=$own_payload
             curl --fail-with-body --silent --show-error \\
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \\
-              "https://api.github.com/repos/$REPOSITORY/actions/workflows/$workflow/dispatches" --data "$data"
+              "https://api.github.com/repos/$REPOSITORY/actions/workflows/$workflow/dispatches" --data "$payload"
           done
 
   # The check to require: it passes only when the hooks passed and their fix,
@@ -42808,7 +46119,11 @@ var older_releases_default = {
   "605517208b716ebcce03fddb10492d43a8624cd7": "v1.0.3-rc.4",
   "21da9cf4b1b04f23a8366eb3217ca17882623ab1": "v1.0.3-rc.5",
   "0079717f8dd643f53c7a8ecc9d11eaffa7cf34fe": "v1.0.3-rc.6",
-  e920315715c35f0c53d2ed6b734c7cc04bc69da9: "v1.0.3-rc.7"
+  e920315715c35f0c53d2ed6b734c7cc04bc69da9: "v1.0.3-rc.7",
+  "7787172e919dc56e80d3da459100e9d94edbdd9d": "v1.0.3",
+  "0405dbb0ce60b398d46e37399bbd2ac5e05d078d": "v1.0.4-rc.1",
+  e3bfd544553d54bedefcd0fa45cb20627ee0136e: "v1.0.4-rc.2",
+  d669a5580950b3eb300520d2df7dc02ef293f0fc: "v1.0.4-rc.3"
 };
 
 // src/init/releases.ts
@@ -42823,7 +46138,7 @@ var INIT_USAGE = `Usage: mdbisync init --release-sha <40-character SHA> [--relea
   --lfs | --no-lfs                         Store embedded files in Git LFS (.gitattributes)
   --create-projects                       Enable creation of missing Linear projects
 The release must be ${MINIMUM_RELEASE.version} or later: the workflows use its action inputs.
-Existing files are preserved; conflicting values must be resolved first.
+Custom files are preserved. Resolve any conflicts before running init again.
 `;
 var INIT_VALUE_FLAGS = ["--release-sha", "--release-version"];
 var INIT_SECURITY_FLAGS = ["--security-hooks", "--no-security-hooks"];
@@ -42837,6 +46152,12 @@ var LFS_ATTRIBUTES = [
 ];
 var EARLIER_VARIABLE_COMMENT = "# Needs: repository variables MDBISYNC_APP_CLIENT_ID and MDBISYNC_LINEAR_CLIENT_ID.\n";
 var VARIABLE_COMMENT = "# Needs: variables MDBISYNC_APP_CLIENT_ID and MDBISYNC_LINEAR_CLIENT_ID,\n# in the repository or in the mdbisync environment.\n";
+var EARLIER_PRE_COMMIT_SHA256 = "06325e26a750f13a0d73c4ad9704b63dd5efb3e3e681f629b0690077c1ff3aa2";
+var REQUIRED_PRE_COMMIT = `          # Merge a sync pull request only after the check of the Pre-commit
+          # workflow (pre-commit.yml) has passed on it. To wait for more
+          # checks, list them one per line under \`required-checks: |\`.
+          required-checks: pre-commit @ actions
+`;
 function enableProjectCreation(workflow) {
   return workflow.replace(/^( +)security-step: (?:stage|apply)$/gm, "$&\n$1create-projects: true");
 }
@@ -42881,10 +46202,10 @@ async function optionalRead(path2) {
 async function safePath(root2, path2) {
   if (isAbsolute3(path2) || path2.split(/[\\/]/).includes("..") || path2.includes("\\")) throw new InitError(message("init.path-outside"));
   const target = resolve3(root2, path2);
-  if (relative3(root2, target).startsWith(`..${sep4}`)) throw new InitError(message("init.path-outside"));
+  if (relative4(root2, target).startsWith(`..${sep4}`)) throw new InitError(message("init.path-outside"));
   let part = root2;
-  for (const component of relative3(root2, target).split(sep4).filter(Boolean)) {
-    part = join15(part, component);
+  for (const component of relative4(root2, target).split(sep4).filter(Boolean)) {
+    part = join16(part, component);
     try {
       if ((await lstat3(part)).isSymbolicLink()) throw new InitError(message("init.symlink"));
     } catch (error) {
@@ -42984,7 +46305,7 @@ async function runInit(args, options = {}) {
     }
     checkRelease(settings);
     const root2 = await realpath3(options.cwd ?? process.cwd());
-    if (!await lstat3(join15(root2, ".git")).catch(() => void 0)) throw new InitError(message("init.not-at-root"));
+    if (!await lstat3(join16(root2, ".git")).catch(() => void 0)) throw new InitError(message("init.not-at-root"));
     const changes = /* @__PURE__ */ new Map();
     const queue = async (path2, create) => {
       const target = await safePath(root2, path2);
@@ -42997,10 +46318,15 @@ async function runInit(args, options = {}) {
       await queue(`.github/workflows/${name}`, (before) => {
         if (before === void 0) return settings.createProjects ? enableProjectCreation(pinned2) : pinned2;
         const earlier = pinned2.replace(VARIABLE_COMMENT, EARLIER_VARIABLE_COMMENT);
-        for (const generated of [pinned2, earlier]) {
-          const optedIn = enableProjectCreation(generated);
-          if (before === optedIn) return before;
-          if (before === generated) return settings.createProjects ? optedIn : before;
+        for (const current of [pinned2, earlier]) {
+          for (const generated of [current, current.replace(REQUIRED_PRE_COMMIT, "")]) {
+            const optedIn = enableProjectCreation(generated);
+            if (before === optedIn) return enableProjectCreation(current);
+            if (before === generated) return settings.createProjects ? enableProjectCreation(current) : current;
+          }
+        }
+        if (name === "pre-commit.yml" && createHash21("sha256").update(before).digest("hex") === EARLIER_PRE_COMMIT_SHA256) {
+          return pinned2;
         }
         throw new InitError(message("init.workflow-differs", { name }));
       });
@@ -43008,7 +46334,7 @@ async function runInit(args, options = {}) {
     await queue(PRE_COMMIT_CONFIG, (before) => hookConfig(before, settings));
     if (settings.lfs) await queue(GITATTRIBUTES, lfsAttributes);
     for (const [path2, text6] of changes) {
-      await mkdir5(dirname3(path2), { recursive: true });
+      await mkdir5(dirname4(path2), { recursive: true });
       await writeFile6(path2, text6);
     }
     const stdout = `${changes.size ? `Wrote ${changes.size} repository files.` : "Repository files are already initialized."}
@@ -43021,7 +46347,7 @@ Remaining admin steps:
 5. Mark each folder to synchronize in its README.md front matter: ${TEAM_KEY} names the Linear team, and ${PROJECT_KEY} a project for that folder's documents. A folder inside a team's folder takes that team and leaves out ${TEAM_KEY}. Teams must already exist.${settings.createProjects ? " Review the projects the dry run would create." : ""}
 6. Install Node.js 24.2 or later and pre-commit. Run pre-commit install --hook-type pre-commit --hook-type pre-push, then pre-commit run --all-files. If the hook rewrites files and fails, run it again. Security scanner examples also need Docker.${settings.lfs ? " Install Git LFS and run git lfs install." : ""}
 7. If you track a branch other than main, set tracked-branch on the mdbisync action steps, update BRANCH in both sync workflows, and update the push trigger in mdbisync.yml. Commit the setup files except .github/workflows/mdbisync.yml and push them to the tracked branch or merge them through a pull request. Dispatch initial sync from the tracked branch with a direction and leave confirm unchecked for a dry run. Review its plan before confirming: the target side is overwritten.
-8. After initial sync finishes (for linear-to-git, merge its pull request with Create a merge commit), commit .github/workflows/mdbisync.yml and push it to the tracked branch or merge it through a pull request to start the first sync run. After that run, you can make pre-commit a required check. See ${QUICKSTART_URL}#two-layers-of-checks.
+8. After initial sync finishes (for linear-to-git, merge its pull request with Create a merge commit), commit .github/workflows/mdbisync.yml and push it to the tracked branch or merge it through a pull request to start the first sync run. The sync merges its pull requests only after the pre-commit check has passed on them (required-checks in mdbisync.yml): keep that line and pre-commit.yml. After that run, also make pre-commit a required check on the tracked branch for pull requests by people. See ${QUICKSTART_URL}#two-layers-of-checks.
 `;
     return { exitCode: 0, stderr: "", stdout };
   } catch (error) {
