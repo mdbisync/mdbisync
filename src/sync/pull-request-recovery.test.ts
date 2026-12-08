@@ -300,7 +300,8 @@ describe('sync: pull request recovery', () => {
     const merged = await sync();
     assert.equal(merged.result.exitCode, 0, merged.result.stderr);
     assert.equal(await show(`refs/heads/main:${path}`), content);
-    assert.deepEqual(merged.writes, ['PUT /pulls/1/merge']);
+    // The run that merges takes the merge in: the file is too long for Linear, so the format problems pull request opens.
+    assert.deepEqual(merged.writes, ['PUT /pulls/1/merge', 'POST /pulls']);
     assert.deepEqual(h.world.linear.documents, before);
 
     const base = await rev('refs/heads/main');
@@ -310,7 +311,8 @@ describe('sync: pull request recovery', () => {
     const edited = await sync();
     assert.equal(edited.result.exitCode, 0, edited.result.stderr);
     assert.ok(edited.report.sync?.leftOut.some((entry) => entry.path === path && entry.rules.includes('content-too-long')));
-    assert.deepEqual(edited.writes, ['POST /pulls']);
+    // Its format problems pull request is already open.
+    assert.deepEqual(edited.writes, []);
     assert.deepEqual(h.world.linear.documents, before);
   });
 

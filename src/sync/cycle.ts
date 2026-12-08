@@ -42,7 +42,7 @@ export interface CycleResult {
   complete: boolean;
   /** Something was written to Linear or to a ref. */
   changed: boolean;
-  /** The tracked branch's commit this run took in: fetched at its start, so a later push waits for the next run. */
+  /** The tracked branch's commit fetched at the run's start: a later push waits for the next run. The write step takes in this run's own merge of the sync pull request instead, when there is one. */
   trackedTip: string;
   capture: CaptureResult;
   /** Absent when capture stops before step 2. */

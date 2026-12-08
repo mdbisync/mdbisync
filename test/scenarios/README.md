@@ -196,10 +196,11 @@ measurements record observed loss and window duration even when nonzero.
 Each scenario declares all nine invariants. `required: false` needs a concrete
 applicability reason, for example an offline lint check with no synchronized
 state. In `actions` mode, the deployment's own follow-up runs end first. A
-sync run takes in the tracked branch as it was when it started, so a run that
-merges the sync pull request leaves that merge to the push run GitHub starts
-for it. The harness waits for that run, and for any push run no step recorded,
-as `settle` runs the next sync in `local` mode. A failed follow-up run fails
+sync run takes in the tracked branch as it was when it started, or at its own
+merge of the sync pull request; a later push waits for the next run, such as
+the push run GitHub starts for that merge. The harness waits for those runs,
+and for any push run no step recorded, as `settle` runs the next sync in
+`local` mode. A failed follow-up run fails
 the scenario. Evaluate the required invariants after the final step, before
 cleanup; I6 uses an extra read-only-observation probe of an ordinary no-change run.
 It requires that run to exit successfully and report a successful, complete
@@ -397,6 +398,15 @@ after the sync pull request merges. A fix is no person's edit, so no run may
 write conflict markers (`sides.markerSetCount` is 0, no conflict mark), and
 every Linear edit reaches both sides. It runs on the fakes with
 `node --test test/e2e/harness/hook-fix-specs.test.ts`.
+
+L4-21 is a person editing one document across runs: in Linear, in git (a
+different paragraph) and in Linear again, the last edit landing as the run
+merges the earlier head, whose check passed. The run that merges records
+Linear's state with that merge as its second parent
+(`runs.1.sync.record.parents.1` is `runs.1.pullRequest.merged`), so the next
+head builds on it; every sync pull request merges, and each merged head
+shared one merge base with the tracked branch (`pullRequests.mostMergeBases`
+is 1). Its unit counterpart is `src/sync/pull-request-continuous.test.ts`.
 
 L3-17 (renamed in Linear, edited in git) and L3-18 (moved in git, edited in
 Linear) run the same way. Their fake GitHub merges as GitHub does, without

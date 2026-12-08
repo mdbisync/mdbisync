@@ -27,7 +27,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
  * - after-capture-push-before-pr: Linear's changes are on `linear`; the sync pull request is next.
  * - before-suspension-push: a failed batch's whole suspension is decided; its one atomic push is next, so the
  *   suspended branch, the episodes and the set-aside head are not published yet, nor any mark or comment in Linear.
- * - after-local-merge-before-record: the tracked branch is merged locally, from the commit fetched at the start.
+ * - after-local-merge-before-record: the tracked branch is merged locally, from the commit fetched at the start or
+ *   from this run's merge of the sync pull request.
  * - before-write: before sync starts applying document changes. A later update or trash re-reads its document.
  * - after-reread-before-write: between a document's final re-read and its update or trash, the window Linear has no lock for.
  * - document-created-before-ids-push: a new document exists in Linear; its id is not recorded yet (an initial sync

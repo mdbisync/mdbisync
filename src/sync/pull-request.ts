@@ -571,6 +571,9 @@ async function pullRequestStep(context: RunContext, options: PullRequestOptions 
     if (merge.late === true && !(await mergedHead(git, merge.sha, head))) return { ...result, code: 'state-moved' };
     result.merged = merge.sha;
     result.pullRequest = null;
+    // The rest of the run takes in the tracked branch at this merge, as the suspended lane does at its own: Linear's
+    // state then holds the merged head, and the next sync branch shares one merge base with the tracked branch.
+    context.fetched.tracked = merge.sha;
     return result;
   } catch (error) {
     if (error instanceof UnverifiedHead) return { ...result, code: 'head-unverified', unverified: error.paths, ...(result.suspended === undefined ? {} : {suspended: {...result.suspended, code: 'head-unverified', unverified: error.paths}}) };
@@ -723,6 +726,9 @@ async function renamesSince(git: Git, base: Oid, side: Oid): Promise<Map<string,
 async function needsTrackedMerge(git: Git, tracked: Oid, head: Oid, noted: MergeRefusal | null): Promise<boolean> {
   if (await isAncestor(git, tracked, head)) return false;
   if (noted !== null && noted.head === head && CONFLICT_REFUSAL.test(noted.reason)) return true;
+  // More than one merge base (a criss-cross: the tracked branch merged an older head after the branch took in an
+  // older tracked commit) is a conflict for GitHub, though git merges it, and GitHub runs no pull request checks on it.
+  if ((await git.text(['merge-base', '--all', tracked, head])).split('\n').filter(Boolean).length > 1) return true;
   // `merge.renames` rather than `-X no-renames`, which merge-tree does not take in every supported Git release.
   const plain = await git.run(['-c', 'merge.renames=false', 'merge-tree', '--write-tree', '--no-messages', tracked, head], { okCodes: [0, 1] });
   return plain.code !== 0;

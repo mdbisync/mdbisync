@@ -49,6 +49,8 @@ export function pullRequestHarness() {
   let cwd: string;
   let world: FakeWorld;
   let fetchOverride: typeof fetch | undefined;
+  /** The override injects no fault (it watches requests, edits as a person would or refuses as GitHub does), so the run's reported writes are still checked. */
+  let overrideKeepsWritesCheck = false;
   let concurrentMove = false;
   let concurrentSyncMove = false;
   let deletedSuspendedDuringRun = false;
@@ -78,6 +80,7 @@ export function pullRequestHarness() {
 
   beforeEach(async () => {
     fetchOverride = undefined;
+    overrideKeepsWritesCheck = false;
     concurrentMove = false;
     concurrentSyncMove = false;
     if (seeded !== undefined) {
@@ -134,7 +137,7 @@ export function pullRequestHarness() {
     const report = JSON.parse(await readFile(reportFile(), 'utf8')) as RunReport;
     const texts = [result.stdout, result.stderr, summary, JSON.stringify(report), ...world.github.pullRequests.map((pr) => `${pr.title}\n${pr.body}`)];
     for (const text of texts) assert.ok(!text.includes(CANARY), 'content reached the output or a pull request (I5)');
-    await assertWritesMatchWorld(world, fixture, mark, report.writes, { faults: fetchOverride !== undefined, movedByOthers: [...(concurrentMove ? ['ids'] as const : []), ...(deletedSuspendedDuringRun ? ['suspendedBranch'] as const : []), ...(concurrentSyncMove ? ['syncBranch'] as const : [])] });
+    await assertWritesMatchWorld(world, fixture, mark, report.writes, { faults: fetchOverride !== undefined && !overrideKeepsWritesCheck, movedByOthers: [...(concurrentMove ? ['ids'] as const : []), ...(deletedSuspendedDuringRun ? ['suspendedBranch'] as const : []), ...(concurrentSyncMove ? ['syncBranch'] as const : [])] });
     assertNoRerun();
     return { result, report, summary, clock, writes: world.writes.slice(writesBefore), linearRequests: linearRequests.length - linearBefore, linearApiRequests: linearRequests.slice(linearBefore).filter((url) => !url.startsWith(`${LINEAR_API}/oauth/`)).length };
   }
@@ -405,6 +408,8 @@ export function pullRequestHarness() {
     get world() { return world; },
     get fetchOverride() { return fetchOverride; },
     set fetchOverride(value: typeof fetchOverride) { fetchOverride = value; },
+    get overrideKeepsWritesCheck() { return overrideKeepsWritesCheck; },
+    set overrideKeepsWritesCheck(value: boolean) { overrideKeepsWritesCheck = value; },
     get concurrentMove() { return concurrentMove; },
     set concurrentMove(value: typeof concurrentMove) { concurrentMove = value; },
     get concurrentSyncMove() { return concurrentSyncMove; },

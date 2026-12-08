@@ -34,6 +34,12 @@ type WaitOptions = { timeoutMs?: number; pollMs?: number | undefined; signal?: A
 /** The default bound of every wait for a marker check. */
 export const CHECK_WAIT_MS = 5 * 60_000;
 
+/**
+ * How long a wait for a head's checks also waits for an expected check GitHub has not registered: about two minutes
+ * was seen live. Past it, the wait returns, so the next sync decides about a check that never came.
+ */
+export const CHECK_REGISTER_MS = 3 * 60_000;
+
 /** Extra reads after GitHub server errors, counted across the whole wait. */
 const CHECK_SERVER_ERROR_RETRIES = 2;
 
@@ -83,15 +89,21 @@ export async function waitForCheckCompleted(rest: SandboxRest, sha: string, opti
 
 /**
  * Wait until no check run and no commit status on this head is still
- * pending, whichever workflow or app it belongs to.
+ * pending, whichever workflow or app it belongs to, and, for up to
+ * `registerMs`, until each of `expected` is on it: GitHub can register a pull
+ * request's checks minutes after the pull request opens. An expected check
+ * that never registers is the next sync's to report, not the wait's.
  */
-export async function waitForHeadChecks(rest: SandboxRest, sha: string, options: WaitOptions = {}): Promise<void> {
+export async function waitForHeadChecks(rest: SandboxRest, sha: string, options: WaitOptions & { expected?: readonly string[]; registerMs?: number } = {}): Promise<void> {
   const deadline = Date.now() + (options.timeoutMs ?? CHECK_WAIT_MS);
+  const registerBy = Date.now() + (options.registerMs ?? CHECK_REGISTER_MS);
   for (;;) {
     options.signal?.throwIfAborted();
     const { check_runs: runs } = await rest.request<{ check_runs: Array<{ name: string; status: string }> }>('GET', `/commits/${sha}/check-runs?filter=latest&per_page=100`);
     const { statuses } = await rest.request<{ statuses: Array<{ context: string; state: string }> }>('GET', `/commits/${sha}/status?per_page=100`);
-    const pending = [...runs.filter((run) => run.status !== 'completed').map((run) => run.name), ...statuses.filter((status) => status.state === 'pending').map((status) => status.context)];
+    const seen = new Set([...runs.map((run) => run.name), ...statuses.map((status) => status.context)]);
+    const pending = [...runs.filter((run) => run.status !== 'completed').map((run) => run.name), ...statuses.filter((status) => status.state === 'pending').map((status) => status.context),
+      ...(Date.now() < registerBy ? (options.expected ?? []).filter((name) => !seen.has(name)) : [])];
     if (pending.length === 0) return;
     if (Date.now() >= deadline) throw new EnvBlockedError(`the checks on the sync pull request's head ${sha} did not complete (still pending: ${[...new Set(pending)].sort().join(', ')})`);
     await sleep(options.pollMs ?? 2_000, undefined, { signal: options.signal });

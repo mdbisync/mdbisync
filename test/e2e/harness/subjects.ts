@@ -1842,6 +1842,31 @@ export const SUBJECTS: Record<string, Compute> = {
     if (merged.length !== 1) throw new ProductError(`${merged.length} sync pull requests merged, not exactly one`);
     return (merged[0] as { merge_commit_sha?: string | null }).merge_commit_sha ?? null;
   },
+  // The most merge bases a sync pull request's head shared with the tracked branch: a merged one at its merge (the
+  // merge commit's two parents), an open one with the tracked branch now. More than one is a criss-cross, which
+  // GitHub can refuse as conflicting although git merges it.
+  'pullRequests.mostMergeBases': async (env) => {
+    const git = await person(env.ctx);
+    const tip = (await env.view()).tip;
+    let most = 0;
+    for (const pr of await pullRequestsSinceStart(env.ctx)) {
+      const merge = (pr as { merge_commit_sha?: string | null }).merge_commit_sha;
+      let pair: string[] = [];
+      if (pr.merged_at !== null && typeof merge === 'string') {
+        await git.run(['fetch', '--quiet', 'origin', merge]);
+        pair = await parents(git, merge);
+      } else if (pr.state === 'open') {
+        const head = await fetchRef(git, `refs/pull/${pr.number}/head`);
+        if (head === null) throw new EnvBlockedError(`the head of sync pull request ${pr.number} could not be fetched`);
+        pair = [tip, head];
+      }
+      if (pair.length !== 2) continue;
+      // No common base at all counts as none.
+      const bases = (await git.run(['merge-base', '--all', ...pair], { okCodes: [0, 1] })).stdout.toString('utf8').split('\n').filter(Boolean);
+      most = Math.max(most, bases.length);
+    }
+    return most;
+  },
   'pullRequests.reopenedFromSameBranch': async (env) => (await pullRequestsSinceStart(env.ctx)).filter((pr) => pr.head.ref === env.ctx.names.syncBranch).length >= 2,
   'pullRequests.includesAllEdits': async (env) => {
     const view = await env.view();

@@ -471,9 +471,10 @@ function blockedPaths(report: unknown): string[] {
 }
 
 /**
- * Whether a run merged the sync pull request, which the next run records on
- * `linear`. A release of the suspended lane is not counted: the run that
- * releases it takes the tracked branch in and records it itself.
+ * Whether a run merged the sync pull request. That run records the merge on
+ * `linear` itself, as a run that releases the suspended lane does; the next
+ * run may still change something, such as a sync branch it heals, so settle
+ * allows it one more run.
  */
 function mergedSyncPullRequest(report: unknown): boolean {
   return typeof field(report, ['pullRequest', 'merged']) === 'string';
@@ -508,7 +509,7 @@ async function settleRun(ctx: RunContext, args: Record<string, unknown>): Promis
  * nothing is waited for there.
  */
 async function waitForSyncPullRequestChecks(ctx: RunContext, report: Record<string, unknown>): Promise<boolean> {
-  const reported = report['pullRequest'] as { pullRequest?: { number?: number } | null; checks?: Pick<CheckState, 'state'> | null } | null | undefined;
+  const reported = report['pullRequest'] as { pullRequest?: { number?: number } | null; checks?: Pick<CheckState, 'state' | 'missing'> | null } | null | undefined;
   const number = reported?.pullRequest?.number;
   if (ctx.live === null || typeof number !== 'number' || reported?.checks?.state !== 'pending') return false;
   const world = live(ctx);
@@ -518,7 +519,8 @@ async function waitForSyncPullRequestChecks(ctx: RunContext, report: Record<stri
   await git.run(['fetch', '--quiet', 'origin', `refs/heads/${ctx.names.syncBranch}`]);
   if (await sleepsByDesign(git, pr.head.sha)) return false;
   ctx.log(`waiting up to ${CHECK_WAIT_MS / 60_000} minutes for the checks on the head of sync pull request ${number}`);
-  await waitForHeadChecks(world.rest, pr.head.sha, { signal: ctx.signal, pollMs: ctx.checkPollMs, timeoutMs: CHECK_WAIT_MS });
+  // Also for the expected checks the run found missing: GitHub may not have registered them yet.
+  await waitForHeadChecks(world.rest, pr.head.sha, { signal: ctx.signal, pollMs: ctx.checkPollMs, timeoutMs: CHECK_WAIT_MS, expected: reported.checks?.missing ?? [] });
   ctx.observations.set('settle.checkWaits', Number(ctx.observations.get('settle.checkWaits') ?? 0) + 1);
   return true;
 }
@@ -663,12 +665,12 @@ async function startWorkflowRun(ctx: RunContext, event: string, command: Command
 /**
  * Waits for the sync workflow runs that the deployment starts on its own
  * after the scenario's steps, and records each one as an engine run. A sync
- * run takes in the tracked branch as it was when the run started. So the run
- * that merges the sync pull request leaves the merge commit to the next run,
- * which records it in `linear` without writing anything. In a deployment,
- * the merge's push starts that run (the template's push trigger). In a local
- * scenario, `run.settle` runs it. Without this wait, I6's extra run would
- * record the merge and move `linear`.
+ * run takes in the tracked branch as it was when the run started, or at its
+ * own merge of the sync pull request. A later push waits for the next run,
+ * and the merge's push starts one too (the template's push trigger), which
+ * reports the merge commit as the tip it took in. In a local scenario,
+ * `run.settle` runs it. Without this wait, I6's extra run would record a
+ * later push and move `linear`.
  *
  * It waits only once some sync run has taken in a tracked commit. It first
  * takes every sync push run that no step recorded (an earlier

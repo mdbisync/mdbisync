@@ -63,7 +63,7 @@ describe('sync: pull request conflicts', () => {
     assert.ok(failed.report.pullRequest?.suspended);
   });
 
-  it('L2-33: merges CI fixes, writes the stable file next run, and names the hook of a rejected fix', async () => {
+  it('L2-33: merges CI fixes, writes the stable file in the run that merges, and names the hook of a rejected fix', async () => {
     const stable = 'eng/notes/plan.md';
     const unstable = 'combined/guide.md';
     await editInLinear(stable, '# Plan\n\nReady for review.\n');
@@ -73,11 +73,12 @@ describe('sync: pull request conflicts', () => {
     await editRef(SYNC_BRANCH, stable, fixed, 'Apply pre-commit fixes\n\nPre-commit-fix: stable-fix');
     const last = await editRef(SYNC_BRANCH, unstable, '# Guide\n\nFormat ready.[^1]\n\n[^1]: Checked.\n', 'Apply pre-commit fixes\n\nPre-commit-fix: add-footnote\nPre-commit-fix: unknown-output');
     checksOn(last, [{ name: 'pre-commit', status: 'completed', conclusion: 'success' }]);
-    const merged = await sync();
-    assert.ok(merged.report.pullRequest?.merged);
-    assert.deepEqual(merged.writes.filter((write) => !write.startsWith('PATCH /pulls/')), ['PUT /pulls/1/merge']);
+    // The run that merges takes that merge in: it writes the fix and opens the format problems pull request.
     const written = await sync();
     assert.equal(written.result.exitCode, 0, written.result.stderr);
+    assert.ok(written.report.pullRequest?.merged);
+    assert.deepEqual(written.writes.filter((write) => !write.startsWith('PATCH /pulls/')), ['PUT /pulls/1/merge', 'UpdateDocument', 'POST /pulls']);
+    assert.deepEqual(h.world.github.pullRequests.map((pr) => pr.head), ['mdbisync/linear', 'mdbisync/format-problems']);
     assert.deepEqual(written.report.sync?.updated, [stable]);
     assert.equal((await documentOf(stable)).content, '# Plan\n\nReviewed and corrected.\n');
     assert.equal((await documentOf(unstable)).content, before);

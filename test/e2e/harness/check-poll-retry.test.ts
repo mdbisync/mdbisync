@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import { describe, it } from 'node:test';
-import { waitForCheck, waitForCheckCompleted } from './check-fault.ts';
+import { waitForCheck, waitForCheckCompleted, waitForHeadChecks } from './check-fault.ts';
 import { GitHubError, SandboxRest } from './github.ts';
 
 /** A local check endpoint; its final answer repeats. */
@@ -75,5 +75,32 @@ describe('marker check polling after GitHub server errors', () => {
     controller.abort();
     await result;
     assert.equal(api.polls(), 1);
+  });
+});
+
+describe('waiting for the checks on a sync pull request head', () => {
+  it('waits for an expected check GitHub has not registered yet', async () => {
+    const answers = [[], [{ name: 'format', status: 'queued' }], [{ name: 'format', status: 'completed' }]];
+    let polls = 0;
+    const rest = new SandboxRest({ owner: 'example', repo: 'sandbox' }, 'unused', (async (input: string | URL | Request) => {
+      if (String(input).includes('/status')) return Response.json({ statuses: [] });
+      return Response.json({ check_runs: answers[Math.min(polls++, answers.length - 1)] });
+    }) as typeof fetch);
+    await waitForHeadChecks(rest, 'abc', { pollMs: 0 });
+    assert.equal(polls, 1, 'without an expected check, a head with no checks has nothing to wait for');
+    polls = 0;
+    await waitForHeadChecks(rest, 'abc', { pollMs: 0, expected: ['format'] });
+    assert.equal(polls, 3);
+  });
+
+  it('stops waiting for an expected check that does not register in time, without an error', async () => {
+    let polls = 0;
+    const rest = new SandboxRest({ owner: 'example', repo: 'sandbox' }, 'unused', (async (input: string | URL | Request) => {
+      if (String(input).includes('/status')) return Response.json({ statuses: [] });
+      polls += 1;
+      return Response.json({ check_runs: [] });
+    }) as typeof fetch);
+    await waitForHeadChecks(rest, 'abc', { pollMs: 1, registerMs: 20, expected: ['format'] });
+    assert.ok(polls >= 2, `${polls} polls`);
   });
 });

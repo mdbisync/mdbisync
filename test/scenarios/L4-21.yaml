@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "id": "L4-21",
+  "slice": "mini",
+  "mode": "local",
+  "setup": {
+    "state": "converged",
+    "fixtures": [
+      "different-paragraphs"
+    ],
+    "teamZoneLock": true
+  },
+  "steps": [
+    {
+      "kind": "linear",
+      "action": "edit",
+      "args": {
+        "actor": "editor-a",
+        "fixture": "different-paragraphs"
+      }
+    },
+    {
+      "kind": "run",
+      "action": "sync",
+      "args": {}
+    },
+    {
+      "kind": "git",
+      "action": "edit",
+      "args": {
+        "fixture": "different-paragraphs"
+      }
+    },
+    {
+      "kind": "fault",
+      "action": "checks",
+      "args": {
+        "status": "passed"
+      }
+    },
+    {
+      "kind": "linear",
+      "action": "edit",
+      "args": {
+        "actor": "editor-a",
+        "fixture": "different-paragraphs"
+      }
+    },
+    {
+      "kind": "run",
+      "action": "sync",
+      "args": {}
+    },
+    {
+      "kind": "run",
+      "action": "settle",
+      "args": {}
+    }
+  ],
+  "checks": {
+    "invariants": {
+      "I1": {
+        "required": true
+      },
+      "I2": {
+        "required": true
+      },
+      "I3": {
+        "required": true
+      },
+      "I4": {
+        "required": true
+      },
+      "I5": {
+        "required": true
+      },
+      "I6": {
+        "required": true
+      },
+      "I7": {
+        "required": true
+      },
+      "I8": {
+        "required": true
+      },
+      "I9": {
+        "required": true
+      }
+    },
+    "assertions": [
+      {
+        "subject": "runs.1.writes.pullRequests.merged",
+        "operator": "equal",
+        "expected": 1
+      },
+      {
+        "subject": "runs.1.pullRequest.branchMoved",
+        "operator": "equal",
+        "expected": false
+      },
+      {
+        "subject": "runs.1.sync.record.parents.1",
+        "operator": "same-as",
+        "expected": "runs.1.pullRequest.merged"
+      },
+      {
+        "subject": "pullRequests.created",
+        "operator": "equal",
+        "expected": 2
+      },
+      {
+        "subject": "pullRequests.merged",
+        "operator": "equal",
+        "expected": 2
+      },
+      {
+        "subject": "pullRequests.mostMergeBases",
+        "operator": "equal",
+        "expected": 1
+      },
+      {
+        "subject": "conflicts.markCount",
+        "operator": "equal",
+        "expected": 0
+      },
+      {
+        "subject": "documents.allEditsPreserved",
+        "operator": "equal",
+        "expected": true
+      }
+    ]
+  }
+}

@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { MARKERS } from '../merge/index.ts';
 import { MARKS } from './marks.ts';
+import { fakeFetch } from '../setup/test-helpers.ts';
 import { describe, it } from 'node:test';
 import { pullRequestHarness, CANARY, SYNC_BRANCH } from './pull-request-test-helpers.ts';
 import { HOOK_FIX_IDENTITY, HOOK_FIX_SUBJECT } from './fix-hooks.ts';
@@ -118,11 +119,20 @@ describe('sync: hook fixes racing Linear captures', () => {
     await sync();
     const fixed = await editRef(SYNC_BRANCH, LIST, hookFixed('Share it'), HOOK_FIX, undefined, HOOK_FIX_IDENTITY);
     checksOn(fixed, PASSED);
-    // The pull request merges with the fix; the person keeps typing before the next run writes the fix to Linear.
+    // The pull request merges with the fix; the person keeps typing as it merges, before the run writes the fix to
+    // Linear, so the run's write skips the document.
+    const transport = fakeFetch(h.world);
+    h.fetchOverride = async (input, init) => {
+      const answer = await transport(input, init);
+      if (init?.method === 'PUT' && /\/pulls\/\d+\/merge$/.test(String(input))) await editInLinear(LIST, list('Share it today'));
+      return answer;
+    };
+    h.overrideKeepsWritesCheck = true;
     const mergedRun = await sync();
+    h.fetchOverride = undefined;
     assert.ok(mergedRun.report.pullRequest?.merged, JSON.stringify(mergedRun.report.pullRequest));
     assert.equal(await show(`refs/heads/main:${LIST}`), hookFixed('Share it'));
-    await editInLinear(LIST, list('Share it today'));
+    assert.deepEqual(mergedRun.report.sync?.skipped, [{ path: LIST, reason: 'edited-in-linear' }], JSON.stringify(mergedRun.report.sync));
     const run = await sync();
     assert.equal(run.result.exitCode, 0, run.result.stderr);
     assert.deepEqual(run.report.sync?.conflicts ?? [], [], JSON.stringify(run.report.sync));

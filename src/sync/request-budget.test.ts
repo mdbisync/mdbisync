@@ -181,7 +181,7 @@ describe('sync: the Linear request budget (I9)', () => {
     await fixture.remote.run(['update-ref', 'refs/heads/main', commit, base]);
   }
 
-  /** A same-line conflict on the runbook, settled: the run that writes the markers, the pull request opened and merged, the run that takes the merge in. */
+  /** A same-line conflict on the runbook, settled: the run that writes the markers, the pull request opened and merged, the merge taken in by the run that merged it. */
   async function conflictOnRunbook() {
     const document = byTitle('runbook');
     document.content = '# Runbook\n\nRestart the service, Linear.\n';
@@ -194,26 +194,25 @@ describe('sync: the Linear request budget (I9)', () => {
   }
 
   /**
-   * The runs that only take a merged sync pull request in: they move `linear` and nothing else, since Linear holds the
-   * merge's text already. Each costs no more than a quiet run: capture's listing serves its capacity report.
+   * No run only takes a merged sync pull request in (moves `linear` and nothing else): the run that merges it takes the
+   * merge in itself, so no later run spends its requests on that.
    */
-  function assertTakeIns(runReports: Array<{ requests: string[]; report: RunReport }>, expected: number) {
+  function assertNoTakeIns(runReports: Array<{ requests: string[]; report: RunReport }>) {
     const takeIns = runReports.filter((run) => run.report.changed !== false && Object.keys(run.report.writes.linear).length === 0 && run.report.writes.git.linear === 1 && Object.keys(run.report.writes.pullRequests).length === 0);
-    assert.equal(takeIns.length, expected, 'runs that took a merged sync pull request in');
-    for (const run of takeIns) assert.ok(run.requests.length <= PER_RUN, `a run that took the merge in made ${run.requests.length} requests: ${run.requests.join(', ')}`);
+    assert.equal(takeIns.length, 0, 'runs that only took a merged sync pull request in');
   }
 
-  it('a conflict resolved in git: the run that takes the sync pull request\'s merge in costs no more than a quiet run (L3-10)', async () => {
+  it('a conflict resolved in git: the run that merges the sync pull request takes the merge in, with no run left to take it in (L3-10)', async () => {
     const conflict = await conflictOnRunbook();
     await commitGit({ 'eng/runbook.md': '# Runbook\n\nRestart the service, git.\n' });
     const resolve = await syncAndSettle();
     assert.equal(byTitle('runbook').content, '# Runbook\n\nRestart the service, git.\n');
-    assertTakeIns([...conflict, ...resolve], 1);
+    assertNoTakeIns([...conflict, ...resolve]);
     // Without the conflict notice allowance: on twelve documents the episode fits I9 even so, and this keeps it fitting.
     assertBudget([...conflict, ...resolve]);
   });
 
-  it('a new conflict on both sides of an open one replaces it, and each merge is taken in as cheaply (L3-12)', async () => {
+  it('a new conflict on both sides of an open one replaces it, and each merge is taken in by the run that merges it (L3-12)', async () => {
     const conflict = await conflictOnRunbook();
     const document = byTitle('runbook');
     document.content = (document.content ?? '').replace('Restart the service, git.', 'Restart the service, git, Linear again.');
@@ -223,7 +222,7 @@ describe('sync: the Linear request budget (I9)', () => {
     const text = (await tracked('eng/runbook.md')) ?? '';
     assert.equal(detectConflicts(text).length, 1, text);
     assert.equal(byTitle('runbook').content, text);
-    assertTakeIns([...conflict, ...again], 2);
+    assertNoTakeIns([...conflict, ...again]);
     assertBudget([...conflict, ...again]);
   });
 
@@ -247,7 +246,7 @@ describe('sync: the Linear request budget (I9)', () => {
       const notices = run.report.conflictNotices.set.length + run.report.conflictNotices.resolved.length;
       assert.ok(comments.length <= 2 * notices, `${comments.length} comment requests for ${notices} conflict notice changes: ${run.requests.join(', ')}`);
     }
-    assertTakeIns(episode, 1);
+    assertNoTakeIns(episode);
     const notices = episode.reduce((sum, run) => sum + run.report.conflictNotices.set.length + run.report.conflictNotices.resolved.length, 0);
     assertBudget(episode, notices);
   });

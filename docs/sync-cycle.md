@@ -48,8 +48,9 @@ repository share a concurrency group in the supplied workflows
    pending suspended checks take priority
    ([the sync pull request](usage.md#the-sync-pull-request)).
 3. **Git to Linear, computed.** The run merges the tracked branch into
-   Linear's record in its own working copy, with git's three-way merge.
-   Nothing is pushed yet.
+   Linear's record in its own working copy, with git's three-way merge:
+   the branch as the run found it, or with the sync pull request this run
+   merged in step 2. Nothing is pushed yet.
 4. **Write.** For each document where the merge result differs from what
    Linear holds, the run reads the document again. If nobody changed it
    since step 1, the run writes the new text, renames or moves it, creates

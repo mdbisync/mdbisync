@@ -118,7 +118,10 @@ export interface RunReport {
   refusedPushes: RefusedPush[];
   /** A sync run skipped a document because it changed in Linear after the capture. */
   skippedConcurrentDocument: boolean;
-  /** The tracked branch's commit a sync run took in (fetched at its start); null for other runs. */
+  /**
+   * The tracked branch's commit a sync run fetched at its start; null for other runs. A run that merges the sync pull
+   * request takes in that merge too, which this does not name: the merge's own push run names it.
+   */
   capturedTrackedTip: string | null;
   /** A sync run's longest time from a document's re-read to its write's answer, in milliseconds; null when it wrote none. */
   rereadWindowMs: number | null;
