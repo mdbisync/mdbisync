@@ -170,9 +170,11 @@ export interface ScheduleTicks {
 export async function latestScheduleTick(rest: SandboxRest, workflow: string, now = Date.now()): Promise<ScheduleTicks> {
   const path = `.github/workflows/${workflow}`;
   const [install] = await rest.request<Array<{ commit: { committer: { date: string } | null } }>>('GET', `/commits?path=${encodeURIComponent(path)}&per_page=1`);
-  const installedAt = install?.commit.committer?.date;
-  if (installedAt === undefined) return { failed: [] };
-  const since = Math.max(Date.parse(installedAt), now - SCHEDULE_PROOF_MAX_AGE_MS);
+  const installed = Date.parse(install?.commit.committer?.date ?? '');
+  if (!Number.isFinite(installed)) return { failed: [] };
+  // Kept as evidence: GitHub's text is read only as a time, and written back as one.
+  const installedAt = new Date(installed).toISOString();
+  const since = Math.max(installed, now - SCHEDULE_PROOF_MAX_AGE_MS);
   const failed: WorkflowRun[] = [];
   // Newest first.
   for (const run of await rest.workflowFileRuns(workflow, 'schedule')) {

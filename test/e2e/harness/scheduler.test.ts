@@ -273,14 +273,14 @@ describe('GitHub\'s latest tick of the installed scheduler', () => {
     const ticks = await latestScheduleTick(rest, SCHEDULER_FILE, NOW);
     assert.equal(ticks.tick?.id, 3);
     assert.deepEqual(ticks.failed.map((run) => run.id), [4]);
-    assert.equal(ticks.installedAt, INSTALLED_AT);
+    assert.equal(ticks.installedAt, '2026-12-08T21:51:42.000Z');
     // A running tick is passed over without reading its jobs.
     assert.deepEqual(reads.jobs, [5, 4, 3]);
   });
 
   it('leaves out ticks from before the install or older than the proof window', async () => {
     const before = sandbox([{ id: 2, status: 'completed', created_at: at('2026-12-08T13:31:00Z') }], { 2: 'success' });
-    assert.deepEqual(await latestScheduleTick(before.rest, SCHEDULER_FILE, NOW), { failed: [], installedAt: INSTALLED_AT });
+    assert.deepEqual(await latestScheduleTick(before.rest, SCHEDULER_FILE, NOW), { failed: [], installedAt: '2026-12-08T21:51:42.000Z' });
     assert.deepEqual(before.reads.jobs, []);
     const stale = sandbox([{ id: 2, status: 'completed', created_at: at('2026-12-01T13:31:00Z') }], { 2: 'success' }, { installedAt: '2026-11-30T00:00:00Z' });
     assert.equal((await latestScheduleTick(stale.rest, SCHEDULER_FILE, NOW)).tick, undefined);
