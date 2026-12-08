@@ -240,8 +240,8 @@ export function maskSecrets(text: string, secrets: readonly string[]): string {
 /** At most this many characters of an engine run's stderr go into its evidence: the end, where a crash or a stop is. */
 export const STDERR_EVIDENCE_CHARS = 64 * 1024;
 
-/** Redacts JSON strings without changing the report's structure or formatting. */
-function maskReport(text: string, secrets: readonly string[]): string {
+/** Redacts string literals in valid JSON while preserving its formatting. */
+export function maskJsonStrings(text: string, secrets: readonly string[]): string {
   return text.replace(/"(?:[^"\\]|\\.)*"/g, (literal) => {
     const value = JSON.parse(literal) as string;
     const masked = maskSecrets(value, secrets);
@@ -264,7 +264,7 @@ export function writeEngineEvidence({ reportFile, summaryFile }: EngineOutputFil
   };
   // Incomplete JSON can end partway through a credential. Keep only the exit status for it.
   const report = raw.report === undefined ? 'missing' : result.report === null ? 'unreadable'
-    : keep(reportFile, maskReport(raw.report, secrets)) ? 'read' : 'unwritten';
+    : keep(reportFile, maskJsonStrings(raw.report, secrets)) ? 'read' : 'unwritten';
   if (raw.summary !== undefined) keep(summaryFile, maskSecrets(raw.summary, [...secrets, ...secrets.map(cell)]));
   const suffix = /^report\.json\.(.+)$/.exec(basename(reportFile))?.[1];
   const name = (stem: string, extension: string) => join(dirname(reportFile), suffix === undefined ? `${stem}.${extension}` : `${stem}.${suffix}.${extension}`);
