@@ -55,7 +55,7 @@ import { LINEAR_FORMAT_HOOK, LOCAL_REPOS, PRE_COMMIT_CONFIG, readHookConfig } fr
 import { validateSha } from '../../../src/release/package.ts';
 import { parse, stringify } from 'yaml';
 import { HOOK_REPOSITORY } from '../../corpus/tree.ts';
-import type { Step } from './spec.ts';
+import type { Scenario, Step } from './spec.ts';
 import { writeError } from './fault-proxy.ts';
 import { lfsEndpoint, lfsUrlEnv, startLfsFaultProxy } from './lfs-fault-proxy.ts';
 import { field, mutationsBetween, quietFailures, snapshotWorld, untouchedFailures, watchesRunWorld, writesBetween } from './quiet.ts';
@@ -65,7 +65,7 @@ import {
 import { ENGINE_ENV, UPGRADE_VIEW, pageOf, rememberPage, upgradeEngine } from './nesting.ts';
 import { isGeneratedHeading } from '../../../src/mapping/nesting.ts';
 import type { SandboxRest, WorkflowJob, WorkflowRun } from './github.ts';
-import { blockerEvidence, environmentBlocker, firstFailedStep, hadReplaceableRun, jobsEvidence, jobSpans, maxOverlap, runLogs, runResult, retainWorkflowOutput, safeWorkflowValue, stopScheduledRun, waitForRegistration, waitForRequestTaken, waitForRun, waitForScheduledRun, workflowEvidence } from './workflows.ts';
+import { blockerEvidence, environmentBlocker, firstFailedStep, hadReplaceableRun, jobsEvidence, jobSpans, latestScheduleTick, maxOverlap, runLogs, runResult, retainWorkflowOutput, safeWorkflowValue, SCHEDULE_PROOF_MAX_AGE_MS, schedulerBlocker, stopScheduledRun, waitForRegistration, waitForRequestTaken, waitForRun, waitForScheduledRun, workflowEvidence } from './workflows.ts';
 import { outputCount, outputFile, outputText } from '../../../src/run/output.ts';
 import { CANARY_FIXTURE, canaryFacts } from './security-canary.ts';
 import { pinnedActionSha, prerequisiteErrors, readTemplate, renderScheduler, runGroup, runWorkflows, SCHEDULER_FILE, syncDispatchOnly, WORKFLOW_FILES, workflowFor } from './workflow-files.ts';
@@ -83,9 +83,6 @@ export const SYNC_WORKFLOW = WORKFLOW_FILES.sync;
 /** The release commit actions mode runs, in place of the templates' pin. */
 export const ACTION_SHA_ENV = 'MDBISYNC_TEST_ACTION_SHA';
 
-/** `dispatch` makes the harness start the sandbox's scheduled workflow by hand instead of waiting for GitHub's schedule. */
-export const SCHEDULE_TICK_ENV = 'MDBISYNC_TEST_SCHEDULE_TICK';
-
 /**
  * The format probe stopped for a reason in the environment, not in the probe
  * or the product: Linear stopped the client (rate limit, low budget), the
@@ -95,19 +92,6 @@ export const SCHEDULE_TICK_ENV = 'MDBISYNC_TEST_SCHEDULE_TICK';
 export function isProbeEnvironmentError(error: unknown): boolean {
   if (error instanceof LinearStoppedError || error instanceof LinearTokenError) return true;
   return error instanceof LinearError && isTransientLinearError(error);
-}
-
-/**
- * How a scheduled sync starts: `schedule`, GitHub's own tick, or
- * `workflow_dispatch`, a tick by hand for a sandbox where GitHub starts no
- * schedule. A tick by hand runs the same jobs and is recorded with its true
- * event, so a scenario that asserts the `schedule` event still fails.
- */
-export function scheduleTick(env: NodeJS.ProcessEnv = process.env): 'schedule' | 'workflow_dispatch' {
-  const value = env[SCHEDULE_TICK_ENV]?.trim() ?? '';
-  if (value === '') return 'schedule';
-  if (value === 'dispatch') return 'workflow_dispatch';
-  throw new Error(`${SCHEDULE_TICK_ENV} must be empty or "dispatch", not "${value}"`);
 }
 
 /** The release commit named by `MDBISYNC_TEST_ACTION_SHA`, or undefined when it is unset. */
@@ -745,21 +729,14 @@ function findPushRun(ctx: RunContext, command: CommandName, headSha: string): Pr
 async function requestScheduledRun(ctx: RunContext, rest: SandboxRest = live(ctx).rest, deadlineAt?: number): Promise<number> {
   const world = live(ctx);
   // Checked before anything is created: a wrong setting must not leave a request behind.
-  const byHand = scheduleTick() === 'workflow_dispatch';
-  const wanted = renderScheduler(readTemplate(SYNC_WORKFLOW), requiredActionSha());
-  const installed = await rest.fileText(`.github/workflows/${SCHEDULER_FILE}`);
-  if (installed !== wanted) {
-    throw new EnvBlockedError(`the sandbox's default branch holds ${installed === undefined ? 'no' : 'another'} ${SCHEDULER_FILE} than the sync template's for the release under test; install it with \`node test/e2e/harness/cli.ts scheduler --install\``);
-  }
-  const state = await rest.workflowState(SCHEDULER_FILE);
-  if (state !== 'active') throw new EnvBlockedError(`the sandbox's scheduled workflow ${SCHEDULER_FILE} is ${state ?? 'not registered'}, not active`);
+  await checkScheduler(ctx, rest);
   const tip = await trackedTipOnServer(ctx);
   const after = Date.now();
   ctx.observations.set('soak.requestAttempted', true);
   await rest.createBranch(ctx.names.scheduleRequest, tip);
   try {
-    const defaultBranch = byHand ? (await rest.request<{ default_branch: string }>('GET', '')).default_branch : '';
-    await waitForRequestTaken(rest, ctx.names.scheduleRequest, { ...(byHand ? { tick: () => rest.dispatchWorkflow(SCHEDULER_FILE, defaultBranch, {}) } : {}), ...(deadlineAt === undefined ? {} : { deadlineAt }) });
+    const defaultBranch = (await rest.request<{ default_branch: string }>('GET', '')).default_branch;
+    await waitForRequestTaken(rest, ctx.names.scheduleRequest, { tick: () => rest.dispatchWorkflow(SCHEDULER_FILE, defaultBranch, {}), ...(deadlineAt === undefined ? {} : { deadlineAt }) });
   } catch (error) {
     if (deadlineAt !== undefined && Date.now() >= deadlineAt) throw error;
     // A request no tick took must not start a sync after the step. When a tick took it just now, the deletion
@@ -767,6 +744,37 @@ async function requestScheduledRun(ctx: RunContext, rest: SandboxRest = live(ctx
     if (await world.rest.deleteBranch(ctx.names.scheduleRequest)) throw error;
   }
   return after;
+}
+
+/**
+ * Checks the sandbox's scheduled workflow before a run asks it for a sync:
+ * the default branch holds the rendering for the release under test and
+ * the workflow is active. A scenario that asserts `workflows.scheduleProven`
+ * also needs GitHub to have run that install on its schedule lately
+ * (`latestScheduleTick`); the tick is kept as `workflows.scheduleTick` and in
+ * the run folder's `schedule-tick.json`. A missing tick blocks the run; a
+ * tick whose request job failed fails it.
+ */
+export async function checkScheduler(ctx: RunContext, rest: SandboxRest): Promise<void> {
+  const blocker = await schedulerBlocker(rest, SCHEDULER_FILE, renderScheduler(readTemplate(SYNC_WORKFLOW), requiredActionSha()));
+  if (blocker !== undefined) throw new EnvBlockedError(blocker);
+  if (!provesSchedule(ctx.scenario) || ctx.observations.has('workflows.scheduleTick')) return;
+  const { tick, failed, installedAt } = await latestScheduleTick(rest, SCHEDULER_FILE);
+  if (tick === undefined && failed.length > 0) {
+    throw new Error(`GitHub ran the installed ${SCHEDULER_FILE} on its schedule, but its request job failed (runs ${failed.map((run) => run.id).join(', ')})`);
+  }
+  if (tick === undefined) {
+    throw new EnvBlockedError(`GitHub has not run the installed ${SCHEDULER_FILE} on its schedule since its install or in the last ${SCHEDULE_PROOF_MAX_AGE_MS / 3_600_000} hours (it does a few times a day); \`node test/e2e/harness/cli.ts scheduler --check\` says when it has`);
+  }
+  const evidence = { ...workflowEvidence(tick), requestJob: 'success', installedAt };
+  ctx.observations.set('workflows.scheduleTick', evidence);
+  mkdirSync(ctx.runDir, { recursive: true });
+  writeFileSync(join(ctx.runDir, 'schedule-tick.json'), `${JSON.stringify(evidence, null, 2)}\n`);
+}
+
+/** Whether the scenario asserts that GitHub's own schedule starts the sandbox's scheduled workflow. */
+export function provesSchedule(scenario: Scenario): boolean {
+  return scenario.checks.assertions.some((assertion) => assertion.subject === 'workflows.scheduleProven');
 }
 
 /**
@@ -1052,7 +1060,7 @@ const RUN: Record<string, Executor> = {
     const starts = [...events.filter((event) => event !== 'schedule'), ...(args.replacePending === true ? ['workflow_dispatch'] : [])];
     // The install push registered the sync workflow: its push trigger runs on the run's branch.
     const id = await waitForRegistration(world.rest, SYNC_WORKFLOW);
-    // GitHub picks a schedule's moment: the others start once a scheduled run has taken the request, beside its job.
+    // A tick takes the request when the runner is free: the others start once it has, beside its job.
     const scheduledAfter = events.includes('schedule') ? await requestScheduledRun(ctx) : undefined;
     const after = Date.now();
     await Promise.all(starts.map(async (event) => {
@@ -1154,7 +1162,6 @@ const RUN: Record<string, Executor> = {
   'run.soak': async (ctx, args) => {
     // Scheduled runs use the sandbox scheduler's request mechanism, scoped to this run.
     const actions = ctx.scenario.mode === 'actions';
-    if (actions && scheduleTick() !== 'workflow_dispatch') throw new EnvBlockedError('the timed soak needs dispatched scheduler ticks; set MDBISYNC_TEST_SCHEDULE_TICK=dispatch');
     if (actions) await installWorkflows(ctx);
     const firstRun = ctx.engine.results.length;
     let runnerMs = 0;

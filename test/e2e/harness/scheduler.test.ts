@@ -11,11 +11,12 @@ import { after, describe, it } from 'node:test';
 import { parse } from 'yaml';
 import { runNames } from './isolation.ts';
 import { EnvBlockedError } from './results.ts';
-import { SCHEDULE_TICK_ENV, scheduleTick } from './steps.ts';
+import { ACTION_SHA_ENV, checkScheduler } from './steps.ts';
+import type { RunContext } from './context.ts';
 import {
   ACTION_REPOSITORY, BRANCH_GUARD_STEP, pinnedActionSha, readTemplate, renderScheduler, requestScript, runGroup, SANDBOX_RUNNER, scheduledJobName, SCHEDULER_FILE, SCHEDULER_GROUP, WORKFLOW_FILES,
 } from './workflow-files.ts';
-import { jobSpans, maxOverlap, REPORT_ARTIFACT, stopScheduledRun, waitForRequestTaken, waitForScheduledRun } from './workflows.ts';
+import { jobSpans, latestScheduleTick, maxOverlap, REPORT_ARTIFACT, schedulerBlocker, stopScheduledRun, waitForRequestTaken, waitForScheduledRun } from './workflows.ts';
 
 const SHA = 'a'.repeat(40);
 const OUT = (name: string) => `\${{ needs.request.outputs.${name} }}`;
@@ -137,7 +138,7 @@ describe('the request script', () => {
 
 describe('waiting for a scheduled run', () => {
   it('bounds polling sleeps by the absolute soak deadline', { timeout: 2000 }, async () => {
-    await assert.rejects(waitForRequestTaken({ branchExists: async () => true } as never, 't/a1b2c3/schedule', { deadlineAt: Date.now() + 20, pollMs: 60000 }), /deadline/);
+    await assert.rejects(waitForRequestTaken({ branchExists: async () => true } as never, 't/a1b2c3/schedule', { tick: async () => {}, deadlineAt: Date.now() + 20, pollMs: 60000 }), /deadline/);
     await assert.rejects(waitForScheduledRun({ workflowFileRuns: async () => [] } as never, { workflow: SCHEDULER_FILE, runId: 'a1b2c3', after: Date.now(), deadlineAt: Date.now() + 20, pollMs: 60000 }), /deadline/);
   });
 
@@ -172,9 +173,9 @@ describe('waiting for a scheduled run', () => {
   });
   it('waits until the request is taken, and blocks when no tick takes it', async () => {
     let polls = 0;
-    await waitForRequestTaken({ branchExists: async () => (polls += 1) < 3 } as never, 't/a1b2c3/schedule', { pollMs: 1 });
+    await waitForRequestTaken({ branchExists: async () => (polls += 1) < 3 } as never, 't/a1b2c3/schedule', { tick: async () => {}, pollMs: 1 });
     assert.equal(polls, 3);
-    await assert.rejects(waitForRequestTaken({ branchExists: async () => true } as never, 't/a1b2c3/schedule', { timeoutMs: 0, pollMs: 1 }), EnvBlockedError);
+    await assert.rejects(waitForRequestTaken({ branchExists: async () => true } as never, 't/a1b2c3/schedule', { tick: async () => {}, timeoutMs: 0, pollMs: 1 }), EnvBlockedError);
   });
 
   it('returns the completed scheduled run that ran a job for the run', async () => {
@@ -226,14 +227,142 @@ describe('waiting for a scheduled run', () => {
     let polls = 0;
     await waitForRequestTaken({ branchExists: async () => (polls += 1) < 4 } as never, 't/a1b2c3/schedule', { tick: async () => { ticks += 1; }, retickMs: 0, pollMs: 1 });
     assert.equal(ticks, 4);
-    await assert.rejects(waitForRequestTaken({ branchExists: async () => true } as never, 't/a1b2c3/schedule', { tick: async () => {}, timeoutMs: 0, pollMs: 1 }), /no tick started by hand took it/);
+    await assert.rejects(waitForRequestTaken({ branchExists: async () => true } as never, 't/a1b2c3/schedule', { tick: async () => {}, timeoutMs: 0, pollMs: 1 }), /no tick took it/);
+  });
+});
+
+describe('GitHub\'s latest tick of the installed scheduler', () => {
+  const NOW = Date.parse('2026-12-09T12:00:00Z');
+  const INSTALLED_AT = '2026-12-08T21:51:42Z';
+  const at = (iso: string) => iso;
+  // Newest first, as GitHub lists them.
+  const sandbox = (runs: Array<{ id: number; status: string; created_at: string }>, requestJob: Record<number, string | null>, options: { installedAt?: string | null; installed?: string; state?: string } = {}) => {
+    const reads = { jobs: [] as number[], ticks: 0 };
+    const rest = {
+      fileText: async (path: string) => {
+        assert.equal(path, `.github/workflows/${SCHEDULER_FILE}`);
+        return options.installed ?? 'installed rendering';
+      },
+      workflowState: async () => options.state ?? 'active',
+      request: async (method: string, path: string) => {
+        assert.equal(method, 'GET');
+        assert.equal(path, `/commits?path=${encodeURIComponent(`.github/workflows/${SCHEDULER_FILE}`)}&per_page=1`);
+        return options.installedAt === null ? [] : [{ commit: { committer: { date: options.installedAt ?? INSTALLED_AT } } }];
+      },
+      workflowFileRuns: async (file: string, event: string) => {
+        assert.equal(file, SCHEDULER_FILE);
+        assert.equal(event, 'schedule');
+        reads.ticks += 1;
+        return runs.map((run) => ({ ...run, event: 'schedule', conclusion: null }));
+      },
+      runJobs: async (id: number) => {
+        reads.jobs.push(id);
+        return [{ name: 'request', conclusion: requestJob[id] ?? null }, { name: 'sync', conclusion: 'skipped' }];
+      },
+    };
+    return { rest: rest as never, reads };
+  };
+
+  it('is the newest finished tick since the install whose request job succeeded', async () => {
+    const { rest, reads } = sandbox([
+      { id: 6, status: 'in_progress', created_at: at('2026-12-09T11:00:00Z') },
+      { id: 5, status: 'completed', created_at: at('2026-12-09T10:00:00Z') },
+      { id: 4, status: 'completed', created_at: at('2026-12-09T09:00:00Z') },
+      { id: 3, status: 'completed', created_at: at('2026-12-09T08:00:00Z') },
+    ], { 5: 'cancelled', 4: 'failure', 3: 'success' });
+    const ticks = await latestScheduleTick(rest, SCHEDULER_FILE, NOW);
+    assert.equal(ticks.tick?.id, 3);
+    assert.deepEqual(ticks.failed.map((run) => run.id), [4]);
+    assert.equal(ticks.installedAt, INSTALLED_AT);
+    // A running tick is passed over without reading its jobs.
+    assert.deepEqual(reads.jobs, [5, 4, 3]);
   });
 
-  it('starts a tick by hand only when asked', () => {
-    assert.equal(scheduleTick({}), 'schedule');
-    assert.equal(scheduleTick({ [SCHEDULE_TICK_ENV]: '' }), 'schedule');
-    assert.equal(scheduleTick({ [SCHEDULE_TICK_ENV]: 'dispatch' }), 'workflow_dispatch');
-    assert.throws(() => scheduleTick({ [SCHEDULE_TICK_ENV]: 'schedule' }), /must be empty or "dispatch"/);
+  it('leaves out ticks from before the install or older than the proof window', async () => {
+    const before = sandbox([{ id: 2, status: 'completed', created_at: at('2026-12-08T13:31:00Z') }], { 2: 'success' });
+    assert.deepEqual(await latestScheduleTick(before.rest, SCHEDULER_FILE, NOW), { failed: [], installedAt: INSTALLED_AT });
+    assert.deepEqual(before.reads.jobs, []);
+    const stale = sandbox([{ id: 2, status: 'completed', created_at: at('2026-12-01T13:31:00Z') }], { 2: 'success' }, { installedAt: '2026-11-30T00:00:00Z' });
+    assert.equal((await latestScheduleTick(stale.rest, SCHEDULER_FILE, NOW)).tick, undefined);
+    const none = sandbox([], {}, { installedAt: null });
+    assert.deepEqual(await latestScheduleTick(none.rest, SCHEDULER_FILE, NOW), { failed: [] });
+    assert.equal(none.reads.ticks, 0);
+  });
+
+  it('names a scheduler that cannot take a request', async () => {
+    assert.equal(await schedulerBlocker(sandbox([], {}).rest, SCHEDULER_FILE, 'installed rendering'), undefined);
+    assert.match((await schedulerBlocker(sandbox([], {}, { installed: 'earlier rendering' }).rest, SCHEDULER_FILE, 'installed rendering'))!, /holds another .*scheduler --install/);
+    assert.match((await schedulerBlocker(sandbox([], {}, { state: 'disabled_manually' }).rest, SCHEDULER_FILE, 'installed rendering'))!, /is disabled_manually, not active/);
+  });
+});
+
+describe('checking the scheduler before a run asks it for a sync', () => {
+  const withActionSha = async (body: () => Promise<void>) => {
+    const saved = process.env[ACTION_SHA_ENV];
+    process.env[ACTION_SHA_ENV] = SHA;
+    try { await body(); } finally {
+      if (saved === undefined) delete process.env[ACTION_SHA_ENV]; else process.env[ACTION_SHA_ENV] = saved;
+    }
+  };
+  const recent = new Date(Date.now() - 60 * 60_000).toISOString();
+  const sandbox = (requestJob: string | undefined, installed = renderScheduler(readTemplate(WORKFLOW_FILES.sync), SHA)) => {
+    const reads = { ticks: 0 };
+    const rest = {
+      fileText: async () => installed,
+      workflowState: async () => 'active',
+      request: async () => [{ commit: { committer: { date: new Date(Date.now() - 2 * 60 * 60_000).toISOString() } } }],
+      workflowFileRuns: async () => {
+        reads.ticks += 1;
+        return requestJob === undefined ? [] : [{ id: 2, status: 'completed', conclusion: requestJob, event: 'schedule', head_sha: 'b'.repeat(40), created_at: recent }];
+      },
+      runJobs: async () => [{ name: 'request', conclusion: requestJob }],
+    };
+    return { rest: rest as never, reads };
+  };
+  const dirs: string[] = [];
+  after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
+  // A scenario proves GitHub's schedule by asserting it, as L2-37 does.
+  const context = (proves = true) => {
+    const runDir = mkdtempSync(join(tmpdir(), 'schedule-tick-'));
+    dirs.push(runDir);
+    return {
+      runDir,
+      observations: new Map<string, unknown>(),
+      scenario: { checks: { assertions: proves ? [{ subject: 'workflows.scheduleProven', operator: 'equal', expected: true }] : [] } },
+    } as unknown as RunContext;
+  };
+
+  it('keeps the tick it proves once, in the observations and the run folder', async () => {
+    await withActionSha(async () => {
+      const ctx = context();
+      const { rest, reads } = sandbox('success');
+      await checkScheduler(ctx, rest);
+      await checkScheduler(ctx, rest);
+      assert.equal(reads.ticks, 1);
+      const kept = ctx.observations.get('workflows.scheduleTick') as Record<string, unknown>;
+      assert.equal(kept['id'], 2);
+      assert.equal(kept['event'], 'schedule');
+      assert.equal(kept['requestJob'], 'success');
+      assert.deepEqual(JSON.parse(readFileSync(join(ctx.runDir, 'schedule-tick.json'), 'utf8')), JSON.parse(JSON.stringify(kept)));
+    });
+  });
+
+  it('blocks without a tick and fails on a tick whose request job failed', async () => {
+    await withActionSha(async () => {
+      await assert.rejects(checkScheduler(context(), sandbox(undefined).rest), (error: Error) => error instanceof EnvBlockedError && /scheduler --check/.test(error.message));
+      await assert.rejects(checkScheduler(context(), sandbox('failure').rest), (error: Error) => !(error instanceof EnvBlockedError) && /request job failed \(runs 2\)/.test(error.message));
+    });
+  });
+
+  it('reads no tick for a scenario that does not assert GitHub\'s schedule, but still checks the install', async () => {
+    await withActionSha(async () => {
+      const ctx = context(false);
+      const { rest, reads } = sandbox(undefined);
+      await checkScheduler(ctx, rest);
+      assert.equal(reads.ticks, 0);
+      assert.equal(ctx.observations.has('workflows.scheduleTick'), false);
+      await assert.rejects(checkScheduler(context(false), sandbox(undefined, 'earlier rendering').rest), /scheduler --install/);
+    });
   });
 });
 

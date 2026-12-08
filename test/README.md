@@ -437,7 +437,6 @@ environment wins. Values are never written to a report or a log.
 | `MDBISYNC_TEST_SANDBOX_GIT_URL` | optional | where Git reads and pushes instead, for example a local mirror |
 | `SYNC_APP_CLIENT_ID` and the App's private key (`SYNC_APP_PRIVATE_KEY`, `SYNC_APP_PRIVATE_KEY_FILE`, or `sync-app.pem` in the configuration folder) | `actions` mode; optional for `local` | a GitHub App installed on the test repository; without it, local runs use your Git credential for the repository |
 | `MDBISYNC_TEST_ACTION_SHA` | `actions` mode and `scheduler`; environment only, not read from `secrets.env` | the full commit SHA of the release under test, which every workflow runs instead of the version the templates pin; unset, an `actions` scenario is env-blocked before it installs anything and `scheduler` stops, since the pin can be an older release than the templates' inputs |
-| `MDBISYNC_TEST_SCHEDULE_TICK` | optional, `actions` mode; environment only | `dispatch` starts the scheduled sync workflow by hand instead of waiting for GitHub's schedule (see below) |
 
 The test workspace needs two teams with the keys `ENG` and `DOCS`; the
 corpus's folders map to them. The free plan is enough, with two limits to
@@ -474,14 +473,24 @@ uploaded:
   it or `MDBISYNC_TEST_ACTION_SHA` changes, with `node test/e2e/harness/cli.ts scheduler --install`
   (without `--install` it prints the file). A run never changes the default
   branch: when the workflow there is missing, differs or is disabled, the
-  scenario is env-blocked with that reason. GitHub may start a tick late or
-  skip it; a request no tick takes within an hour blocks the run. Where
-  GitHub starts no schedule at all, `MDBISYNC_TEST_SCHEDULE_TICK=dispatch`
-  (environment only) makes the harness dispatch the workflow on the default
-  branch right after the request, and again every five minutes while the
-  request waits: a tick by hand that runs the same jobs and
-  is recorded as `workflow_dispatch`, so a scenario that asserts the
-  `schedule` event still fails.
+  scenario is env-blocked with that reason. GitHub starts the schedule
+  only a few times a day, hours apart, so a run does not wait for it: the
+  harness dispatches the workflow on the default branch right after the
+  request, and again every five minutes while the request waits (a request
+  no tick takes within an hour blocks the run). That tick by hand runs the
+  same jobs and is recorded as `workflow_dispatch`; when GitHub's own tick
+  takes the request first, it is recorded as `schedule`. A scenario that
+  asserts `workflows.scheduleProven` (L2-37) proves GitHub's trigger from
+  its latest tick instead: before its first write, the run looks for a
+  completed `schedule` run of the workflow created since the commit that
+  last changed its file and within the last 48 hours, whose request job
+  succeeded, and keeps it in the run folder as `schedule-tick.json`.
+  Without one the run is env-blocked; when the only such ticks have a
+  failed request job, it fails. After a fresh install, wait for GitHub's
+  first tick: `node test/e2e/harness/cli.ts scheduler --check` prints it,
+  or exits 1 while there is none. A tick of GitHub's that waits behind a
+  long sync can be replaced by a tick by hand and cancelled, which only
+  delays the proof to GitHub's next tick.
 
 `node test/e2e/harness/cli.ts dispatch-check` checks the dispatch script
 of `docs/own-scheduler.md` against the test repository. It takes the

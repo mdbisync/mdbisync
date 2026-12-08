@@ -37,7 +37,7 @@ export const RUN_WAIT_MS = 30 * 60_000;
 export const RUN_APPEAR_MS = 5 * 60_000;
 export const POLL_MS = 10_000;
 
-/** How long a run's request may wait for a scheduled run to take it: GitHub starts schedules late, and may skip a tick. */
+/** How long a run's request may wait for a scheduled run to take it: the runner may be busy, and a tick serves one request. */
 export const SCHEDULE_TAKE_MS = 60 * 60_000;
 /** How often a tick by hand is started again while the request waits: a newer pending tick cancels an older one, and a tick serves one request. */
 export const RETICK_MS = 5 * 60_000;
@@ -112,28 +112,77 @@ export async function waitForRun(rest: SandboxRest, options: WaitOptions): Promi
 
 /**
  * Waits until a scheduled run takes the run's request (its branch is gone).
- * `tick`, when given, starts a tick by hand now and again every `retickMs`
- * while the request waits. A request no tick took within `timeoutMs` blocks
- * the run.
+ * `tick` starts a tick by hand now and again every `retickMs` while the
+ * request waits: a newer pending tick replaces an older one, and a tick
+ * serves one request. GitHub's own tick may take it first. A request no tick
+ * took within `timeoutMs` blocks the run.
  */
-export async function waitForRequestTaken(rest: SandboxRest, branch: string, options: { tick?: () => Promise<void>; retickMs?: number; timeoutMs?: number; pollMs?: number; deadlineAt?: number } = {}): Promise<void> {
+export async function waitForRequestTaken(rest: SandboxRest, branch: string, options: { tick: () => Promise<void>; retickMs?: number; timeoutMs?: number; pollMs?: number; deadlineAt?: number }): Promise<void> {
   const started = Date.now();
   const timeoutMs = options.timeoutMs ?? SCHEDULE_TAKE_MS;
   let ticked = -Infinity;
   const deadline = Math.min(started + timeoutMs, options.deadlineAt ?? Infinity);
   for (;;) {
-    if (Date.now() >= deadline) throw new EnvBlockedError(`scheduled request wait reached its deadline (${options.tick === undefined ? 'no scheduled tick took it' : 'no tick started by hand took it'})`);
-    if (options.tick !== undefined && Date.now() - ticked >= (options.retickMs ?? RETICK_MS)) {
+    if (Date.now() >= deadline) throw new EnvBlockedError('scheduled request wait reached its deadline (no tick took it)');
+    if (Date.now() - ticked >= (options.retickMs ?? RETICK_MS)) {
       ticked = Date.now();
       await options.tick();
     }
     if (!(await rest.branchExists(branch))) return;
     if (Date.now() - started > timeoutMs) {
-      const cause = options.tick === undefined ? 'GitHub started no tick of the schedule, or the runner was busy' : 'no tick started by hand took it: the runner was busy, or other requests went first';
-      throw new EnvBlockedError(`no scheduled run took the run's request within ${Math.round(timeoutMs / 60_000)} minutes (${cause})`);
+      throw new EnvBlockedError(`no scheduled run took the run's request within ${Math.round(timeoutMs / 60_000)} minutes (no tick took it: the runner was busy, or other requests went first)`);
     }
     await sleep(Math.max(0, Math.min(options.pollMs ?? POLL_MS, deadline - Date.now())));
   }
+}
+
+/** How old GitHub's latest tick may be: it ticks a few times a day, so an older one no longer shows that it still does. */
+export const SCHEDULE_PROOF_MAX_AGE_MS = 48 * 60 * 60_000;
+
+/** Why the sandbox's scheduled workflow `workflow` cannot take a run's request: not the rendering `wanted`, or not active. */
+export async function schedulerBlocker(rest: SandboxRest, workflow: string, wanted: string): Promise<string | undefined> {
+  const installed = await rest.fileText(`.github/workflows/${workflow}`);
+  if (installed !== wanted) {
+    return `the sandbox's default branch holds ${installed === undefined ? 'no' : 'another'} ${workflow} than the sync template's for the release under test; install it with \`node test/e2e/harness/cli.ts scheduler --install\``;
+  }
+  const state = await rest.workflowState(workflow);
+  return state === 'active' ? undefined : `the sandbox's scheduled workflow ${workflow} is ${state ?? 'not registered'}, not active`;
+}
+
+export interface ScheduleTicks {
+  /** GitHub's newest tick of the installed workflow whose `request` job succeeded. */
+  tick?: WorkflowRun;
+  /** Ticks in the same window whose `request` job failed: a defect of the workflow, not a missing tick. */
+  failed: WorkflowRun[];
+  /** When the default branch's commit that last changed the workflow file was made. */
+  installedAt?: string;
+}
+
+/**
+ * GitHub's own ticks of the scheduled workflow `workflow` as installed now
+ * (check `schedulerBlocker` first): its `schedule` runs created since the
+ * commit that last changed the file and within SCHEDULE_PROOF_MAX_AGE_MS.
+ * GitHub starts the sandbox's schedule only a few times a day, so a run
+ * proves the `schedule` trigger from the latest real tick instead of waiting
+ * hours for the next one. A tick cancelled before its `request` job ended
+ * (a newer tick replaced it while it waited) proves nothing either way.
+ */
+export async function latestScheduleTick(rest: SandboxRest, workflow: string, now = Date.now()): Promise<ScheduleTicks> {
+  const path = `.github/workflows/${workflow}`;
+  const [install] = await rest.request<Array<{ commit: { committer: { date: string } | null } }>>('GET', `/commits?path=${encodeURIComponent(path)}&per_page=1`);
+  const installedAt = install?.commit.committer?.date;
+  if (installedAt === undefined) return { failed: [] };
+  const since = Math.max(Date.parse(installedAt), now - SCHEDULE_PROOF_MAX_AGE_MS);
+  const failed: WorkflowRun[] = [];
+  // Newest first.
+  for (const run of await rest.workflowFileRuns(workflow, 'schedule')) {
+    if (Date.parse(run.created_at) < since) break;
+    if (run.status !== 'completed') continue;
+    const request = (await rest.runJobs(run.id)).find((job) => job.name === REQUEST_JOB);
+    if (request?.conclusion === 'success') return { tick: run, failed, installedAt };
+    if (request?.conclusion === 'failure') failed.push(run);
+  }
+  return { failed, installedAt };
 }
 
 /**

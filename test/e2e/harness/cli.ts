@@ -10,9 +10,11 @@
 //        takes up a run held for its UI steps with the UI session's answers
 //   node test/e2e/harness/cli.ts read-bodies <run folder> [--paths path/to/a.md,path/to/b.md]
 //        writes read-bodies.json using the run's original state directory and Linear app
-//   node test/e2e/harness/cli.ts scheduler [--install]
+//   node test/e2e/harness/cli.ts scheduler [--install | --check]
 //        prints the sandbox's scheduled sync workflow for the release under test; --install commits it
-//        to the sandbox's default branch (workflow-files.ts, renderScheduler)
+//        to the sandbox's default branch (workflow-files.ts, renderScheduler); --check prints GitHub's
+//        latest schedule tick of that install as JSON, exit 0, or exit 1 when it has none (workflows.ts,
+//        latestScheduleTick): until then a scenario that asserts workflows.scheduleProven is env-blocked
 //   node test/e2e/harness/cli.ts format-probe [--install]
 //        prints the format probe's daily drift workflow (test/probe/drift-workflow.yml);
 //        --install commits it to the sandbox's default branch as format-probe.yml
@@ -74,13 +76,14 @@ import { EnvBlockedError, gateExitCode, loadExpectedRed } from './results.ts';
 import { requireLiveConfig, runScenarios, skippedResult } from './runner.ts';
 import { Sandbox } from './sandbox.ts';
 import { loadScenarios, selectScenarios } from './spec.ts';
-import { actionShaUnderTest, requiredActionSha, scheduleTick } from './steps.ts';
+import { actionShaUnderTest, requiredActionSha } from './steps.ts';
 import { sweep } from './sweeper.ts';
 import { parseUiAnswers, renderUiChecklist } from './ui-checklist.ts';
 import { OwnershipLedger, ownedRuns } from './ownership.ts';
 import { loadHeldRun } from './held-run.ts';
 import { recordUiResult, reportDirOf, reportEntry, takeUpHeldRun } from './ui-result.ts';
 import { readTemplate, renderScheduler, SCHEDULER_FILE, WORKFLOW_FILES } from './workflow-files.ts';
+import { latestScheduleTick, schedulerBlocker, workflowEvidence } from './workflows.ts';
 import { runGit, walkthrough } from './walkthrough.ts';
 import { readHeldBodies } from './read-bodies.ts';
 import { failsRead, formatProbeWorkflow, FORMAT_PROBE_FILE, readSandboxWorkflows, removalRefusal } from './sandbox-workflows.ts';
@@ -106,6 +109,7 @@ async function main(argv: string[]): Promise<number> {
       'evidence-dir': { type: 'string' },
       defer: { type: 'string' },
       install: { type: 'boolean' },
+      check: { type: 'boolean' },
       'keep-run': { type: 'boolean' },
       'with-workflow': { type: 'boolean' },
       paths: { type: 'string' },
@@ -146,12 +150,29 @@ async function main(argv: string[]): Promise<number> {
 
   if (command === 'scheduler') {
     const text = renderScheduler(readTemplate(WORKFLOW_FILES.sync), requiredActionSha());
-    if (values.install !== true) {
+    if (values.install === true && values.check === true) throw new Error('scheduler takes --install or --check, not both');
+    if (values.install !== true && values.check !== true) {
       process.stdout.write(text);
       return 0;
     }
     requireLiveConfig(config);
     const rest = new SandboxRest(config, (await githubToken(config, 'actions')).token);
+    if (values.check === true) {
+      const blocker = await schedulerBlocker(rest, SCHEDULER_FILE, text);
+      if (blocker !== undefined) {
+        log(blocker);
+        return 1;
+      }
+      const { tick, failed, installedAt } = await latestScheduleTick(rest, SCHEDULER_FILE);
+      if (tick === undefined) {
+        log(failed.length > 0
+          ? `GitHub ran ${SCHEDULER_FILE} on its schedule, but its request job failed (runs ${failed.map((run) => run.id).join(', ')})`
+          : `GitHub has not run ${SCHEDULER_FILE} on its schedule since its install (${installedAt ?? 'unknown'}) or within the proof window`);
+        return 1;
+      }
+      process.stdout.write(`${JSON.stringify({ ...workflowEvidence(tick), installedAt }, null, 2)}\n`);
+      return 0;
+    }
     const path = `.github/workflows/${SCHEDULER_FILE}`;
     if ((await rest.fileText(path)) === text) {
       log(`${path} on the default branch is already this rendering`);
@@ -366,7 +387,6 @@ async function main(argv: string[]): Promise<number> {
     if (command === 'run') {
       // Settings read only deep in a step are checked before anything runs.
       actionShaUnderTest();
-      scheduleTick();
       const outDir = out ?? join(REPO_ROOT, 'test/e2e/out', harnessRunId);
       const deferred = new Set(list(values.defer) ?? []);
       const apps: App[] = (scenarios.some((scenario) => scenario.setup.state !== 'offline') ? config.linearApps : []).map((app) => ({
@@ -436,7 +456,7 @@ async function main(argv: string[]): Promise<number> {
       return gateExitCode([result], log);
     }
 
-    process.stdout.write('Usage: cli.ts run|plan|sweep|recover|checklist|ui-result|read-bodies|scheduler|format-probe|workflows|dispatch-check|walkthrough [--ids ...] [--levels ...] [--slices ...] [--modes ...] [--install] [--remove <file>]\n');
+    process.stdout.write('Usage: cli.ts run|plan|sweep|recover|checklist|ui-result|read-bodies|scheduler|format-probe|workflows|dispatch-check|walkthrough [--ids ...] [--levels ...] [--slices ...] [--modes ...] [--install] [--check] [--remove <file>]\n');
     return command === 'help' ? 0 : 2;
   } finally {
     try { await shared?.store.close?.(); }

@@ -35,7 +35,7 @@ import { CorpusMissingError, hookEnv, installHooks, Sandbox } from './sandbox.ts
 import { provisionHookNpm } from './hook-npm.ts';
 import { PRE_COMMIT_CONFIG } from '../../../src/setup/hooks.ts';
 import { levelOf, type Scenario } from './spec.ts';
-import { requiredActionSha, RUN_REFS, runStep, settleFollowUpRuns } from './steps.ts';
+import { checkScheduler, provesSchedule, requiredActionSha, RUN_REFS, runStep, settleFollowUpRuns } from './steps.ts';
 import { openSetupConflict, prepareFixtures, publishesCheckWorkflow, UNSAFE_TITLES, type FixtureTools } from './fixtures.ts';
 import { documentId, projectFolders, targetPath } from './step-helpers.ts';
 import { BEFORE_VIEW, takeStartView, encodeTitlePath } from './subjects.ts';
@@ -355,6 +355,11 @@ async function setupLive(ctx: RunContext, deps: RunnerDeps, appName: string, loc
   }
   const sandbox = new Sandbox({ url: config.gitUrl, token: token.token, ...(token.getToken === undefined ? {} : { getToken: token.getToken }), stateDir: deps.stateDir, runId: ctx.names.runId });
   ctx.sandbox = sandbox;
+  if (ctx.scenario.mode === 'actions' && provesSchedule(ctx.scenario)) {
+    // Read only, before the run's first write: a run that cannot prove GitHub's schedule creates nothing.
+    ctx.phase('scheduler');
+    await checkScheduler(ctx, new SandboxRest(config, token.getToken ?? token.token));
+  }
   ctx.phase('sandbox cache');
   await sandbox.refreshCache();
   let manifest: Manifest;

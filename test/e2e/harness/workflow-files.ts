@@ -172,7 +172,7 @@ function guarded(guard: string, condition: unknown): string {
 // template's steps for that run's branches, state refs and concurrency group.
 // A tick without a request runs only the `request` job. A dispatch of the
 // workflow on the default branch is a tick by hand: the same jobs, under its
-// own event (steps.ts, scheduleTick). The workflow is
+// own event (steps.ts, requestScheduledRun). The workflow is
 // installed once, by hand (`cli.ts scheduler --install`); a run never changes
 // the default branch, and refuses to ask a scheduled workflow that is not
 // this template's rendering for the release under test.

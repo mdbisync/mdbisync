@@ -2265,6 +2265,10 @@ export const SUBJECTS: Record<string, Compute> = {
     return current === undefined ? null : checksOf(env.ctx, current.head.sha);
   },
   'workflows.events': async (env) => sorted(new Set(((env.ctx.observations.get('workflows.runs') as Array<{ event: string }> | undefined) ?? []).map((run) => run.event))),
+  // GitHub's own schedule started the sandbox's scheduled workflow as installed for this run: its tick took the
+  // run's request, or its latest tick ran that rendering before the run (steps.ts, checkScheduler).
+  'workflows.scheduleProven': async (env) => env.ctx.observations.has('workflows.scheduleTick')
+    || ((env.ctx.observations.get('workflows.runs') as Array<{ event: string }> | undefined) ?? []).some((run) => run.event === 'schedule'),
   // Who authenticated the pushes of the sync's commits, from GitHub's own records, never from a commit's author:
   // the engine writes that name itself, whatever credential pushes. 'app-bot' means the App the harness and the
   // workflows hold (its exact bot login, not any `[bot]` such as the job's own token) wrote every one of the sync's

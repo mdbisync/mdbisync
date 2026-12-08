@@ -84,9 +84,13 @@
         "operator": "contains-all",
         "expected": [
           "push",
-          "workflow_dispatch",
-          "schedule"
+          "workflow_dispatch"
         ]
+      },
+      {
+        "subject": "workflows.scheduleProven",
+        "operator": "equal",
+        "expected": true
       },
       {
         "subject": "runs.1.writes.pullRequests.opened",
