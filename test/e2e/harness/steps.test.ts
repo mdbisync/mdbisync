@@ -3574,7 +3574,7 @@ describe('subjects', () => {
     };
     try {
       const outcomes = await runChecks(ctx);
-      assert.deepEqual(outcomes.map((outcome) => [outcome.name, outcome.ok]), [['I6', false], ['I8', true], ['documents.duplicateCount', true], ['runs.0.summary.code', false]]);
+      assert.deepEqual(outcomes.map((outcome) => [outcome.name, outcome.ok]), [['I6', false], ['I8', true], ['standing.oneMergeBase', true], ['documents.duplicateCount', true], ['runs.0.summary.code', false]]);
       assert.match(outcomes[0]?.detail ?? '', /not implemented: sync/);
     } finally {
       INVARIANT_CHECKS.I6 = original;

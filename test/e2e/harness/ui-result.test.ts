@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { countAppRequest } from './app-reads.ts';
+import { ONE_MERGE_BASE } from './checks.ts';
 import type { TestConfig } from './config.ts';
 import { runSecrets, type EditRecord, type LiveWorld, type RunContext } from './context.ts';
 import { maskError } from './engine.ts';
@@ -480,7 +481,7 @@ describe('ui-result', () => {
     assert.ok(outcome.state === 'done');
     const { result } = outcome;
     assert.equal(result.result, 'pass', result.reason);
-    assert.deepEqual(result.checks.map((check) => check.name), ANSWERED_VALUES.map(([name]) => name));
+    assert.deepEqual(result.checks.map((check) => check.name), [ONE_MERGE_BASE, ...ANSWERED_VALUES.map(([name]) => name)]);
     assert.ok(result.checks.every((check) => check.ok));
     assert.deepEqual(result.cleanup, { ok: true });
     assert.equal(result.engineRequests, 1, 'I9 counts the requests made before the hold');
@@ -522,7 +523,7 @@ describe('ui-result', () => {
     assert.ok(outcome.state === 'done');
     assert.equal(outcome.result.result, 'fail');
     assert.match(outcome.result.reason ?? '', /checks failed: ui\.markColor/);
-    assert.equal(outcome.result.checks.length, 5);
+    assert.equal(outcome.result.checks.length, 6);
     assert.deepEqual(outcome.result.checks.filter((check) => !check.ok).map((check) => check.name), ['ui.markColor']);
   });
 

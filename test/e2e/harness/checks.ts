@@ -1459,15 +1459,22 @@ export async function commentsOf(
   }
 }
 
-/** The run's branches and state refs on the sandbox: ref → commit. */
-export async function snapshotRefs(ctx: RunContext): Promise<Record<string, string>> {
+/** The run's branches and state refs on the sandbox (ref → commit), and its tracked branch's commit apart, null when it has none. */
+async function readRunRefs(ctx: RunContext): Promise<{ snapshot: Record<string, string>; tracked: string | null }> {
   const world = ctx.live;
-  if (world === null) return {};
-  const refs = await world.sandbox.runRefs();
-  const snapshot = Object.fromEntries(refs.filter((ref) => ref.runId === ctx.names.runId && ref.ref !== `refs/heads/${ctx.names.trackedBranch}`).map((ref) => [ref.ref, ref.oid]));
+  if (world === null) return { snapshot: {}, tracked: null };
+  const own = (await world.sandbox.runRefs()).filter((ref) => ref.runId === ctx.names.runId);
+  const trackedRef = `refs/heads/${ctx.names.trackedBranch}`;
+  const snapshot = Object.fromEntries(own.filter((ref) => ref.ref !== trackedRef).map((ref) => [ref.ref, ref.oid]));
+  const tracked = own.find((ref) => ref.ref === trackedRef)?.oid ?? null;
   // Evidence only: a commit not kept leaves I4 to fetch it as before, so a failure here never fails the run.
-  await keepSeenCommits(world.sandbox, snapshot).catch((error: unknown) => ctx.log(`ref snapshot: commits not kept in the sandbox cache: ${(error as Error).message}`));
-  return snapshot;
+  await keepSeenCommits(world.sandbox, tracked === null ? snapshot : { ...snapshot, [trackedRef]: tracked }).catch((error: unknown) => ctx.log(`ref snapshot: commits not kept in the sandbox cache: ${(error as Error).message}`));
+  return { snapshot, tracked };
+}
+
+/** The run's branches and state refs on the sandbox, without its tracked branch: ref → commit. */
+export async function snapshotRefs(ctx: RunContext): Promise<Record<string, string>> {
+  return (await readRunRefs(ctx)).snapshot;
 }
 
 /**
@@ -1477,23 +1484,81 @@ export async function snapshotRefs(ctx: RunContext): Promise<Record<string, stri
  */
 export const REF_HISTORY_TIMES = 'refHistory.times';
 
-/** Starts `refHistory` (and `REF_HISTORY_TIMES`) afresh with a snapshot taken now. */
+/**
+ * Beside each `refHistory` snapshot, the tracked branch's commit read with
+ * it, null when there was none. `refHistory` leaves the tracked branch out:
+ * people's pushes move it, which I4 does not judge.
+ */
+export const REF_HISTORY_TRACKED = 'refHistory.tracked';
+
+/** Starts `refHistory` (and `REF_HISTORY_TIMES` and `REF_HISTORY_TRACKED`) afresh with a snapshot taken now. */
 export async function startRefHistory(ctx: RunContext): Promise<void> {
   ctx.observations.set('refHistory', []);
   ctx.observations.set(REF_HISTORY_TIMES, []);
+  ctx.observations.set(REF_HISTORY_TRACKED, []);
   await recordRefs(ctx);
 }
 
-/** Adds a snapshot taken now to `refHistory`, with the time it was taken. */
+/** Adds a snapshot taken now to `refHistory`, with the time it was taken and the tracked branch's commit. */
 export async function recordRefs(ctx: RunContext): Promise<void> {
   const at = Date.now();
-  const snapshot = await snapshotRefs(ctx);
+  const { snapshot, tracked } = await readRunRefs(ctx);
   const history = (ctx.observations.get('refHistory') as Array<Record<string, string>> | undefined) ?? [];
   const times = (ctx.observations.get(REF_HISTORY_TIMES) as number[] | undefined) ?? [];
+  const trackedTips = (ctx.observations.get(REF_HISTORY_TRACKED) as Array<string | null> | undefined) ?? [];
+  // A history begun without tracked tips (a run held before they were recorded) keeps its pairs aligned.
+  while (trackedTips.length < history.length) trackedTips.push(null);
   history.push(snapshot);
   times.push(at);
+  trackedTips.push(tracked);
   ctx.observations.set('refHistory', history);
   ctx.observations.set(REF_HISTORY_TIMES, times);
+  ctx.observations.set(REF_HISTORY_TRACKED, trackedTips);
+}
+
+/** The name of the standing check that every sync pull request head shares one merge base with the tracked branch. */
+export const ONE_MERGE_BASE = 'standing.oneMergeBase';
+
+/**
+ * The standing check of every scenario: at each `refHistory` snapshot (after
+ * every step and follow-up run), a sync branch the tracked branch has not
+ * taken in yet shares exactly one merge base with the tracked branch. More
+ * than one (a criss-cross) is a conflict for GitHub, though git merges it,
+ * and GitHub runs no pull request checks on it, so the pull request waits
+ * for good. A scenario that never had a sync branch passes it. A pair whose
+ * commits the sandbox cache cannot read, even after fetching them again, is
+ * logged and left out, as I4 leaves out moves it cannot read: a missing
+ * commit never stops the other checks.
+ */
+export async function oneMergeBase(ctx: RunContext): Promise<CheckOutcome> {
+  const world = ctx.live;
+  if (world === null) return ok(ONE_MERGE_BASE);
+  const history = (ctx.observations.get('refHistory') as Array<Record<string, string>> | undefined) ?? [];
+  const trackedTips = (ctx.observations.get(REF_HISTORY_TRACKED) as Array<string | null> | undefined) ?? [];
+  const syncRef = `refs/heads/${ctx.names.syncBranch}`;
+  const git = world.sandbox.cache;
+  const seen = new Set<string>();
+  // Snapshot 0 is the one before the first step; one follows every step and every follow-up run.
+  const where = (index: number) => `at ref snapshot ${index} of ${history.length - 1}`;
+  for (const [index, snapshot] of history.entries()) {
+    const head = snapshot[syncRef];
+    const tracked = trackedTips[index];
+    if (head === undefined || tracked === undefined || tracked === null || seen.has(`${head} ${tracked}`)) continue;
+    seen.add(`${head} ${tracked}`);
+    let bases: number;
+    try {
+      // Commits the snapshot could not keep are fetched again while the remote still has them.
+      await keepSeenCommits(world.sandbox, { head, tracked }).catch(() => undefined);
+      if ((await git.run(['merge-base', '--is-ancestor', head, tracked], { okCodes: [0, 1] })).code === 0) continue;
+      // Exit 1 with no output: no common base at all, which GitHub cannot merge either.
+      bases = (await git.run(['merge-base', '--all', tracked, head], { okCodes: [0, 1] })).stdout.toString('utf8').split('\n').filter(Boolean).length;
+    } catch (error) {
+      ctx.log(`${ONE_MERGE_BASE} ${where(index)}: the sync branch ${head} and the tracked branch ${tracked} could not be read, so this pair is left out: ${(error as Error).message}`);
+      continue;
+    }
+    if (bases !== 1) return bad(ONE_MERGE_BASE, `${where(index)}: the sync branch ${head} has ${bases} merge bases with the tracked branch ${tracked}`);
+  }
+  return ok(ONE_MERGE_BASE);
 }
 
 /**
@@ -1575,6 +1640,8 @@ export async function runChecks(ctx: RunContext): Promise<CheckOutcome[]> {
       else throw error;
     }
   }
+  // Every scenario, whatever invariants it declares: no sync branch ever waited with a criss-cross.
+  outcomes.push(await oneMergeBase(ctx));
   // I6 ran the sync once more: assertions read the world as it is now.
   refreshView(ctx);
   for (const assertion of ctx.scenario.checks.assertions) {

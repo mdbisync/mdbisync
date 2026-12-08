@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "id": "L4-23",
+  "slice": "mini",
+  "mode": "local",
+  "setup": {
+    "state": "converged",
+    "fixtures": [
+      "same-paragraph"
+    ],
+    "teamZoneLock": true
+  },
+  "steps": [
+    {
+      "kind": "linear",
+      "action": "edit",
+      "args": {
+        "actor": "editor-a",
+        "fixture": "same-paragraph"
+      }
+    },
+    {
+      "kind": "run",
+      "action": "sync",
+      "args": {}
+    },
+    {
+      "kind": "fault",
+      "action": "checks",
+      "args": {
+        "status": "passed"
+      }
+    },
+    {
+      "kind": "git",
+      "action": "edit",
+      "args": {
+        "fixture": "same-paragraph"
+      }
+    },
+    {
+      "kind": "linear",
+      "action": "edit",
+      "args": {
+        "actor": "editor-a",
+        "fixture": "same-paragraph"
+      }
+    },
+    {
+      "kind": "run",
+      "action": "sync",
+      "args": {}
+    },
+    {
+      "kind": "run",
+      "action": "settle",
+      "args": {}
+    }
+  ],
+  "checks": {
+    "invariants": {
+      "I1": {
+        "required": true
+      },
+      "I2": {
+        "required": true
+      },
+      "I3": {
+        "required": true
+      },
+      "I4": {
+        "required": true
+      },
+      "I5": {
+        "required": true
+      },
+      "I6": {
+        "required": true
+      },
+      "I7": {
+        "required": true
+      },
+      "I8": {
+        "required": true
+      },
+      "I9": {
+        "required": true
+      }
+    },
+    "assertions": [
+      {
+        "subject": "pullRequests.merged",
+        "operator": "same-as",
+        "expected": "pullRequests.created"
+      },
+      {
+        "subject": "pullRequests.mostMergeBases",
+        "operator": "equal",
+        "expected": 1
+      },
+      {
+        "subject": "conflicts.markCount",
+        "operator": "equal",
+        "expected": 1
+      },
+      {
+        "subject": "sides.markerSetCount",
+        "operator": "equal",
+        "expected": 2
+      },
+      {
+        "subject": "documents.allEditsPreserved",
+        "operator": "equal",
+        "expected": true
+      }
+    ]
+  }
+}

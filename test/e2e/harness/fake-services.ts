@@ -10,7 +10,7 @@ import { runCli } from '../../../src/cli.ts';
 import { INCOMPLETE_EXIT_CODE } from '../../../src/commands.ts';
 import { LinearClient, type LogEntry } from '../../../src/linear/index.ts';
 import { fakeFetch, fakeWorld, GITHUB_API, LINEAR_API, type FakeWorld, virtualCheckClock } from '../../../src/setup/test-helpers.ts';
-import { createFixture, mergeOnGitHub } from '../../../src/state/test-helpers.ts';
+import { createFixture, type Fixture, mergeOnGitHub } from '../../../src/state/test-helpers.ts';
 import { CheckpointControl } from './checkpoints.ts';
 import { recordRefs, runChecks, startRefHistory } from './checks.ts';
 import type { LiveWorld, RunContext } from './context.ts';
@@ -28,8 +28,8 @@ import { refreshView } from './subjects.ts';
 export interface FakeServiceOptions {
   /** Local fake LFS endpoint used by the engine clone. */
   lfsUrl?: string;
-  /** Adjusts the fake world before anything runs. */
-  prepare?: (world: FakeWorld) => void;
+  /** Adjusts the fake world before anything runs; `fixture` holds the remote, whose tracked branch is `trackedBranch`. */
+  prepare?: (world: FakeWorld, remote: { fixture: Fixture; trackedBranch: string }) => void;
   /** Reads the run once its checks ran, while its fixture still exists. */
   inspect?: (ctx: RunContext) => Promise<void>;
   /**
@@ -65,10 +65,12 @@ export async function runOnFakeServices(t: TestContext, scenario: Scenario, docu
     world.linear.store = (content) => content.replace(/\n+$/, '');
     // No check workflow in the tree: the head has no checks, as in the live specs.
     world.github.checks = new Map();
-    options.prepare?.(world);
+    options.prepare?.(world, { fixture, trackedBranch: names.trackedBranch });
     const transport = fakeFetch(world);
     // Per pull request: its times, taken once, and the last head seen, which GitHub keeps after the branch is deleted.
     const prTimes = new Map<number, { created: string; merged: string | null; head: string | undefined }>();
+    /** The head each pull request merged at, by number. */
+    const mergedHeads = new Map<number, string>();
     const serve = async (input: Parameters<typeof fetch>[0], init: RequestInit | undefined): Promise<Response> => {
       const url = String(input).replace('https://api.github.com', GITHUB_API);
       const intercepted = options.intercept?.(url, init);
@@ -104,9 +106,15 @@ export async function runOnFakeServices(t: TestContext, scenario: Scenario, docu
           prTimes.set(pr.number, times);
           node.merged_at = times.merged;
           node.created_at = times.created;
-          // A closed pull request's branch may be deleted: its answer keeps the last head it had.
-          const head = await fixture.remote.run(['rev-parse', '--verify', '--quiet', `refs/heads/${pr.head}`], { okCodes: [0, 1] });
-          if (head.code === 0) times.head = head.stdout.toString('utf8').trim();
+          // An open pull request's head is its branch's tip. A merged one keeps the head it merged at, and a closed
+          // one the last head it had: its branch may be deleted, or reused by a later pull request.
+          if (pr.merged && mergedHeads.has(pr.number)) times.head = mergedHeads.get(pr.number);
+          else if (pr.state === 'open' || times.head === undefined) {
+            const head = await fixture.remote.run(['rev-parse', '--verify', '--quiet', `refs/heads/${pr.head}`], { okCodes: [0, 1] });
+            if (head.code === 0) times.head = head.stdout.toString('utf8').trim();
+          }
+          // GitHub keeps each pull request's head at `refs/pull/<n>/head`, where the harness fetches it.
+          if (times.head !== undefined) await fixture.remote.run(['update-ref', `refs/pull/${pr.number}/head`, times.head]);
           node.head.sha = times.head;
         }
         return node;
@@ -114,7 +122,11 @@ export async function runOnFakeServices(t: TestContext, scenario: Scenario, docu
       return Response.json(Array.isArray(data) ? await Promise.all(data.map(enrich)) : await enrich(data), { status: response.status });
     };
     // GitHub's merge, which refuses a rename against an edit that only git's rename detection pairs.
-    world.github.merge = (pr, sha) => mergeOnGitHub(fixture, pr, sha, 'Merge the reviewed changes');
+    world.github.merge = async (pr, sha) => {
+      const merged = await mergeOnGitHub(fixture, pr, sha, 'Merge the reviewed changes');
+      if ('sha' in merged) mergedHeads.set(pr.number, sha);
+      return merged;
+    };
     const rest = new SandboxRest({ owner: 'owner', repo: 'repo' }, 'app-token', serve);
     const app = new LinearClient({ token: 'fake-token', baseUrl: LINEAR_API, fetch: serve });
     const sandbox = new Sandbox({ url: fixture.url, token: 'unused', stateDir: join(fixture.root, 'state'), runId: names.runId });

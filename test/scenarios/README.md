@@ -408,6 +408,19 @@ head builds on it; every sync pull request merges, and each merged head
 shared one merge base with the tracked branch (`pullRequests.mostMergeBases`
 is 1). Its unit counterpart is `src/sync/pull-request-continuous.test.ts`.
 
+L4-22 to L4-24 vary it. In L4-22 a person merges the sync pull request by
+hand after a git edit of another paragraph, then edits in Linear: the next
+pull request merges too. L4-23 makes the git edit in the same paragraph as
+the Linear edits: the merge carries conflict markers, which reach both sides
+once (`sides.markerSetCount` is 2) with the conflict mark set. L4-24 goes on
+from there: a person resolves the markers in Linear and the mark clears.
+
+Every scenario, whatever its assertions, also passes the standing check
+`standing.oneMergeBase`: after each step and follow-up run, a sync branch the
+tracked branch has not taken in yet shares exactly one merge base with it. A
+criss-cross is a conflict for GitHub, though git merges it, and GitHub runs
+no pull request checks on it, so that pull request would wait for good.
+
 L3-17 (renamed in Linear, edited in git) and L3-18 (moved in git, edited in
 Linear) run the same way. Their fake GitHub merges as GitHub does, without
 pairing a rename on one side with an edit on the other, so the sync pull

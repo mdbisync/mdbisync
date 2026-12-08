@@ -142,6 +142,7 @@
  "test/e2e/harness/comparison-evidence.test.ts": 1000,
  "test/e2e/harness/concurrency.test.ts": 1000,
  "test/e2e/harness/conflicted-specs.test.ts": 3000,
+ "test/e2e/harness/continuous-specs.test.ts": 60000,
  "test/e2e/harness/core.test.ts": 2000,
  "test/e2e/harness/corpus-drift.test.ts": 33000,
  "test/e2e/harness/dispatch-check.test.ts": 4000,
