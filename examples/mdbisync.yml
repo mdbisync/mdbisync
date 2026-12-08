@@ -161,7 +161,7 @@ jobs:
       # ends, and again in its post step after a failed or cancelled run.
       - name: Stage Linear's changes
         id: stage
-        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
+        uses: mdbisync/mdbisync@401b88d5696f9b1325a193b258cb871f93fd870d # v1.1.0
         with:
           operation: sync
           security-step: stage
@@ -186,7 +186,7 @@ jobs:
       # so it pushes what the hooks saw; a later change in Linear waits for
       # the next run.
       - name: Sync
-        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
+        uses: mdbisync/mdbisync@401b88d5696f9b1325a193b258cb871f93fd870d # v1.1.0
         with:
           operation: sync
           security-step: apply
