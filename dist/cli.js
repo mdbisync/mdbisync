@@ -31933,7 +31933,7 @@ function sameFile(a, b) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION2 = true ? "1.1.0" : packageJson.version;
+var VERSION2 = true ? "1.1.1-rc.1" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -32858,11 +32858,11 @@ async function createProject(client, firstId, name, teamId) {
     }
     const { projects } = await client.transport.queryLive(
       "ProjectByCreationId",
-      "query ProjectByCreationId($id: ID!) { projects(first: 1, includeArchived: true, filter: { id: { eq: $id } }) { nodes { id name } } }",
+      "query ProjectByCreationId($id: ID!) { projects(first: 1, includeArchived: true, filter: { id: { eq: $id } }) { nodes { id name archivedAt } } }",
       { id }
     );
     const existing = projects.nodes.find((project) => project.id === id);
-    if (existing === void 0 || existing.name === name) throw failure;
+    if (existing === void 0 || existing.name === name && existing.archivedAt === null) throw failure;
   }
 }
 var ProjectCreationError = class extends Error {
@@ -39597,6 +39597,7 @@ ${checksAgainTrailer(again.from)}`;
     if (merge.late === true && !await mergedHead(git, merge.sha, head)) return { ...result, code: "state-moved" };
     result.merged = merge.sha;
     result.pullRequest = null;
+    context.fetched.tracked = merge.sha;
     return result;
   } catch (error) {
     if (error instanceof UnverifiedHead) return { ...result, code: "head-unverified", unverified: error.paths, ...result.suspended === void 0 ? {} : { suspended: { ...result.suspended, code: "head-unverified", unverified: error.paths } } };
@@ -39690,6 +39691,7 @@ async function renamesSince(git, base, side) {
 async function needsTrackedMerge(git, tracked, head, noted) {
   if (await isAncestor(git, tracked, head)) return false;
   if (noted !== null && noted.head === head && CONFLICT_REFUSAL.test(noted.reason)) return true;
+  if ((await git.text(["merge-base", "--all", tracked, head])).split("\n").filter(Boolean).length > 1) return true;
   const plain = await git.run(["-c", "merge.renames=false", "merge-tree", "--write-tree", "--no-messages", tracked, head], { okCodes: [0, 1] });
   return plain.code !== 0;
 }
@@ -45463,7 +45465,7 @@ jobs:
       # it ends, and again in its post step after a failed or cancelled run.
       - name: Stage Linear's documents
         id: stage
-        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
+        uses: mdbisync/mdbisync@401b88d5696f9b1325a193b258cb871f93fd870d # v1.1.0
         with:
           operation: initial-sync
           security-step: stage
@@ -45490,7 +45492,7 @@ jobs:
       # what the hooks saw; a document they have not seen (the hooks step did
       # not run) keeps the tracked branch's version and is listed as left out.
       - name: Initial sync
-        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
+        uses: mdbisync/mdbisync@401b88d5696f9b1325a193b258cb871f93fd870d # v1.1.0
         with:
           operation: initial-sync
           security-step: apply
@@ -45664,7 +45666,7 @@ jobs:
       # ends, and again in its post step after a failed or cancelled run.
       - name: Stage Linear's changes
         id: stage
-        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
+        uses: mdbisync/mdbisync@401b88d5696f9b1325a193b258cb871f93fd870d # v1.1.0
         with:
           operation: sync
           security-step: stage
@@ -45689,7 +45691,7 @@ jobs:
       # so it pushes what the hooks saw; a later change in Linear waits for
       # the next run.
       - name: Sync
-        uses: mdbisync/mdbisync@39a8cac1a70bfd525ba7e9999a0c2bf23a09240b # v1.0.4
+        uses: mdbisync/mdbisync@401b88d5696f9b1325a193b258cb871f93fd870d # v1.1.0
         with:
           operation: sync
           security-step: apply
@@ -46123,7 +46125,9 @@ var older_releases_default = {
   "7787172e919dc56e80d3da459100e9d94edbdd9d": "v1.0.3",
   "0405dbb0ce60b398d46e37399bbd2ac5e05d078d": "v1.0.4-rc.1",
   e3bfd544553d54bedefcd0fa45cb20627ee0136e: "v1.0.4-rc.2",
-  d669a5580950b3eb300520d2df7dc02ef293f0fc: "v1.0.4-rc.3"
+  d669a5580950b3eb300520d2df7dc02ef293f0fc: "v1.0.4-rc.3",
+  "39a8cac1a70bfd525ba7e9999a0c2bf23a09240b": "v1.0.4",
+  "4c67b48cd74187bd3a08ff486b476d29a7920603": "v1.1.0-rc.1"
 };
 
 // src/init/releases.ts

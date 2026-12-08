@@ -29044,7 +29044,7 @@ function notImplementedMessage(command) {
 
 // src/version.ts
 var PROJECT_URL = "https://github.com/mdbisync/mdbisync";
-var VERSION = true ? "1.1.0" : packageJson.version;
+var VERSION = true ? "1.1.1-rc.1" : packageJson.version;
 function olderVersion(version, than) {
   if (version === void 0) return true;
   const a = parseVersion(version);
@@ -49954,11 +49954,11 @@ async function createProject(client, firstId, name, teamId) {
     }
     const { projects } = await client.transport.queryLive(
       "ProjectByCreationId",
-      "query ProjectByCreationId($id: ID!) { projects(first: 1, includeArchived: true, filter: { id: { eq: $id } }) { nodes { id name } } }",
+      "query ProjectByCreationId($id: ID!) { projects(first: 1, includeArchived: true, filter: { id: { eq: $id } }) { nodes { id name archivedAt } } }",
       { id }
     );
     const existing = projects.nodes.find((project) => project.id === id);
-    if (existing === void 0 || existing.name === name) throw failure;
+    if (existing === void 0 || existing.name === name && existing.archivedAt === null) throw failure;
   }
 }
 var ProjectCreationError = class extends Error {
@@ -60665,6 +60665,7 @@ ${checksAgainTrailer(again.from)}`;
     if (merge.late === true && !await mergedHead(git, merge.sha, head)) return { ...result, code: "state-moved" };
     result.merged = merge.sha;
     result.pullRequest = null;
+    context.fetched.tracked = merge.sha;
     return result;
   } catch (error2) {
     if (error2 instanceof UnverifiedHead) return { ...result, code: "head-unverified", unverified: error2.paths, ...result.suspended === void 0 ? {} : { suspended: { ...result.suspended, code: "head-unverified", unverified: error2.paths } } };
@@ -60758,6 +60759,7 @@ async function renamesSince(git, base, side) {
 async function needsTrackedMerge(git, tracked, head, noted) {
   if (await isAncestor(git, tracked, head)) return false;
   if (noted !== null && noted.head === head && CONFLICT_REFUSAL.test(noted.reason)) return true;
+  if ((await git.text(["merge-base", "--all", tracked, head])).split("\n").filter(Boolean).length > 1) return true;
   const plain = await git.run(["-c", "merge.renames=false", "merge-tree", "--write-tree", "--no-messages", tracked, head], { okCodes: [0, 1] });
   return plain.code !== 0;
 }
