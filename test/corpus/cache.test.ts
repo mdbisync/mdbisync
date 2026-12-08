@@ -78,6 +78,8 @@ test('takes over a live lock that outlasts the wait, and keeps the copy it build
   assert.equal(kept(directory, 'key', () => assert.fail('built again'), 300), 'ours');
 });
 
+// The scan sees revisions written out at the call (a 40-character string, or one character repeated 40
+// times), not one passed through a constant, and counts a shared helper module as one reader of its own.
 test('the revisions kept before the tests are the ones that more than one test file reads the corpus with', () => {
   const root = fileURLToPath(new URL('../..', import.meta.url));
   const readers = new Map<string, Set<string>>();
