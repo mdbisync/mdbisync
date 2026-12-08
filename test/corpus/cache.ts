@@ -93,6 +93,28 @@ function write(directory: string, file: string, value: unknown): void {
 }
 
 /**
+ * The process id a lock names (NaN when it names none yet) and its age, both from one open handle, so they
+ * describe the same lock file even when another process replaces it meanwhile; undefined when there is no lock.
+ */
+function lockState(lock: string): { owner: number; age: number } | undefined {
+  let handle: number;
+  try {
+    handle = openSync(lock, 'r');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  try {
+    return {
+      owner: Number(readFileSync(handle, 'utf8').trim() || Number.NaN),
+      age: Date.now() - fstatSync(handle).mtimeMs,
+    };
+  } finally {
+    closeSync(handle);
+  }
+}
+
+/**
  * `build()`, from the copy kept in `directory` under `key` when there is
  * one: a fresh object each call. One process at a time builds a missing
  * copy; the others wait up to `waitMs` for it, and take over the lock of a
@@ -127,24 +149,10 @@ export function kept<T>(directory: string, key: string, build: () => T, waitMs =
     // Another process builds it. A lock is left over from a build that was cut short when its process is gone, when
     // it names no process well after it was made (its maker writes its id right away), or when it outlasts the wait
     // (its process id may belong to another process by now): then this process takes it over and builds the copy.
-    let owner = Number.NaN;
-    let age = 0;
-    let held: number;
-    try {
-      held = openSync(lock, 'r');
-    } catch (error) {
-      // The build finished in the meantime: the next round reads its copy.
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw error;
-    }
-    try {
-      // The id and the age of one and the same lock file, read through the handle.
-      owner = Number(readFileSync(held, 'utf8').trim() || Number.NaN);
-      age = Date.now() - fstatSync(held).mtimeMs;
-    } finally {
-      closeSync(held);
-    }
-    const stale = Number.isInteger(owner) ? !alive(owner) : age > UNNAMED_MS;
+    const held = lockState(lock);
+    // The build finished in the meantime: the next round reads its copy.
+    if (held === undefined) continue;
+    const stale = Number.isInteger(held.owner) ? !alive(held.owner) : held.age > UNNAMED_MS;
     if (stale || Date.now() > deadline) rmSync(lock, { force: true });
     else sleep(100);
   }
