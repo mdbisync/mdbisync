@@ -84,8 +84,9 @@ describe('the release the workflow templates pin', () => {
   it('finds an input the pinned release lacks, and a required input left out', () => {
     const { text } = templates().find(({ file }) => file === 'mdbisync.yml') ?? assert.fail('mdbisync.yml is missing');
     const workflow = parse(text) as Workflow;
-    const step = Object.values(workflow.jobs ?? {}).flatMap((job) => job.steps ?? []).find((each) => each.uses?.startsWith(ACTION)) ?? assert.fail('no mdbisync step');
-    const inputs = Object.fromEntries(Object.keys(step.with ?? {}).map((name) => [name, { required: name === 'app-slug' }]));
+    const steps = Object.values(workflow.jobs ?? {}).flatMap((job) => job.steps ?? []).filter((each) => each.uses?.startsWith(ACTION));
+    const step = steps[0] ?? assert.fail('no mdbisync step');
+    const inputs = Object.fromEntries(steps.flatMap((each) => Object.keys(each.with ?? {})).map((name) => [name, { required: name === 'app-slug' }]));
     step.with = { ...step.with, 'added-later': 'true' };
     delete step.with['app-slug'];
     const problems = inputProblems(JSON.stringify(workflow), inputs);

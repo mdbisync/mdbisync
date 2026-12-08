@@ -46,6 +46,13 @@ const EARLIER_VARIABLE_COMMENT = '# Needs: repository variables MDBISYNC_APP_CLI
 const VARIABLE_COMMENT = '# Needs: variables MDBISYNC_APP_CLIENT_ID and MDBISYNC_LINEAR_CLIENT_ID,\n# in the repository or in the mdbisync environment.\n';
 // Match the exact generated pre-commit workflow that supported a dispatch base.
 const EARLIER_PRE_COMMIT_SHA256 = '06325e26a750f13a0d73c4ad9704b63dd5efb3e3e681f629b0690077c1ff3aa2';
+// The sync workflow's merging step waits for the pre-commit check. The same
+// workflow generated without these lines is an earlier one, which init updates.
+export const REQUIRED_PRE_COMMIT = `          # Merge a sync pull request only after the check of the Pre-commit
+          # workflow (pre-commit.yml) has passed on it. To wait for more
+          # checks, list them one per line under \`required-checks: |\`.
+          required-checks: pre-commit @ actions
+`;
 
 function enableProjectCreation(workflow: string): string {
   return workflow.replace(/^( +)security-step: (?:stage|apply)$/gm, '$&\n$1create-projects: true');
@@ -226,10 +233,13 @@ export async function runInit(args: readonly string[], options: InitOptions = {}
       await queue(`.github/workflows/${name}`, (before) => {
         if (before === undefined) return settings.createProjects ? enableProjectCreation(pinned) : pinned;
         const earlier = pinned.replace(VARIABLE_COMMENT, EARLIER_VARIABLE_COMMENT);
-        for (const generated of [pinned, earlier]) {
-          const optedIn = enableProjectCreation(generated);
-          if (before === optedIn) return before;
-          if (before === generated) return settings.createProjects ? optedIn : before;
+        for (const current of [pinned, earlier]) {
+          // Without the required check: written by an earlier init, updated to the current one.
+          for (const generated of [current, current.replace(REQUIRED_PRE_COMMIT, '')]) {
+            const optedIn = enableProjectCreation(generated);
+            if (before === optedIn) return enableProjectCreation(current);
+            if (before === generated) return settings.createProjects ? enableProjectCreation(current) : current;
+          }
         }
         if (name === 'pre-commit.yml' && createHash('sha256').update(before).digest('hex') === EARLIER_PRE_COMMIT_SHA256) {
           return pinned;
@@ -253,7 +263,7 @@ Remaining admin steps:
 5. Mark each folder to synchronize in its README.md front matter: ${TEAM_KEY} names the Linear team, and ${PROJECT_KEY} a project for that folder's documents. A folder inside a team's folder takes that team and leaves out ${TEAM_KEY}. Teams must already exist.${settings.createProjects ? ' Review the projects the dry run would create.' : ''}
 6. Install Node.js 24.2 or later and pre-commit. Run pre-commit install --hook-type pre-commit --hook-type pre-push, then pre-commit run --all-files. If the hook rewrites files and fails, run it again. Security scanner examples also need Docker.${settings.lfs ? ' Install Git LFS and run git lfs install.' : ''}
 7. If you track a branch other than main, set tracked-branch on the mdbisync action steps, update BRANCH in both sync workflows, and update the push trigger in mdbisync.yml. Commit the setup files except .github/workflows/mdbisync.yml and push them to the tracked branch or merge them through a pull request. Dispatch initial sync from the tracked branch with a direction and leave confirm unchecked for a dry run. Review its plan before confirming: the target side is overwritten.
-8. After initial sync finishes (for linear-to-git, merge its pull request with Create a merge commit), commit .github/workflows/mdbisync.yml and push it to the tracked branch or merge it through a pull request to start the first sync run. After that run, you can make pre-commit a required check. See ${QUICKSTART_URL}#two-layers-of-checks.
+8. After initial sync finishes (for linear-to-git, merge its pull request with Create a merge commit), commit .github/workflows/mdbisync.yml and push it to the tracked branch or merge it through a pull request to start the first sync run. The sync merges its pull requests only after the pre-commit check has passed on them (required-checks in mdbisync.yml): keep that line and pre-commit.yml. After that run, also make pre-commit a required check on the tracked branch for pull requests by people. See ${QUICKSTART_URL}#two-layers-of-checks.
 `;
     return { exitCode: 0, stderr: '', stdout };
   } catch (error) {

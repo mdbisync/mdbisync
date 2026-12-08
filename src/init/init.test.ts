@@ -53,7 +53,7 @@ test('init creates usable workflows and matching hook pins, and leaves folder an
     "5. Mark each folder to synchronize in its README.md front matter: linear-team names the Linear team, and linear-project a project for that folder's documents. A folder inside a team's folder takes that team and leaves out linear-team. Teams must already exist.",
     '6. Install Node.js 24.2 or later and pre-commit. Run pre-commit install --hook-type pre-commit --hook-type pre-push, then pre-commit run --all-files. If the hook rewrites files and fails, run it again. Security scanner examples also need Docker.',
     '7. If you track a branch other than main, set tracked-branch on the mdbisync action steps, update BRANCH in both sync workflows, and update the push trigger in mdbisync.yml. Commit the setup files except .github/workflows/mdbisync.yml and push them to the tracked branch or merge them through a pull request. Dispatch initial sync from the tracked branch with a direction and leave confirm unchecked for a dry run. Review its plan before confirming: the target side is overwritten.',
-    '8. After initial sync finishes (for linear-to-git, merge its pull request with Create a merge commit), commit .github/workflows/mdbisync.yml and push it to the tracked branch or merge it through a pull request to start the first sync run. After that run, you can make pre-commit a required check. See ' + QUICKSTART_URL + '#two-layers-of-checks.',
+    '8. After initial sync finishes (for linear-to-git, merge its pull request with Create a merge commit), commit .github/workflows/mdbisync.yml and push it to the tracked branch or merge it through a pull request to start the first sync run. The sync merges its pull requests only after the pre-commit check has passed on them (required-checks in mdbisync.yml): keep that line and pre-commit.yml. After that run, also make pre-commit a required check on the tracked branch for pull requests by people. See ' + QUICKSTART_URL + '#two-layers-of-checks.',
   ]);
   const before = await stat(join(cwd, '.github/workflows/mdbisync.yml'));
   const again = await runCli(flags, { cwd });
@@ -107,6 +107,38 @@ test('init accepts both untouched earlier sync workflows with the same pin', asy
     assert.equal(text.match(/^ +create-projects: true$/gm)?.length, 2);
   }
   assert.match((await runCli(flags, { cwd })).stdout, /already initialized/);
+});
+
+test('init adds the required pre-commit check to an untouched sync workflow an earlier init wrote, and keeps an edited one', async (t) => {
+  const { REQUIRED_PRE_COMMIT } = await import('./command.ts');
+  const cwd = await fixture(t);
+  assert.equal((await runCli(flags, { cwd })).exitCode, 0);
+  const path = join(cwd, '.github/workflows/mdbisync.yml');
+  const current = await readFile(path, 'utf8');
+  assert.equal(current.split(REQUIRED_PRE_COMMIT).length - 1, 1);
+  const withoutCheck = current.replace(REQUIRED_PRE_COMMIT, '');
+  const optedIn = (text: string) => text.replace(/^( +)security-step: (?:stage|apply)$/gm, '$&\n$1create-projects: true');
+  for (const [earlier, upgraded, extra] of [
+    [withoutCheck, current, []],
+    [withoutCheck.replace(currentVariablesComment, earlierVariablesComment), current.replace(currentVariablesComment, earlierVariablesComment), []],
+    [optedIn(withoutCheck), optedIn(current), []],
+    [optedIn(withoutCheck.replace(currentVariablesComment, earlierVariablesComment)), optedIn(current.replace(currentVariablesComment, earlierVariablesComment)), []],
+    [withoutCheck.replace(currentVariablesComment, earlierVariablesComment), optedIn(current.replace(currentVariablesComment, earlierVariablesComment)), ['--create-projects']],
+    [withoutCheck, optedIn(current), ['--create-projects']],
+  ] as const) {
+    await writeFile(path, earlier);
+    const result = await runCli([...flags, ...extra], { cwd });
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(await readFile(path, 'utf8'), upgraded);
+    assert.match((await runCli([...flags, ...extra], { cwd })).stdout, /already initialized/);
+  }
+
+  const edited = withoutCheck.replace('name: mdbisync\n', 'name: example sync\n');
+  await writeFile(path, edited);
+  const result = await runCli(flags, { cwd });
+  assert.equal(result.exitCode, 2, result.stderr);
+  assert.match(result.stderr, /^init: existing workflow differs: mdbisync\.yml\n/);
+  assert.equal(await readFile(path, 'utf8'), edited);
 });
 
 test('init reports edits to an earlier workflow and preserves it', async (t) => {
