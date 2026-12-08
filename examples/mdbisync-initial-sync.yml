@@ -172,7 +172,7 @@ jobs:
       # it ends, and again in its post step after a failed or cancelled run.
       - name: Stage Linear's documents
         id: stage
-        uses: mdbisync/mdbisync@401b88d5696f9b1325a193b258cb871f93fd870d # v1.1.0
+        uses: mdbisync/mdbisync@ce830835dd5a9277aafde358cd59dda311f7143c # v1.1.1
         with:
           operation: initial-sync
           security-step: stage
@@ -199,7 +199,7 @@ jobs:
       # what the hooks saw; a document they have not seen (the hooks step did
       # not run) keeps the tracked branch's version and is listed as left out.
       - name: Initial sync
-        uses: mdbisync/mdbisync@401b88d5696f9b1325a193b258cb871f93fd870d # v1.1.0
+        uses: mdbisync/mdbisync@ce830835dd5a9277aafde358cd59dda311f7143c # v1.1.1
         with:
           operation: initial-sync
           security-step: apply
