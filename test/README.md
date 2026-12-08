@@ -85,9 +85,13 @@ file's tests (`tools/test-parts.ts`); together the parts run each test once.
 Reports give `tools/test-parts.ts` as the location of a part's tests, while a
 failure's stack names the test file's line. `--test-shard=i/n` splits the
 files and parts by the same recorded durations, so CI's shards take about as
-long as each other. After a change that makes a file much longer or shorter,
-run the full `npm test`, then `npm run test:durations` to record the new
-durations, and commit `test/durations.json`.
+long as each other. The recorded durations are what the files take on CI's
+runners: the times of a file's top-level tests in the shards' reports add up
+to its entry. After a change that makes a file much longer or shorter, update
+its entry and commit `test/durations.json`. `npm run test:durations` records
+the durations of the last full local run instead; a machine that runs many
+test files at once weighs them differently from CI's runners, so its numbers
+can leave the shards uneven.
 
 The generated corpus takes about half a minute of CPU to build, so test files
 read it through `cachedCorpus` (`test/corpus/cache.ts`), which keeps one copy
