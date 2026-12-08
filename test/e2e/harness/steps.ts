@@ -783,7 +783,7 @@ async function settleWorkflowRun(ctx: RunContext, run: WorkflowRun, command: Com
   const dir = outputFile(join(ctx.runDir, 'workflows', String(outputCount(run.id))), String(outputCount(run.run_attempt ?? 1)));
   mkdirSync(dir, { recursive: true });
   const sources = new Set(world.tree.paths.values());
-  const forbidden = [world.githubToken, world.engineApp.clientSecret, ...(world.outputSecrets ?? []),
+  const forbidden = [world.githubToken, world.engineApp.clientSecret, ...(world.outputSecrets ?? []), ...(world.appTokens?.() ?? []),
     ...contentCanaries(world.manifest.files).filter((file) => sources.has(file.path) && file.canary.length >= 6).map((file) => file.canary)];
   if (!retainWorkflowOutput(dir, logs, result, forbidden)) {
     ctx.observations.set('workflows.outputLeak', true);

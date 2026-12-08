@@ -34,6 +34,11 @@ export interface LiveWorld {
   githubToken: string;
   /** Known credential values, retained only in memory for output scanning. */
   outputSecrets?: Set<string>;
+  /**
+   * Every Linear token the harness's own app clients minted in this process, kept in memory only. Linear hands
+   * concurrent mints of one app the same token, so these include any earlier token of the app that is still active.
+   */
+  appTokens?: () => readonly string[];
   getGithubToken?: () => Promise<string>;
   githubTokenSource: 'app' | 'host';
   /** The bot login of the App the harness and the workflows authenticate as (`<slug>[bot]`); App tokens only. */
@@ -138,7 +143,12 @@ export function nextToken(ctx: RunContext): string {
  * so that form is masked too; for an output secret that is not a GitHub token it is only an unused pattern.
  */
 export function runSecrets(live: LiveWorld): string[] {
-  const tokens = [live.githubToken, ...(live.outputSecrets ?? [])].filter((secret) => secret !== '');
+  return [live.engineApp.clientSecret, ...secretForms([live.githubToken, ...(live.outputSecrets ?? []), ...(live.appTokens?.() ?? [])])].filter((secret) => secret !== '');
+}
+
+/** `secrets` and the forms output may quote them in: a Git credential's Base64 and a private key's escaped breaks and lines. */
+export function secretForms(secrets: readonly string[]): string[] {
+  const tokens = secrets.filter((secret) => secret !== '');
   const keys = tokens.map((secret) => secret.trim()).filter((secret) => /^-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----\r?\n/.test(secret));
   const keyForms = keys.flatMap((key) => {
     const lines = key.split(/\r?\n/);
@@ -150,7 +160,7 @@ export function runSecrets(live: LiveWorld): string[] {
     // A very short final Base64 line can occur in unrelated diagnostic text.
     return [...blocks, ...lines.slice(1, -1).filter((line) => line.length >= 16)];
   });
-  return [live.engineApp.clientSecret, ...tokens, ...tokens.map((token) => Buffer.from(`x-access-token:${token}`).toString('base64')), ...keyForms].filter((secret) => secret !== '');
+  return [...tokens, ...tokens.map((token) => Buffer.from(`x-access-token:${token}`).toString('base64')), ...keyForms];
 }
 
 /** The run's credentials and the Linear bearer tokens its proxy saw the engine use: what a run's kept output masks. */

@@ -5,14 +5,15 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { countAppRequest } from './app-reads.ts';
 import type { TestConfig } from './config.ts';
-import type { EditRecord, LiveWorld, RunContext } from './context.ts';
+import { runSecrets, type EditRecord, type LiveWorld, type RunContext } from './context.ts';
+import { maskError } from './engine.ts';
 import { afterUiStep, retireMissingFrom } from './steps.ts';
 import { decodeHeldRun, encodeHeldRun, heldRunOf, HELD_RUN_FILE, loadHeldRun, saveHeldRun, type HeldRun } from './held-run.ts';
 import { runNames } from './isolation.ts';
 import { liveRuns, registerRun } from './locks.ts';
 import { readLatest, updateStatusPage, type HarnessReport } from './report.ts';
-import type { ScenarioResult } from './results.ts';
-import { createRunContext, resultOf } from './runner.ts';
+import { EnvBlockedError, type ScenarioResult } from './results.ts';
+import { createRunContext, liveWorld, resultOf } from './runner.ts';
 import { loadScenarios, type Scenario, type Step } from './spec.ts';
 import { sweep, type SweepTargets } from './sweeper.ts';
 import { parseUiAnswers, renderUiChecklist, uiValueSubjects } from './ui-checklist.ts';
@@ -581,6 +582,146 @@ describe('ui-result', () => {
     assert.match(log, /retrying git fetch: https:\/\/x-access-token:\[masked\]@example\.invalid timed out/, 'a step\'s own log line is masked too');
     assert.match(log, /fail: harness error: git fetch https:\/\/x-access-token:\[masked\]@example\.invalid failed/);
     assert.equal(log.includes(token), false);
+  });
+
+  it('masks the run\'s credentials in a take-up setup failure the CLI prints, and keeps the error class and the hold', async () => {
+    const { runDir, stateDir, remote, checklist, deps, steps } = heldRun();
+    const token = 'ghs_789abcdefghijklmnopqrsKLMN';
+    const credential = Buffer.from(`x-access-token:${token}`).toString('base64');
+    const released: string[] = [];
+    const governor = {
+      admit: async () => ({
+        app: { name: 'app1' },
+        waitedMs: 0,
+        release: () => released.push('app1'),
+        claimZones: async () => {
+          throw Object.assign(new EnvBlockedError(`zone claim: push to https://x-access-token:${token}@example.invalid refused`), { cause: new Error(`Authorization: Basic ${credential}`) });
+        },
+      }),
+    } as unknown as UiResultDeps['governor'];
+    const leaky: UiResultDeps = { ...deps, governor, attach: async (saved) => ({ ...fakeLive(remote, saved), outputSecrets: new Set([token]) }) };
+    const failure = await takeUpHeldRun(runDir, parseUiAnswers(answered(checklist, 2)), scenarios, leaky).then(() => assert.fail('the take-up went on'), (error: unknown) => error);
+    assert.ok(failure instanceof EnvBlockedError, 'the error keeps its class');
+    assert.equal(failure.message, 'zone claim: push to https://x-access-token:[masked]@example.invalid refused');
+    assert.equal(`${failure.stack}`.includes(token), false, 'the stack is masked');
+    assert.equal((failure.cause as Error).message, 'Authorization: Basic [masked]');
+    assert.deepEqual([steps, released], [[], ['app1']]);
+    assert.ok(liveRuns(stateDir).has(RUN));
+    assert.equal(loadHeldRun(runDir).stepIndex, 0);
+  });
+
+  it('keeps a take-up setup failure whose cause is a timeout, with its class and message', async () => {
+    const { runDir, stateDir, remote, checklist, deps } = heldRun();
+    const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    const governor = {
+      admit: async () => ({
+        app: { name: 'app1' },
+        waitedMs: 0,
+        release: () => {},
+        claimZones: async () => {
+          throw Object.assign(new EnvBlockedError('Linear request EditorIdentity timed out'), { cause: timeout });
+        },
+      }),
+    } as unknown as UiResultDeps['governor'];
+    const failure = await takeUpHeldRun(runDir, parseUiAnswers(answered(checklist, 2)), scenarios, { ...deps, governor, attach: async (saved) => fakeLive(remote, saved) })
+      .then(() => assert.fail('the take-up went on'), (error: unknown) => error);
+    assert.ok(failure instanceof EnvBlockedError);
+    assert.equal(failure.message, 'Linear request EditorIdentity timed out');
+    assert.equal(failure.cause, timeout);
+    assert.equal(timeout.message, 'The operation was aborted due to timeout');
+    assert.ok(liveRuns(stateDir).has(RUN));
+  });
+
+  it('masks a token in getter-only messages, string causes and aggregated errors', () => {
+    const token = 'ghs_789abcdefghijklmnopqrstuvwxyz';
+    const timeout = new DOMException(`fetch with ${token} timed out`, 'TimeoutError');
+    const aggregate = new AggregateError([new Error(`claim 1 with ${token}`), `claim 2 with ${token}`], `claims failed for ${token}`);
+    const error = Object.assign(new EnvBlockedError(`setup with ${token}`), { cause: aggregate });
+    aggregate.cause = timeout;
+    const stringCause = new Error('push refused', { cause: `Authorization: Bearer ${token}` });
+    assert.equal(maskError(error, [token]), error);
+    assert.equal(error.message, 'setup with [masked]');
+    assert.equal(aggregate.message, 'claims failed for [masked]');
+    assert.deepEqual(aggregate.errors.map((entry: unknown) => (entry instanceof Error ? entry.message : entry)), ['claim 1 with [masked]', 'claim 2 with [masked]']);
+    assert.equal(timeout.message, 'fetch with [masked] timed out');
+    assert.equal(timeout.name, 'TimeoutError');
+    assert.equal((maskError(stringCause, [token]) as Error).cause, 'Authorization: Bearer [masked]');
+    assert.equal(maskError(`thrown ${token}`, [token]), 'thrown [masked]');
+  });
+
+  it('masks the GitHub token it minted and the Git URL\'s password when the default attach cannot reach the sandbox', async () => {
+    const { runDir, stateDir, checklist, deps } = heldRun();
+    const token = 'ghs_456789abcdefghijklmnopqrSTUV';
+    const password = 'pass-0123456789abcdefghijklmn';
+    for (const gitUrl of [`file:///nonexistent-sandbox/${token}.git`, `https://user:${password}@nonexistent-host.invalid/sandbox.git`]) {
+      const reaching: UiResultDeps = { ...deps, config: { ...config, gitUrl } as unknown as TestConfig, githubToken: async () => ({ token, source: 'host' }) };
+      delete reaching.attach;
+      const failure = await takeUpHeldRun(runDir, parseUiAnswers(answered(checklist, 2)), scenarios, reaching).then(() => assert.fail('the take-up went on'), (error: unknown) => error as Error);
+      assert.ok(failure.message.includes('nonexistent'), `the failure is the clone's: ${failure.message}`);
+      for (const secret of [token, password]) assert.equal(`${failure.message}\n${failure.stack}`.includes(secret), false, `the failure shows ${secret}`);
+      assert.ok(liveRuns(stateDir).has(RUN));
+    }
+  });
+
+  it('masks the configuration\'s credentials and the app\'s Linear tokens when the held run\'s world cannot be made', async () => {
+    const { runDir, stateDir, checklist, deps } = heldRun();
+    const bearer = 'lin_oauth_6789abcdefghijklmnopqrSTUV';
+    const editorKey = 'lin_api_3456789abcdefghijklmnoXYZ';
+    const failing: UiResultDeps = {
+      ...deps,
+      config: { ...config, editors: { 'editor-a': editorKey, 'editor-b': '' } } as unknown as TestConfig,
+      appTokens: () => [bearer],
+      attach: async () => {
+        throw new Error(`Linear refused Bearer ${bearer} and the editor key ${editorKey}`);
+      },
+    };
+    await assert.rejects(takeUpHeldRun(runDir, parseUiAnswers(answered(checklist, 2)), scenarios, failing), (error: Error) => {
+      assert.equal(error.message, 'Linear refused Bearer [masked] and the editor key [masked]');
+      return true;
+    });
+    assert.ok(liveRuns(stateDir).has(RUN));
+  });
+
+  it('masks a Linear token from before the hold that the take-up\'s app client was handed again, in the log and the result', async () => {
+    // Linear hands concurrent mints of one app the same token: a pre-hold engine token that is still active is the
+    // token the take-up's own app client minted, which the run's secrets include.
+    const { runDir, remote, checklist, deps } = heldRun();
+    const bearer = 'lin_oauth_456789abcdefghijklmnopQRST';
+    const outcome = await takeUpHeldRun(runDir, parseUiAnswers(answered(checklist, 2)), scenarios, {
+      ...deps,
+      appTokens: () => [bearer],
+      attach: async (saved, given) => ({ ...fakeLive(remote, saved), ...(given.appTokens === undefined ? {} : { appTokens: given.appTokens }) }),
+      runStep: async (ctx) => {
+        ctx.log(`engine said: Authorization: Bearer ${bearer} expired`);
+        throw new Error(`Linear answered 401 for Bearer ${bearer}`);
+      },
+    });
+    assert.ok(outcome.state === 'done');
+    assert.equal(outcome.result.reason, 'harness error: Linear answered 401 for Bearer [masked]');
+    const log = readFileSync(join(runDir, 'harness.log'), 'utf8');
+    assert.match(log, /engine said: Authorization: Bearer \[masked\] expired/);
+    assert.equal(log.includes(bearer), false);
+  });
+
+  it('gives the live world the app tokens the harness minted, so the run masks them', async () => {
+    const bearer = 'lin_oauth_56789abcdefghijklmnopqRSTU';
+    const minted: string[] = [];
+    const remote = fakeRemote(RUN);
+    const live = await liveWorld({
+      config: { ...config, linearApps: [{ name: 'app1', clientId: 'client', clientSecret: 'client-secret-value' }] } as unknown as TestConfig,
+      appClients: new Map([['app1', {}]]) as unknown as UiResultDeps['appClients'],
+      appTokens: () => minted,
+    }, 'app1', {
+      sandbox: remote.sandbox,
+      token: { token: 'ghs_0123456789abcdefghijABCD', source: 'host' },
+      manifest: { seed: 'seed', files: [] },
+      tree: { paths: new Map(), rewritten: new Map(), projects: new Map(), teamZones: new Map(), teams: new Set() },
+      known: { teams: new Map(), documentUrlBase: 'https://linear.app/example/document' },
+    } as unknown as Parameters<typeof liveWorld>[2]);
+    // A token minted after the world was made (a renewal) is masked too.
+    minted.push(bearer);
+    assert.ok(runSecrets(live).includes(bearer));
+    assert.ok(runSecrets(live).includes('client-secret-value'));
   });
 
   it('takes nothing up while the item where the run stopped is still open', async () => {

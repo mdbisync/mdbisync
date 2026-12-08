@@ -237,6 +237,33 @@ export function maskSecrets(text: string, secrets: readonly string[]): string {
   return [...secrets].filter((secret) => secret !== '').sort((a, b) => b.length - a.length).reduce((masked, secret) => masked.split(secret).join('[masked]'), text);
 }
 
+/**
+ * `error` with each of `secrets` masked in its message, its stack, its cause and the errors it aggregates, kept as
+ * the same object so its class still decides how the run is classified. A thrown value that is not an Error becomes
+ * its masked text.
+ */
+export function maskError(error: unknown, secrets: readonly string[]): unknown {
+  const seen = new Set<Error>();
+  const mask = (value: unknown): unknown => {
+    if (!(value instanceof Error)) return maskSecrets(String(value), secrets);
+    if (seen.has(value)) return value;
+    seen.add(value);
+    // Own properties: some errors (a DOMException) only have a getter for their message, which an assignment cannot replace.
+    const set = (key: string, masked: unknown) => Object.defineProperty(value, key, { value: masked, writable: true, configurable: true, enumerable: false });
+    try {
+      set('message', maskSecrets(value.message, secrets));
+      if (value.stack !== undefined) set('stack', maskSecrets(value.stack, secrets));
+      if (value.cause !== undefined) set('cause', mask(value.cause));
+      if (value instanceof AggregateError) set('errors', (value.errors as unknown[]).map(mask));
+      return value;
+    } catch {
+      // An error that cannot take its masked text (a frozen one) is replaced by one with that text.
+      return new Error(maskSecrets(value.message, secrets));
+    }
+  };
+  return mask(error);
+}
+
 /** At most this many characters of an engine run's stderr go into its evidence: the end, where a crash or a stop is. */
 export const STDERR_EVIDENCE_CHARS = 64 * 1024;
 

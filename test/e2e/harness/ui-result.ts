@@ -21,7 +21,8 @@ import { dirname, join } from 'node:path';
 import { withAppRequests } from './app-reads.ts';
 import { recordRefs } from './checks.ts';
 import { runChecks } from './checks.ts';
-import type { LiveWorld, RunContext } from './context.ts';
+import { evidenceSecrets, secretForms, type LiveWorld, type RunContext } from './context.ts';
+import { maskError } from './engine.ts';
 import { startFaultProxy } from './fault-proxy.ts';
 import { OwnershipLedger } from './ownership.ts';
 import { finishPersonClone } from './person-git.ts';
@@ -35,6 +36,7 @@ import {
   captureCanaryEvidence,
   claimEditorBudgets,
   cleanupAndCount,
+  configSecrets,
   createRunContext,
   failOnChecks,
   liveWorld,
@@ -62,6 +64,8 @@ export interface UiResultDeps extends Omit<RunnerDeps, 'outDir'> {
   afterUiStep?: (ctx: RunContext, step: Step) => Promise<void>;
   /** Evaluates the scenario's checks once every item is answered; by default the harness's own. */
   runChecks?: (ctx: RunContext) => Promise<CheckOutcome[]>;
+  /** Gets the GitHub token the default `attach` uses; by default the harness's own. */
+  githubToken?: typeof githubToken;
 }
 
 export type UiResultOutcome =
@@ -79,20 +83,25 @@ export function reportDirOf(runDir: string): string {
 export async function attachHeldRun(held: HeldRun, deps: UiResultDeps): Promise<LiveWorld> {
   const { config } = deps;
   requireLiveConfig(config);
-  const token = await githubToken(config, 'local');
-  const sandbox = new Sandbox({ url: config.gitUrl, token: token.token, stateDir: deps.stateDir, runId: held.runId });
-  await sandbox.refreshCache();
-  const live = await liveWorld(deps, held.appName, {
-    sandbox,
-    token,
-    manifest: held.live.manifest,
-    tree: held.live.tree,
-    known: { teams: held.live.teams, documentUrlBase: held.live.documentUrlBase },
-    owned: new OwnershipLedger(deps.stateDir, held.runId),
-  });
-  live.projects = held.live.projects;
-  live.seededDocuments = held.live.seededDocuments;
-  return live;
+  const token = await (deps.githubToken ?? githubToken)(config, 'local');
+  try {
+    const sandbox = new Sandbox({ url: config.gitUrl, token: token.token, stateDir: deps.stateDir, runId: held.runId });
+    await sandbox.refreshCache();
+    const live = await liveWorld(deps, held.appName, {
+      sandbox,
+      token,
+      manifest: held.live.manifest,
+      tree: held.live.tree,
+      known: { teams: held.live.teams, documentUrlBase: held.live.documentUrlBase },
+      owned: new OwnershipLedger(deps.stateDir, held.runId),
+    });
+    live.projects = held.live.projects;
+    live.seededDocuments = held.live.seededDocuments;
+    return live;
+  } catch (error) {
+    // The take-up does not know this token until the world is made: a failure on the way must not show it.
+    throw maskError(error, secretForms([token.token]));
+  }
 }
 
 /** Checks the answers against the run before anything is taken up; returns the item each UI step answers to. */
@@ -218,7 +227,8 @@ async function takeUp(runDir: string, answers: UiAnswers, scenarios: readonly Sc
   } catch (error) {
     await ctx.proxy?.close();
     release(true);
-    throw error;
+    // The CLI prints this message: mask what the run knows, and the configuration's credentials should the world not be made.
+    throw maskError(error, takeUpSecrets(ctx, deps));
   }
 
   ctx.log(`taken up for the UI session's answers at step ${held.stepIndex + 1}`);
@@ -282,36 +292,46 @@ async function takeUp(runDir: string, answers: UiAnswers, scenarios: readonly Sc
   }
 
   // The run ends here: its output, then cleanup, then the hold goes.
-  writeFileSync(join(runDir, 'canary-pending'), '');
-  await retainPendingOutput(ctx);
-  await captureCanaryEvidence(ctx);
-  const cleanup = await cleanupAndCount(ctx);
-  await ctx.proxy?.close();
-  if (cleanup.ok && grant?.owner !== undefined) {
-    try { await grant.release(); }
-    catch { cleanup.ok = false; cleanup.detail = 'shared reservation release failed'; }
+  try {
+    writeFileSync(join(runDir, 'canary-pending'), '');
+    await retainPendingOutput(ctx);
+    await captureCanaryEvidence(ctx);
+    const cleanup = await cleanupAndCount(ctx);
+    await ctx.proxy?.close();
+    if (cleanup.ok && grant?.owner !== undefined) {
+      try { await grant.release(); }
+      catch { cleanup.ok = false; cleanup.detail = 'shared reservation release failed'; }
+    }
+    if (cleanup.ok) registration.done();
+    // A run left half cleaned up is no longer held: once this process ends, the sweeper takes it as dead.
+    else registration.hold(0);
+    release(false);
+    forgetHeldRun(runDir);
+    const outcome = classify(blockedBySetupStop(error, ctx.engine.results, ctx.engine.setupRuns), deps.expectedRed.has(scenario.id));
+    finishPersonClone(runDir, outcome.result, ctx.log);
+    rmSync(join(runDir, 'engine'), { recursive: true, force: true });
+    rmSync(join(runDir, 'hook-npm'), { recursive: true, force: true });
+    ctx.log(`${outcome.result}${outcome.reason === undefined ? '' : `: ${outcome.reason}`}`);
+    appendFileSync(join(runDir, 'harness.log'), `\n${logLines.join('\n')}`);
+    // The held part's runs and the ones after it: observations carry over the hold.
+    writeRunRefs(ctx, runDir);
+    rmSync(join(runDir, 'canary-pending'), { force: true });
+    const base = resultOf(ctx, outcome, { startedAt: Date.parse(held.startedAt), budgetWaitMs, checks, cleanup });
+    const result: ScenarioResult = {
+      ...base,
+      harnessRequests: base.harnessRequests + held.takeUpRequests.harness,
+      harnessAppRequests: held.takeUpRequests.harnessApp,
+    };
+    return { state: 'done', ran, result };
+  } catch (endError) {
+    // A failure of the run's output, cleanup or refs reaches the CLI too.
+    throw maskError(endError, takeUpSecrets(ctx, deps));
   }
-  if (cleanup.ok) registration.done();
-  // A run left half cleaned up is no longer held: once this process ends, the sweeper takes it as dead.
-  else registration.hold(0);
-  release(false);
-  forgetHeldRun(runDir);
-  const outcome = classify(blockedBySetupStop(error, ctx.engine.results, ctx.engine.setupRuns), deps.expectedRed.has(scenario.id));
-  finishPersonClone(runDir, outcome.result, ctx.log);
-  rmSync(join(runDir, 'engine'), { recursive: true, force: true });
-  rmSync(join(runDir, 'hook-npm'), { recursive: true, force: true });
-  ctx.log(`${outcome.result}${outcome.reason === undefined ? '' : `: ${outcome.reason}`}`);
-  appendFileSync(join(runDir, 'harness.log'), `\n${logLines.join('\n')}`);
-  // The held part's runs and the ones after it: observations carry over the hold.
-  writeRunRefs(ctx, runDir);
-  rmSync(join(runDir, 'canary-pending'), { force: true });
-  const base = resultOf(ctx, outcome, { startedAt: Date.parse(held.startedAt), budgetWaitMs, checks, cleanup });
-  const result: ScenarioResult = {
-    ...base,
-    harnessRequests: base.harnessRequests + held.takeUpRequests.harness,
-    harnessAppRequests: held.takeUpRequests.harnessApp,
-  };
-  return { state: 'done', ran, result };
+}
+
+/** What a take-up masks in an error the CLI prints: the run's credentials, and the configuration's should the run's world not be made. */
+function takeUpSecrets(ctx: RunContext, deps: UiResultDeps): string[] {
+  return [...evidenceSecrets(ctx), ...secretForms([...configSecrets(deps.config), ...(deps.appTokens?.() ?? [])])];
 }
 
 /** Saves the app reads of a take-up that ended waiting, so the run's result counts them. */

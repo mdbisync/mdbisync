@@ -185,6 +185,17 @@ export interface RunnerDeps {
   outDir: string;
   expectedRed: ReadonlySet<string>;
   log: (line: string) => void;
+  /** Every Linear token the harness's own app clients minted in this process; masked in the run's output. */
+  appTokens?: () => readonly string[];
+}
+
+/** The credentials of the test configuration, which no run output may show: a password in the sandbox's Git URL included. */
+export function configSecrets(config: TestConfig): string[] {
+  // As the URL spells it and decoded, as a Git message may quote either.
+  const urlPassword = URL.parse(config.gitUrl ?? '')?.password ?? '';
+  let decoded = urlPassword;
+  try { decoded = decodeURIComponent(urlPassword); } catch { /* not percent-encoded text: the spelled form is enough */ }
+  return [...config.linearApps.map((app) => app.clientSecret), ...Object.values(config.editors), config.githubApp?.privateKey ?? '', urlPassword, decoded].filter((secret) => secret !== '');
 }
 
 function appFor(deps: Pick<RunnerDeps, 'config'>, name: string): LinearApp {
@@ -212,7 +223,7 @@ function projectTeams(readmes: ReadonlyMap<string, string>): Map<string, string>
  * they are known (a held run saved them).
  */
 export async function liveWorld(
-  deps: Pick<RunnerDeps, 'config' | 'appClients' | 'teams'>,
+  deps: Pick<RunnerDeps, 'config' | 'appClients' | 'teams' | 'appTokens'>,
   appName: string,
   parts: {
     sandbox: Sandbox;
@@ -237,7 +248,7 @@ export async function liveWorld(
   // Links between synchronized documents are written as document URLs of this workspace.
   const documentUrlBase = parts.known?.documentUrlBase
     ?? `https://linear.app/${(await appClient.request<{ organization: { urlKey: string } }>('Organization', 'query', 'query Organization { organization { urlKey } }')).organization.urlKey}/document`;
-  const outputSecrets = new Set([parts.token.token, ...config.linearApps.map((app) => app.clientSecret), ...Object.values(config.editors), config.githubApp?.privateKey ?? '']);
+  const outputSecrets = new Set([parts.token.token, ...configSecrets(config)]);
   const getToken = parts.token.getToken === undefined ? undefined : async () => {
     const token = await parts.token.getToken!();
     outputSecrets.add(token);
@@ -245,6 +256,7 @@ export async function liveWorld(
   };
   return {
     outputSecrets,
+    ...(deps.appTokens === undefined ? {} : { appTokens: deps.appTokens }),
     sandbox: parts.sandbox,
     rest: new SandboxRest(config, getToken ?? parts.token.token),
     ...(getToken === undefined ? {} : { getGithubToken: getToken }),

@@ -211,6 +211,8 @@ async function main(argv: string[]): Promise<number> {
   };
   const appClients = new Map<string, LinearClient>();
   const tokens: Array<{ token: RunToken; hooks: LinearHooks }> = [];
+  // Every app token this process minted, revoked or not: what runs mask in their output.
+  const appTokens: string[] = [];
   const harnessRunId = `${new Date().toISOString().slice(0, 10)}-${newRunId()}`;
   const hooksFor = (app: string) => ({
     beforeRequest: countAppRequest,
@@ -218,10 +220,12 @@ async function main(argv: string[]): Promise<number> {
   });
   const connectApp = async (app: (typeof config.linearApps)[number], hooks: LinearHooks) => {
     const token = await mintAppToken({ clientId: app.clientId, clientSecret: app.clientSecret }, { hooks });
+    appTokens.push(token.accessToken);
     tokens.push({ token, hooks });
     let previous = token;
     const current = tokenLease(token, (value) => value.expiresIn * 1000, async () => {
       const next = await mintAppToken({ clientId: app.clientId, clientSecret: app.clientSecret }, { hooks });
+      appTokens.push(next.accessToken);
       tokens.push({ token: next, hooks });
       // Keep the previous token tracked until its revocation is confirmed.
       await revokeToken(previous.accessToken, { hooks, auth: previous.context });
@@ -389,7 +393,7 @@ async function main(argv: string[]): Promise<number> {
       process.on('SIGINT', onSignal);
       process.on('SIGTERM', onSignal);
       // --defer: selected scenarios reported skipped (for example to keep a heavy one for a quiet budget window).
-      const ran = await runScenarios(scenarios.filter((s) => !deferred.has(s.id)), { config, governor, appClients, stateDir, outDir, ...(teams === undefined ? {} : { teams }), expectedRed: loadExpectedRed(), log }, workers, stop);
+      const ran = await runScenarios(scenarios.filter((s) => !deferred.has(s.id)), { config, governor, appClients, appTokens: () => appTokens, stateDir, outDir, ...(teams === undefined ? {} : { teams }), expectedRed: loadExpectedRed(), log }, workers, stop);
       const byId = new Map(ran.map((result) => [result.id, result]));
       const results = scenarios.map((s) => byId.get(s.id) ?? skippedResult(s, 'deferred to a later run'));
       const report: HarnessReport = { harnessRunId, startedAt, finishedAt: new Date().toISOString(), host: hostname(), selection: { ...cleanSelection, ...(teams === undefined ? {} : { teams }) }, results };
@@ -416,7 +420,7 @@ async function main(argv: string[]): Promise<number> {
       }));
       if (config.linearApps.length > 0 && apps.length === 0) throw new Error(`the held run uses app ${held.appName}, which the test configuration does not have`);
       const governor = apps.length === 0 ? null : new Governor({ apps, stateDir, log, shared: await sharedAdmission() });
-      const outcome = await takeUpHeldRun(runDir, answers, all, { config, governor, appClients, stateDir, expectedRed: loadExpectedRed(), log });
+      const outcome = await takeUpHeldRun(runDir, answers, all, { config, governor, appClients, appTokens: () => appTokens, stateDir, expectedRed: loadExpectedRed(), log });
       if (outcome.state === 'waiting') {
         process.stdout.write(`ran ${outcome.ran.length === 0 ? 'no harness step' : outcome.ran.join(', ')}; the run stays held: answer item ${outcome.nextItem} and the ones after it, then hand the checklist back\n`);
         return 0;
