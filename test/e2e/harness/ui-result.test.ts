@@ -12,7 +12,7 @@ import { runNames } from './isolation.ts';
 import { liveRuns, registerRun } from './locks.ts';
 import { readLatest, updateStatusPage, type HarnessReport } from './report.ts';
 import type { ScenarioResult } from './results.ts';
-import { createRunContext } from './runner.ts';
+import { createRunContext, resultOf } from './runner.ts';
 import { loadScenarios, type Scenario, type Step } from './spec.ts';
 import { sweep, type SweepTargets } from './sweeper.ts';
 import { parseUiAnswers, renderUiChecklist, uiValueSubjects } from './ui-checklist.ts';
@@ -434,6 +434,22 @@ describe('held run file', () => {
   });
 });
 
+describe('kept results', () => {
+  it('mask the run\'s credentials in a first run\'s reason, check details and cleanup detail', () => {
+    const { runDir, remote, deps } = heldRun();
+    const { ctx } = createRunContext(scenario, RUN, runDir, { ...deps, outDir: join(runDir, '..', '..') });
+    const token = 'ghs_0123456789abcdefghijABCD';
+    ctx.live = { ...fakeLive(remote, loadHeldRun(runDir)), outputSecrets: new Set([token]) };
+    const detail = (secret: string) => `fetch from https://x-access-token:${secret}@example.invalid failed`;
+    const result = resultOf(ctx, { result: 'fail', reason: `checks failed: I6 (${detail(token)})` }, {
+      startedAt: 0, budgetWaitMs: 0, checks: [{ name: 'I1', ok: true }, { name: 'I6', ok: false, detail: detail(token) }], cleanup: { ok: false, detail: `refs: ${detail(token)}` },
+    });
+    assert.equal(result.reason, `checks failed: I6 (${detail('[masked]')})`);
+    assert.deepEqual(result.checks, [{ name: 'I1', ok: true }, { name: 'I6', ok: false, detail: detail('[masked]') }]);
+    assert.deepEqual(result.cleanup, { ok: false, detail: `refs: ${detail('[masked]')}` });
+  });
+});
+
 describe('ui-result', () => {
   it('runs the harness step between answered items and keeps the run held for the next ones', async () => {
     const { runDir, stateDir, remote, checklist, deps, steps } = heldRun();
@@ -507,6 +523,64 @@ describe('ui-result', () => {
     assert.match(outcome.result.reason ?? '', /checks failed: ui\.markColor/);
     assert.equal(outcome.result.checks.length, 5);
     assert.deepEqual(outcome.result.checks.filter((check) => !check.ok).map((check) => check.name), ['ui.markColor']);
+  });
+
+  it('masks the run\'s credentials in a resumed run\'s reason, check details and cleanup detail, in its log and its kept results', async () => {
+    const { runDir, outDir, remote, checklist, deps } = heldRun();
+    const token = 'ghs_0123456789abcdefghijABCD';
+    const credential = Buffer.from(`x-access-token:${token}`).toString('base64');
+    const checkDetail = (secret: string) => `idempotence was not established: the runs after the initial sync did not settle (fetch from https://x-access-token:${secret}@example.invalid failed)`;
+    const leaky: UiResultDeps = {
+      ...deps,
+      attach: async (saved) => ({ ...fakeLive(remote, saved), outputSecrets: new Set([token]) }),
+      runChecks: async () => [{ name: 'I1', ok: true }, { name: 'I6', ok: false, detail: checkDetail(token) }],
+    };
+    await takeUpHeldRun(runDir, parseUiAnswers(answered(checklist, 2)), scenarios, leaky);
+    remote.world.deleteProject = async () => {
+      throw new Error(`push to https://x-access-token:${token}@example.invalid refused (Authorization: Basic ${credential})`);
+    };
+    const outcome = await takeUpHeldRun(runDir, parseUiAnswers(answered(checklist, 3, { values: true })), scenarios, leaky);
+    assert.ok(outcome.state === 'done');
+    const { result } = outcome;
+
+    assert.equal(result.result, 'fail');
+    assert.equal(result.reason, `checks failed: I6 (${checkDetail('[masked]')})`);
+    assert.deepEqual(result.checks, [{ name: 'I1', ok: true }, { name: 'I6', ok: false, detail: checkDetail('[masked]') }]);
+    assert.equal(result.cleanup.ok, false);
+    assert.equal(result.cleanup.detail, `project ${remote.names.project(0)}: push to https://x-access-token:[masked]@example.invalid refused (Authorization: Basic [masked])`);
+
+    recordUiResult(runDir, result, { statusPage: join(outDir, 'test-status.md'), catalog: all.map((candidate) => candidate.id) });
+    const kept = {
+      'harness.log': readFileSync(join(runDir, 'harness.log'), 'utf8'),
+      'ui-result.json': readFileSync(join(runDir, 'ui-result.json'), 'utf8'),
+      'report.json': readFileSync(join(outDir, 'report.json'), 'utf8'),
+    };
+    assert.ok(kept['harness.log'].includes(`fail: ${result.reason}`), 'the log keeps the reason with the credential masked');
+    for (const [file, text] of Object.entries(kept)) {
+      assert.equal(text.includes(token), false, `${file} holds the token`);
+      assert.equal(text.includes(credential), false, `${file} holds the Git credential`);
+    }
+    assert.deepEqual(JSON.parse(kept['ui-result.json']).cleanup, result.cleanup);
+    assert.deepEqual(loadReport(outDir).results[0]?.checks, result.checks);
+  });
+
+  it('masks the run\'s credentials in the reason of a harness step that failed after the take-up', async () => {
+    const { runDir, remote, checklist, deps } = heldRun();
+    const token = 'ghs_3456789abcdefghijklmnoXYZ';
+    const outcome = await takeUpHeldRun(runDir, parseUiAnswers(answered(checklist, 2)), scenarios, {
+      ...deps,
+      attach: async (saved) => ({ ...fakeLive(remote, saved), outputSecrets: new Set([token]) }),
+      runStep: async (ctx) => {
+        ctx.log(`retrying git fetch: https://x-access-token:${token}@example.invalid timed out`);
+        throw new Error(`git fetch https://x-access-token:${token}@example.invalid failed`);
+      },
+    });
+    assert.ok(outcome.state === 'done');
+    assert.equal(outcome.result.reason, 'harness error: git fetch https://x-access-token:[masked]@example.invalid failed');
+    const log = readFileSync(join(runDir, 'harness.log'), 'utf8');
+    assert.match(log, /retrying git fetch: https:\/\/x-access-token:\[masked\]@example\.invalid timed out/, 'a step\'s own log line is masked too');
+    assert.match(log, /fail: harness error: git fetch https:\/\/x-access-token:\[masked\]@example\.invalid failed/);
+    assert.equal(log.includes(token), false);
   });
 
   it('takes nothing up while the item where the run stopped is still open', async () => {

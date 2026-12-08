@@ -60,6 +60,8 @@ export interface UiResultDeps extends Omit<RunnerDeps, 'outDir'> {
   runStep?: (ctx: RunContext, step: Step) => Promise<void>;
   /** What the harness does once a UI step was answered pass (for example retiring the edits a resolution discarded). */
   afterUiStep?: (ctx: RunContext, step: Step) => Promise<void>;
+  /** Evaluates the scenario's checks once every item is answered; by default the harness's own. */
+  runChecks?: (ctx: RunContext) => Promise<CheckOutcome[]>;
 }
 
 export type UiResultOutcome =
@@ -245,7 +247,7 @@ async function takeUp(runDir: string, answers: UiAnswers, scenarios: readonly Sc
       await recordRefs(ctx);
     }
     if (waitingAt === undefined) {
-      checks = await runChecks(ctx);
+      checks = await (deps.runChecks ?? runChecks)(ctx);
       failOnChecks(checks);
     }
   } catch (caught) {

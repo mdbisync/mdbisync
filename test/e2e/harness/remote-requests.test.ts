@@ -39,7 +39,7 @@ async function context(): Promise<RunContext> {
   return {
     scenario, names: { runId: 'abcdef' }, live: null,
     engine: { results, setupRuns: 0 }, observations: new Map(),
-    proxy: { requests: Array.from({ length: 4 }, () => ({ kind: 'query', operation: 'Read', status: 200, injected: false })) },
+    proxy: { requests: Array.from({ length: 4 }, () => ({ kind: 'query', operation: 'Read', status: 200, injected: false })), tokens: () => [] },
   } as unknown as RunContext;
 }
 

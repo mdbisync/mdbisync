@@ -869,9 +869,11 @@ export function createRunContext(
 ): { ctx: RunContext; logLines: string[]; phase(): string; abort: AbortController } {
   const names: RunNames = runNames(runId);
   const logLines: string[] = [];
+  // A logged error message can quote a credential: each line is masked with what the run knows when it is logged.
   const log = (line: string) => {
-    logLines.push(line);
-    deps.log(`${scenario.id} ${runId}: ${line}`);
+    const masked = maskSecrets(line, evidenceSecrets(ctx));
+    logLines.push(masked);
+    deps.log(`${scenario.id} ${runId}: ${masked}`);
   };
   let person: Git | undefined;
   let hooksInstalled = false;
@@ -1014,7 +1016,11 @@ export async function takeTeamLocks(ctx: RunContext, stateDir: string, teams: It
   }
 }
 
-/** The scenario's result fields that do not depend on how it ended. */
+/**
+ * The scenario's result fields that do not depend on how it ended. The reason and the check and cleanup
+ * details have the run's credentials masked: a failed operation's message can quote one. The run's log
+ * masks its own lines (`createRunContext`).
+ */
 export function resultOf(
   ctx: RunContext,
   outcome: ReturnType<typeof classify>,
@@ -1022,6 +1028,8 @@ export function resultOf(
 ): Omit<ScenarioResult, 'harnessAppRequests'> {
   const { scenario } = ctx;
   const remote = remoteRequests(ctx);
+  const secrets = evidenceSecrets(ctx);
+  const masked = <T extends { detail?: string }>(entry: T): T => (entry.detail === undefined ? entry : { ...entry, detail: maskSecrets(entry.detail, secrets) });
   return {
     id: scenario.id,
     level: levelOf(scenario.id),
@@ -1029,6 +1037,7 @@ export function resultOf(
     mode: scenario.mode,
     runId: ctx.names.runId,
     ...outcome,
+    ...(outcome.reason === undefined ? {} : { reason: maskSecrets(outcome.reason, secrets) }),
     startedAt: new Date(extra.startedAt).toISOString(),
     durationMs: Date.now() - extra.startedAt,
     engineRequests: engineRequestCount(ctx, remote),
@@ -1036,8 +1045,8 @@ export function resultOf(
     ...(ctx.observations.has('workflowRateLimits') ? { workflowRateLimits: ctx.observations.get('workflowRateLimits') as NonNullable<ScenarioResult['workflowRateLimits']> } : {}),
     harnessRequests: ctx.live === null ? 0 : [...Object.values(ctx.live.editors)].reduce((sum, client) => sum + client.stats.total, 0),
     budgetWaitMs: extra.budgetWaitMs,
-    checks: extra.checks,
-    cleanup: extra.cleanup,
+    checks: extra.checks.map(masked),
+    cleanup: masked(extra.cleanup),
     ...(ctx.observations.has('isolation.snapshot') ? { isolationSnapshot: ctx.observations.get('isolation.snapshot') } : {}),
     ...(ctx.observations.has('metrics') ? { metrics: ctx.observations.get('metrics') as Record<string, unknown> } : {}),
     ...(ctx.observations.has('corpus.teams') ? { corpusTeams: ctx.observations.get('corpus.teams') as string[] } : {}),
@@ -1178,7 +1187,6 @@ async function runScenarioCounted(scenario: Scenario, deps: RunnerDeps, runId: s
     if (!setupStuck) rmSync(join(runDir, 'hook-npm'), { recursive: true, force: true });
   }
   const outcome = classify(error, deps.expectedRed.has(scenario.id));
-  if (outcome.reason !== undefined) outcome.reason = maskSecrets(outcome.reason, evidenceSecrets(ctx));
   finishPersonClone(runDir, outcome.result, log);
   log(`${outcome.result}${outcome.reason === undefined ? '' : `: ${outcome.reason}`}`);
   writeFileSync(join(runDir, 'harness.log'), logLines.join('\n'));
