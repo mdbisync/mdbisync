@@ -11,8 +11,8 @@
 //
 // The check parses every corpus file many times and takes minutes, so it
 // runs in parts, one test file each (`idempotence-1.test.ts` and on), which
-// the test runner can run at the same time. Together the parts cover every
-// file.
+// the test runner can run at the same time. Each corpus file is checked by
+// exactly one part, and every part checks that this holds.
 
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -32,11 +32,16 @@ const URL_LINES: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /** The number of test files the check is split into. */
-export const PARTS = 2;
+export const PARTS = 8;
 
-/** Registers the check for part `part` (1 to PARTS): every PARTS-th corpus file, starting at that one. */
+/** The corpus files part `part` (1 to PARTS) checks: every PARTS-th one, starting at that one. */
+function partFiles(part: number): typeof markdown {
+  return markdown.filter((_, index) => index % PARTS === part - 1);
+}
+
+/** Registers the check for part `part` (1 to PARTS). */
 export function checkIdempotence(part: number): void {
-  const files = markdown.filter((_, index) => index % PARTS === part - 1);
+  const files = partFiles(part);
   describe(`fix is idempotent over the corpus (part ${part} of ${PARTS})`, () => {
     it(`holds for ${files.length} of ${markdown.length} corpus files, each also with bare URLs that end in a backslash, hold inline syntax or sit inside other text`, () => {
       assert.ok(files.length > 0, `part ${part} of ${PARTS} has no corpus files`);
@@ -51,6 +56,15 @@ export function checkIdempotence(part: number): void {
       }
       assert.ok(!existsSync(partFile(PARTS + 1)), `idempotence-${PARTS + 1}.test.ts is past the last part`);
     });
+    // One part checks the split itself: the parts are cut from the same list by the same rule.
+    if (part === 1) {
+      it(`checks each of the ${markdown.length} synced Markdown corpus files in exactly one of the ${PARTS} parts`, () => {
+        const checked = Array.from({ length: PARTS }, (_, index) => partFiles(index + 1)).flat().map((file) => file.path);
+        assert.equal(new Set(checked).size, checked.length, 'a corpus file is checked by more than one part');
+        assert.deepEqual(checked.sort(), markdown.map((file) => file.path).sort());
+        assert.ok(markdown.length > 0, 'the corpus has no synced Markdown files');
+      });
+    }
   });
 }
 
