@@ -218,6 +218,32 @@ describe('preflight', () => {
     assert.ok(world.linear.documents.some((document) => document.title === 'plan' && document.projectId === project.id));
   });
 
+  it('a workspace with the leftovers of an earlier sync: the deleted project of the same name and its archived documents stay as they are', async (t) => {
+    // A person deleted the projects of an earlier sync to start again: each project is in the trash, its documents
+    // archived with it, under the titles the files have.
+    const world = fakeWorld();
+    world.linear.projects[0]!.teamIds = ['team-docs'];
+    const firstId = stableId('project', 'team-eng', 'Field notes');
+    world.linear.deletedProjects = [{ id: firstId, name: 'Field notes', teamIds: ['team-eng'] }];
+    world.linear.documents = [
+      { id: 'doc-old-plan', title: 'plan', projectId: firstId, createdAt: '2026-01-01T00:00:01Z', content: 'Old plan.', archivedAt: '2026-01-02T00:00:00Z' },
+      { id: 'doc-old-notes', title: 'backend/notes', teamId: 'team-eng', createdAt: '2026-01-01T00:00:02Z', content: 'Old notes.', trashed: true, archivedAt: '2026-01-02T00:00:00Z' },
+    ];
+    const leftovers = structuredClone(world.linear.documents);
+    const isolated = await createFixture();
+    t.after(() => isolated.cleanup());
+    await isolated.seed(MINI);
+    const work = (await isolated.clone('work')).dir;
+    const configure = env({ MDBISYNC_DIRECTION: 'git-to-linear', MDBISYNC_CONFIRM: 'true', MDBISYNC_CREATE_PROJECTS: 'true' });
+    const result = await runCli(['initial-sync'], { env: configure, cwd: work, fetch: fakeFetch(world) });
+    assert.equal(result.exitCode, 0, result.stderr);
+    const project = world.linear.projects.find((entry) => entry.name === 'Field notes' && entry.teamIds.includes('team-eng'));
+    assert.ok(project !== undefined && project.id !== firstId, 'no new project for Field notes');
+    for (const leftover of leftovers) assert.deepEqual(world.linear.documents.find((d) => d.id === leftover.id), leftover, `${leftover.id} changed`);
+    const plans = world.linear.documents.filter((d) => d.title === 'plan' && d.archivedAt === undefined && d.trashed !== true);
+    assert.deepEqual(plans.map((d) => d.projectId), [project.id], 'the plan has no live document of its own in the new project');
+  });
+
   it('passes over a chain of trashed ids but stops on a live project of the same name holding the id', async (t) => {
     const isolated = await createFixture();
     t.after(() => isolated.cleanup());

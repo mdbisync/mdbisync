@@ -159,6 +159,15 @@ export interface FakeWorld {
     rateLimitPullRequests?: boolean;
     /** Checks by commit; a commit without an entry has none. */
     checks?: Map<string, FakeCheck[]>;
+    /**
+     * The repository's CI, as GitHub runs it for a pull request: asked once
+     * for the checks of a commit that has no entry in `checks`, when they are
+     * first read, it answers the checks GitHub registers for that commit, or
+     * undefined for none, as for a conflicting head. The answer is kept in
+     * `checks` (none as an empty list): GitHub decides when a head is pushed,
+     * and a later move of the base does not start checks on it.
+     */
+    ci?: (sha: string) => Promise<FakeCheck[] | undefined>;
     /** Check runs in the order the world first listed them: a run's id is its place here, from 1. */
     checkRuns?: FakeCheck[];
     /** Each check-run id belongs to exactly one commit, even if fixtures reuse a check object. */
@@ -392,6 +401,11 @@ async function github(world: FakeWorld, method: string, path: string, init: Requ
   if (pulls !== undefined) return pulls;
   const merged = await mergeRequest(world, method, rest, init);
   if (merged !== undefined) return merged;
+  const read = /^\/commits\/([0-9a-f]+)\/check-runs/.exec(rest);
+  if (read !== null && method === 'GET' && world.github.ci !== undefined) {
+    const checks = (world.github.checks ??= new Map());
+    if (!checks.has(read[1]!)) checks.set(read[1]!, (await world.github.ci(read[1]!)) ?? []);
+  }
   const checks = commitChecks(world, method, rest);
   if (checks !== undefined) return checks;
   const annotations = checkAnnotations(world, method, rest);

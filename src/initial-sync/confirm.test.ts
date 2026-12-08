@@ -365,6 +365,34 @@ describe('confirmed initial sync from git to Linear', () => {
     assert.equal(formula?.trashed, undefined);
   });
 
+  it('leftovers of an earlier sync: trashed and archived documents with a file\'s title stay as they are, and the file gets a document of its own', async () => {
+    const world = fakeWorld();
+    // The oldest of each title is a leftover, so a match by age alone would take it.
+    world.linear.documents = [
+      { id: 'doc-plan-trashed', title: 'plan', projectId: 'project-api', createdAt: '2026-01-01T00:00:01Z', content: 'Old plan.', trashed: true, archivedAt: '2026-01-02T00:00:00Z' },
+      { id: 'doc-plan-archived', title: 'plan', projectId: 'project-api', createdAt: '2026-01-01T00:00:02Z', content: 'Older plan.', archivedAt: '2026-01-02T00:00:00Z' },
+      { id: 'doc-notes-trashed', title: 'backend/notes', teamId: 'team-eng', createdAt: '2026-01-01T00:00:03Z', content: 'Old notes.', trashed: true, archivedAt: '2026-01-02T00:00:00Z' },
+    ];
+    const leftovers = structuredClone(world.linear.documents);
+    const { result, report } = await run(world);
+    assert.equal(result.exitCode, 0, result.stderr);
+    await assertConverged(world);
+    const ids = await readIds();
+    for (const path of ['eng/notes/plan.md', 'eng/backend/notes.md']) assert.ok(!leftovers.some((d) => d.id === ids[path]?.id), `${path} took a leftover document`);
+    assert.deepEqual(report.initialSync?.overwritten ?? [], []);
+    assert.deepEqual(report.initialSync?.trashed ?? [], []);
+    for (const leftover of leftovers) assert.deepEqual(world.linear.documents.find((d) => d.id === leftover.id), leftover, `${leftover.id} changed`);
+    assert.equal(live(world).filter((d) => d.title === 'plan' && d.projectId === 'project-api').length, 1, 'live documents titled plan');
+    // The next sync leaves the leftovers alone too, and writes no document. (It opens the format problems pull
+    // request for this tree's lint errors, as it does without leftovers.)
+    const writes = world.writes.length;
+    const next = await runCli(['sync'], { env: { ...env(), MDBISYNC_DIRECTION: '', MDBISYNC_CONFIRM: '', MDBISYNC_REPORT_FILE: '' }, cwd, fetch: fakeFetch(world), checkClock: virtualCheckClock() });
+    assert.equal(next.exitCode, 0, next.stderr);
+    assert.deepEqual(world.writes.slice(writes), ['POST /pulls']);
+    assert.deepEqual(world.github.pullRequests.map((pr) => pr.title), ['Fix Markdown format problems']);
+    for (const leftover of leftovers) assert.deepEqual(world.linear.documents.find((d) => d.id === leftover.id), leftover, `${leftover.id} changed`);
+  });
+
   /** Changes the document the next query after the read of every text, as a person can while the run plans. */
   const afterTextRead = (world: FakeWorld, change: () => void) => {
     let read = false;

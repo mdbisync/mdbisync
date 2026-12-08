@@ -98,6 +98,7 @@
  "src/sync/pull-request-capture.test.ts": 22000,
  "src/sync/pull-request-checks.test.ts": 77000,
  "src/sync/pull-request-conflicts.test.ts": 30000,
+ "src/sync/pull-request-continuous.test.ts": 110000,
  "src/sync/pull-request-deadlines.test.ts": 60000,
  "src/sync/pull-request-destination.test.ts": 9000,
  "src/sync/pull-request-failures.test.ts": 28000,

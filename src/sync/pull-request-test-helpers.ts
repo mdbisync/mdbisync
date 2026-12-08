@@ -11,7 +11,7 @@ import { assertWritesMatchWorld, markWorld } from '../run/test-helpers.ts';
 import { detectConflicts, MARKERS } from '../merge/index.ts';
 import { type RunReport } from '../run/finish.ts';
 import { FAKE_APP_SLUG, type FakeCheck, type FakeDocument, type FakeWorld, GITHUB_API, LINEAR_API, copyWorld, fakeFetch, fakeWorld, touch, virtualCheckClock } from '../setup/test-helpers.ts';
-import { type Fixture, copyFixture, createFixture, mergeOnGitHub, remoteRef } from '../state/test-helpers.ts';
+import { type Fixture, copyFixture, createFixture, githubMergeTree, mergeOnGitHub, remoteRef } from '../state/test-helpers.ts';
 
 export const CANARY = 'kx-3c9d1e72';
 
@@ -162,8 +162,31 @@ export function pullRequestHarness() {
     return run;
   }
 
-  /** GitHub's merge with a merge commit, done on the bare remote: parents (base, head), refused when the head moved. */
+  /**
+   * GitHub's merge with a merge commit, done on the bare remote: parents (base, head), refused when the head moved,
+   * and refused as conflicting where GitHub would be (`githubMergeTree`).
+   */
   const mergeOnRemote = (pr: { head: string; base: string; number: number }, sha: string) => mergeOnGitHub(fixture, pr, sha);
+
+  /** The merge bases of `head` with the tracked branch; more than one is a criss-cross, which GitHub calls conflicting. */
+  const mergeBases = async (head: string) => (await fixture.remote.text(['merge-base', '--all', 'refs/heads/main', head])).split('\n').filter(Boolean);
+
+  /**
+   * Gives the repository CI as GitHub runs it: a check `ci` starts on each commit whose checks a run reads, unless
+   * GitHub calls that head conflicting against the tracked branch, where no pull request checks run. Runs with
+   * `WITH_CI` then merge a head only once `finishChecks` passed its check.
+   */
+  function githubCi() {
+    world.github.ci = async (sha) => (await githubMergeTree(fixture, 'refs/heads/main', sha)) === undefined ? undefined : [{ name: 'ci', status: 'in_progress' }];
+  }
+  /** The sync run's inputs for a repository with CI: a head merges only once its check passed. */
+  const WITH_CI = { MDBISYNC_MERGE_WITHOUT_CHECKS: 'false', MDBISYNC_MERGE_GRACE_SECONDS: '20' };
+  /** CI finishes, passing, on the open sync pull request's head, when a check runs there. */
+  async function finishChecks() {
+    if (openPullRequests().length === 0) return;
+    const head = await rev(SYNC_BRANCH);
+    if ((world.github.checks?.get(head)?.length ?? 0) > 0) checksOn(head, [{ name: 'ci', status: 'completed', conclusion: 'success' }]);
+  }
 
   /** I3: every commit the tracked branch gained is a two-parent merge whose second parent was a head of the sync branch. */
   async function assertTrackedHistory() {
@@ -459,6 +482,10 @@ export function pullRequestHarness() {
     settle,
     assertOneConflict,
     isAncestorOn,
+    mergeBases,
+    githubCi,
+    WITH_CI,
+    finishChecks,
     pendingBranchEdit,
     RULE_TEXT,
     ruleBlocks,
