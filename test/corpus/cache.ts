@@ -10,7 +10,7 @@
 // Processes that start at once and miss the same copy build it once: the
 // first takes a lock file and builds, the others wait for its copy.
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deserialize, serialize } from 'node:v8';
@@ -104,7 +104,8 @@ export function kept<T>(directory: string, key: string, build: () => T, waitMs =
   const lock = `${file}.lock`;
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const copy = existsSync(file) ? read<T>(file) : undefined;
+    // No copy, or one cut short, reads as none.
+    const copy = read<T>(file);
     if (copy !== undefined) return copy;
     let handle: number | undefined;
     try {
@@ -128,13 +129,20 @@ export function kept<T>(directory: string, key: string, build: () => T, waitMs =
     // (its process id may belong to another process by now): then this process takes it over and builds the copy.
     let owner = Number.NaN;
     let age = 0;
+    let held: number;
     try {
-      owner = Number(readFileSync(lock, 'utf8').trim() || Number.NaN);
-      age = Date.now() - statSync(lock).mtimeMs;
+      held = openSync(lock, 'r');
     } catch (error) {
-      // The build finished between the reads: the next round reads its copy.
+      // The build finished in the meantime: the next round reads its copy.
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw error;
+    }
+    try {
+      // The id and the age of one and the same lock file, read through the handle.
+      owner = Number(readFileSync(held, 'utf8').trim() || Number.NaN);
+      age = Date.now() - fstatSync(held).mtimeMs;
+    } finally {
+      closeSync(held);
     }
     const stale = Number.isInteger(owner) ? !alive(owner) : age > UNNAMED_MS;
     if (stale || Date.now() > deadline) rmSync(lock, { force: true });
