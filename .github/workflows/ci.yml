@@ -103,6 +103,11 @@ jobs:
       # pinned release's action.yml and tag.
       - name: Fetch the release tags
         run: git fetch --quiet --no-tags --depth=1 origin '+refs/tags/v*:refs/tags/v*'
+      # Every shard needs the generated corpus: built here, before the tests, its
+      # cost is the same on each shard instead of landing on whichever test file
+      # reads it first while the others wait.
+      - name: Build the generated corpus
+        run: node tools/test-corpus-prebuild.ts
       - name: Test
         run: node tools/test-temp-cleanup.ts --test-shard=${{ matrix.shard }}/4 "src/**/*.test.ts" "tools/**/*.test.ts" "test/**/*.test.ts" "test/**/*.test.mjs"
 

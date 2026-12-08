@@ -25,6 +25,11 @@ const KEEP = 4;
 const WAIT_MS = 10 * 60_000;
 /** How long a lock may name no process before it counts as left over. */
 const UNNAMED_MS = 10_000;
+/**
+ * The hook revisions most test files build their corpus with (default seed and bank), which
+ * `tools/test-corpus-prebuild.ts` keeps before the tests start.
+ */
+export const SHARED_REVISIONS = ['a'.repeat(40), '0'.repeat(40)] as const;
 
 /** Hashes the files under `dir` (sorted by path, with their paths) that `include` takes. */
 function hashTree(hash: ReturnType<typeof createHash>, dir: string, include: (path: string) => boolean): void {

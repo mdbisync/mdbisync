@@ -96,7 +96,9 @@ can leave the shards uneven.
 The generated corpus takes about half a minute of CPU to build, so test files
 read it through `cachedCorpus` (`test/corpus/cache.ts`), which keeps one copy
 in `node_modules/.cache/test-corpus` until the generator, the fixture bank,
-`package-lock.json` or `src/` changes. Sync tests that start from the same
+`package-lock.json` or `src/` changes. CI builds the copies most files read
+before its tests start (`node tools/test-corpus-prebuild.ts`), so that cost
+does not land on whichever test comes first. Sync tests that start from the same
 repositories and initial sync build them once per process and copy them for
 each test (`copyFixture` and `copyWorld`).
 

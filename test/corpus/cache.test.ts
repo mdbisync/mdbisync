@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { serialize } from 'node:v8';
-import { kept } from './cache.ts';
+import { SHARED_REVISIONS, kept } from './cache.ts';
 
 function folder(t: { after(fn: () => void): void }): string {
   const directory = mkdtempSync(join(tmpdir(), 'corpus-cache-'));
@@ -75,6 +76,20 @@ test('takes over a live lock that outlasts the wait, and keeps the copy it build
   assert.equal(kept(directory, 'key', () => 'ours', 300), 'ours');
   assert.equal(existsSync(join(directory, 'key.bin.lock')), false);
   assert.equal(kept(directory, 'key', () => assert.fail('built again'), 300), 'ours');
+});
+
+test('the revisions kept before the tests are the ones that more than one test file reads the corpus with', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  const readers = new Map<string, Set<string>>();
+  for (const file of globSync(['src/**/*.ts', 'test/**/*.ts'], { cwd: root })) {
+    const source = readFileSync(join(root, file), 'utf8');
+    for (const match of source.matchAll(/cachedCorpus\(\s*(['"])([0-9a-f]{40})\1|cachedCorpus\(\s*(['"])([0-9a-f])\3\.repeat\(40\)/g)) {
+      const revision = match[2] ?? (match[4] as string).repeat(40);
+      readers.set(revision, (readers.get(revision) ?? new Set<string>()).add(file));
+    }
+  }
+  const shared = [...readers].filter(([, files]) => files.size > 1).map(([revision]) => revision).sort();
+  assert.deepEqual(shared, [...SHARED_REVISIONS].sort());
 });
 
 test('takes over at once a lock that has named no process for a while', (t) => {
