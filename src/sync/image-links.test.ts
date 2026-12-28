@@ -63,6 +63,36 @@ it('keeps table cells intact when alt text contains a pipe', () => {
   assert.match(result, /\[A&#124;B\]/);
   assert.match(result, /\| Keep \|/);
 });
+
+const article = 'https://example.test/article';
+const remoteImage = 'https://example.test/image.png';
+for (const [description, cell, destination, label] of [
+  ['an image inside a link', `[![a&#10;&#10;](${remoteImage})](${article})`, article, 'a\n\n'],
+  ['a standalone image', `![a&#13;&#10;](${remoteImage})`, remoteImage, 'a\r\n'],
+  ['an empty image inside a link', `[![a&#10;b]()](${article})`, article, 'a\nb'],
+]) it(`preserves the table row and link label when repairing ${description}`, () => {
+  const source = `| H |\n| --- |\n| ${cell} |\n`;
+  const [table] = parse(imageLinks(source).body).children;
+  assert.equal(table?.type, 'table');
+  assert.equal(table.children.length - 1, 1, 'data rows');
+  const [link] = table.children[1]!.children[0]!.children;
+  assert.equal(link?.type, 'link');
+  assert.equal(link.url, destination);
+  assert.deepEqual(link.children.map(child => child.type === 'text' ? child.value : child.type), [label]);
+});
+
+it('preserves a heading link when the same image label also appears in a paragraph', () => {
+  const image = `[![a&#10;&#10;](${remoteImage})](${article})`;
+  const blocks = parse(imageLinks(`${image}\n\n# ${image}\n`).body).children;
+  assert.equal(blocks.length, 2);
+  const heading = blocks[1];
+  assert.equal(heading?.type, 'heading');
+  const [link] = heading.children;
+  assert.equal(link?.type, 'link');
+  assert.equal(link.url, article);
+  assert.deepEqual(link.children.map(child => child.type === 'text' ? child.value : child.type), ['a\n\n']);
+});
+
 it('keeps a leading byte order mark while rewriting an image', () => {
   assert.equal(imageLinks('\uFEFF![Chart](https://example.com/chart.png)').body, '\uFEFF[Chart](<https://example.com/chart.png>)');
 });

@@ -1,6 +1,6 @@
 // Pull repairs are separate from the record of what Linear actually holds.
 import type { Nodes } from 'mdast';
-import { toMarkdown } from 'mdast-util-to-markdown';
+import { toMarkdown, type Options } from 'mdast-util-to-markdown';
 import { parse, visit, start, end, line, allowedLink, linkDestination } from '../format/markdown.ts';
 import { CONTENT_LIMIT } from '../format/rules.ts';
 import { message } from '../messages.ts';
@@ -13,6 +13,9 @@ export const IMAGE_REPAIR_INPUT_LIMIT = 4 * CONTENT_LIMIT;
 const IMAGE_REPAIR_TEXT_LIMIT = IMAGE_REPAIR_INPUT_LIMIT;
 const ESCAPE_PASS_LIMIT = 8;
 
+// Keep repaired headings and table rows on one physical line, even with consecutive line breaks in labels.
+const SINGLE_LINE_TEXT: Options = {unsafe: [{character: '\n'}, {character: '\r'}]};
+
 export class ImageRepairBudgetError extends Error {
   constructor() {
     super(message('assets.image-repair-budget'));
@@ -24,22 +27,19 @@ export function checkImageRepairSize(body: string): void {
   if (body.length > IMAGE_REPAIR_INPUT_LIMIT) throw new ImageRepairBudgetError();
 }
 
-function text(value: string): string {
-  return toMarkdown({type: 'root', children: [{type: 'paragraph', children: [{type: 'text', value}]}]}).trimEnd();
-}
-
 /** Text inside the label of the link around an image: a `]` the serializer leaves bare would end that label. */
-function linkLabelText(value: string): string {
+function linkLabelText(value: string, singleLine: boolean): string {
+  const rendered = toMarkdown({type: 'root', children: [{type: 'paragraph', children: [{type: 'text', value}]}]}, singleLine ? SINGLE_LINE_TEXT : undefined).trimEnd();
   // Only try the start of each backslash run, even when no bracket follows it.
-  return text(value).replace(/(?<!\\)(\\*)\]/g, (bracket, backslashes: string) => backslashes.length % 2 === 0 ? `${backslashes}\\]` : bracket);
+  return rendered.replace(/(?<!\\)(\\*)\]/g, (bracket, backslashes: string) => backslashes.length % 2 === 0 ? `${backslashes}\\]` : bracket);
 }
 
 /**
  * A link as Linear stores it: the destination in angle brackets, as `fix` writes it, so the repaired file
  * equals the document Linear holds after the write-back byte for byte. The serializer escapes the label.
  */
-function linearLink(label: string, url: string): string {
-  const link = (destination: string) => toMarkdown({type: 'root', children: [{type: 'paragraph', children: [{type: 'link', url: destination, children: [{type: 'text', value: label}]}]}]}, {resourceLink: true}).trimEnd();
+function linearLink(label: string, url: string, singleLine = false): string {
+  const link = (destination: string) => toMarkdown({type: 'root', children: [{type: 'paragraph', children: [{type: 'link', url: destination, children: [{type: 'text', value: label}]}]}]}, {resourceLink: true, ...(singleLine ? SINGLE_LINE_TEXT : undefined)}).trimEnd();
   const labelled = /^(\[[\s\S]*\])\((?:<>)?\)$/.exec(link(''));
   // A serializer that spells an empty link another way keeps its own (valid) spelling of the whole link.
   return labelled === null ? link(url) : `${labelled[1]}(${linkDestination(url)})`;
@@ -130,16 +130,17 @@ export function imageLinks(body: string, deadUploads: ReadonlySet<string> = new 
     if (mode === 'pull' && isUploadUrl(url) && !deadUploads.has(url.split('#')[0]!) && !deadUploads.has(url) && !ancestors.some(parent => parent.type === 'link' || parent.type === 'linkReference')) return;
     images.push({image: index, total: count, line: line(node)});
     if (enclosingRemoved) return;
+    const inTable = ancestors.some(parent => parent.type === 'tableCell');
+    const singleLine = inTable || ancestors.some(parent => parent.type === 'heading');
     let replacement: Pick<Edit, 'text' | 'url'> = {text: ''};
     if (url !== '' && permitted(url)) {
       const label = node.alt || url;
       const inLink = ancestors.some(parent => parent.type === 'link' || parent.type === 'linkReference');
-      const inTable = ancestors.some(parent => parent.type === 'tableCell');
-      const key = JSON.stringify([label, url, inLink, inTable]);
+      const key = JSON.stringify([label, url, inLink, inTable, singleLine]);
       const cached = replacements.get(key);
       if (cached !== undefined) replacement = cached;
       else {
-        const rendered = inLink ? linkLabelText(label) : linearLink(label, url);
+        const rendered = inLink ? linkLabelText(label, singleLine) : linearLink(label, url, singleLine);
         const value = inTable ? rendered.replace(/\|/g, '&#124;') : rendered;
         replacement = {text: value, ...(value.startsWith('[') ? {url: destinationOf(value)} : {})};
         replacements.set(key, replacement);
@@ -156,9 +157,8 @@ export function imageLinks(body: string, deadUploads: ReadonlySet<string> = new 
       };
       const children: Nodes[] = link !== undefined && 'children' in link ? link.children : [];
       if (linkUrl && children.every(child => removed(child) || (child.type === 'text' && child.value.trim() === '')) && children.find(removed) === node) {
-        const label = linkLabelText(node.alt || linkUrl);
-        // A table row is one line.
-        replacement = {text: ancestors.some(parent => parent.type === 'tableCell') ? label.replace(/\|/g, '&#124;').replace(/\n/g, ' ') : label};
+        const label = linkLabelText(node.alt || linkUrl, singleLine);
+        replacement = {text: inTable ? label.replace(/\|/g, '&#124;') : label};
       }
     }
     // A long definition can be expanded by many references to it.
