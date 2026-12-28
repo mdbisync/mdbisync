@@ -44,6 +44,20 @@
       "review": "2027-02-16"
     },
     {
+      "advisory": "GHSA-67xj-gfww-g738",
+      "package": "postcss-selector-parser",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the E2E hook harness npm. Hook setup and execution pass no npm dependency selectors. Remove once npm bundles postcss-selector-parser 7.1.8 or newer.",
+      "review": "2027-03-02"
+    },
+    {
+      "advisory": "GHSA-fc4x-77cm-c82f",
+      "package": "promzard",
+      "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
+      "reason": "Only in the E2E hook harness npm. Hook setup and execution neither invoke npm init nor supply promzard template context. Remove once npm bundles patched promzard.",
+      "review": "2027-03-02"
+    },
+    {
       "advisory": "GHSA-25mm-r35j-6hgm",
       "package": "tar",
       "lockFile": "test/e2e/harness/hook-npm/package-lock.json",
