@@ -1194,9 +1194,10 @@ like any other.
 repairs it, and prints the [`image-made-link`](#image-made-link) warning:
 `[Revenue chart](<https://example.com/charts/revenue.png>)`. An empty alt
 text uses the URL as the label, and an image inside a link keeps the outer
-link. An image with a title ([`image-title`](#image-title)), `data:`
-images, absolute paths and paths outside the repository stay findings for
-you to fix.
+link. In headings and table cells, line breaks in the label are written as
+character references to keep the heading or row on one line. An image with
+a title ([`image-title`](#image-title)), `data:` images, absolute paths and
+paths outside the repository stay findings for you to fix.
 
 ### `image-file-missing`
 
